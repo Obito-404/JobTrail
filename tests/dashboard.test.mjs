@@ -28,12 +28,14 @@ export async function renderView(snapshot, view, overrides = {}) {
   const document = { getElementById: () => ({ textContent: JSON.stringify(snapshot) }) };
   const Vue = { createApp(app) { component = app; return { component() { return this; }, mount() {} }; } };
   const context = { window, document, Vue, location:{protocol:'http:'} };
+  runInNewContext(read('selection.js'), context);
   runInNewContext(read('nearby.js'), context);
   runInNewContext(read('profile.js'), context);
   runInNewContext(read('board.js'), context);
   const app = createSSRApp({ ...component, template:root, data:()=>({...component.data(),view,...overrides}) });
   app.component('nearby-panel', { ...window.JobTrailNearby, template:map });
   app.component('profile-panel', { ...window.JobTrailProfile, template:profile });
+  app.component('job-list', window.JobTrailSelection);
   return renderToString(app);
 }
 
@@ -45,15 +47,38 @@ test('全新安装时不写数据库，doctor 本机模式列出四个平台', a
   assert.equal((await doctor(emptyDir,['zhaopin'],true)).platforms.length,1);
 });
 
-test('Vue 模板可编译，空库的三个视图可渲染', async () => {
+test('Vue 模板可编译，空库的五个视图可渲染', async () => {
   compile(root);
   compile(map);
   compile(profile);
   const snapshot = readSnapshot(emptyDir);
-  assert.match(await renderView(snapshot,'progress'),/当前筛选没有记录/);
+  const welcome = await renderView(snapshot,'progress');
+  assert.ok(welcome.includes('添加简历') && welcome.includes('设置偏好') && welcome.includes('回到对话找岗位'));
+  assert.doesNotMatch(welcome,/暂无进展/);
+  assert.match(await renderView(snapshot,'progress',{connected:false}),/当前筛选没有记录/);
+  assert.match(await renderView(snapshot,'jobs'),/还没有收录岗位/);
+  assert.match(await renderView(snapshot,'profile'),/简历与偏好/);
   assert.match(await renderView(snapshot,'analysis'),/已核实样本回复率/);
   assert.match(await renderView(snapshot,'analysis',{dimension:'copy'}),/还没有带分类/);
   assert.match(await renderView(snapshot,'nearby'),/暂无工作地点|当前筛选没有工作地点/);
+});
+
+test('今日待办、选岗位与地图展示相同收藏，未跟踪和待核实状态分开呈现', async () => {
+  const snapshot = readSnapshot(emptyDir);
+  const job = { platform:'boss',id:'x',company:'示例公司',title:'应用工程师',city:'深圳',
+    inScope:true,eligible:true,tracked:false,newMatched:true,match:'high',status:'eligible',salary:'12K',
+    favoriteAt:new Date().toISOString(),places:[{id:'p',kind:'work',address:'示例工作地址'}] };
+  snapshot.workplaceJobs = [job, {...job,id:'other',title:'需核实岗位',eligible:false,tracked:true,
+    newMatched:false,status:'review',favoriteAt:null,reasons:['薪资下限待核实']}];
+  snapshot.savedJobs = 2;
+  snapshot.summary.newMatched = 1;
+  assert.match(await renderView(snapshot,'progress'),/应用工程师/);
+  const saved = await renderView(snapshot,'jobs',{jobScope:'favorites'});
+  assert.match(saved,/已收藏/);
+  assert.match(saved,/未跟踪/);
+  assert.doesNotMatch(saved,/需核实岗位/);
+  assert.match(await renderView(snapshot,'jobs',{jobScope:'all'}),/薪资下限待核实/);
+  assert.match(await renderView(snapshot,'nearby'),/已收藏/);
 });
 
 test('岗位详情、分析和地图保留智联链接，展示跟进及公司偏好控件', async () => {

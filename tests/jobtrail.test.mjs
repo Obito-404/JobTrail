@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   openStore, listPipeline, listJobs, saveJobs, saveResume, saveCompany, readProfile, savePreferences, saveGrant,
-  saveMatches, reserveAction, finishAction, saveMessages, saveJobProgress, syncHistory, listHistory, saveSetting,
+  saveMatches, reserveAction, finishAction, saveMessages, saveJobProgress, syncHistory, listHistory, saveSetting, saveFavorite,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
 import { insights } from '../.agents/skills/job-search/scripts/insights.mjs';
@@ -188,9 +188,55 @@ test('回复率只使用已核实样本，不重复计算同岗位两种发简�
   assert.equal(result.known,1);
   assert.equal(result.unknown,1);
   assert.equal(result.replyRate,1);
+  saveJobProgress(db,[{...saved,stage:'interview'}]);
+  const report = insights(db).effectiveness;
+  assert.equal(report.total.interviewRate,0.5);
+  for (const field of ['platform','role','salary','area']) assert.equal(report[field][0].interviewRate,0.5);
+  assert.equal(report.platform.at(-1).interviewRate,null);
+  assert.equal(report.total.replyRate,1);
   recordSync(db,{...base,scope:'history',status:'complete',checkedAt:ago(2),note:'核实历史'});
   recordSync(db,{...base,scope:'history',status:'blocked',checkedAt:ago(1),note:'验证页'});
   assert.ok(insights(db).summary.syncs[0].lastCompleteAt);
+});
+
+test('收藏独立于采集记录和动作，区分平台、保持幂等、更换公司不继承', t => {
+  const { db,directory } = fixture(t);
+  saveJobs(db,[{...listing,favoriteAt:'forged'},{...listing,platform:'liepin'}]);
+  const old=listJobs(db,'boss',{},[])[0];
+  assert.equal(old.favoriteAt,undefined);
+  const mark={platform:'boss',id:'job',favorite:true};
+  const result=saveFavorite(db,mark);
+  assert.deepEqual(saveFavorite(db,mark),result);
+  assert.equal(listJobs(db,'boss',{},[])[0].lastSeen,old.lastSeen);
+  assert.equal(listJobs(db,'liepin',{},[])[0].favoriteAt,undefined);
+  assert.equal(rows(db).length,0);
+  saveJobs(db,[{...listing,favoriteAt:null,title:'岗位改名'}]);
+  const card=readSnapshot(directory).workplaceJobs.find(job=>job.platform==='boss');
+  assert.equal(card.favoriteAt,result.favoriteAt);
+  assert.equal(card.title,'岗位改名');
+  assert.throws(()=>saveFavorite(db,{...mark,company:'错误公司'}),/公司/);
+  assert.throws(()=>saveFavorite(db,{...mark,favorite:'false'}));
+  saveJobs(db,[{...listing,company:'另一家公司'}]);
+  assert.equal(insights(db).summary.favorites,0);
+});
+
+test('新匹配排除已跟踪、过期和未选平台，摘要、看板与已收藏一致', t => {
+  const {db,directory}=fixture(t);
+  const version=saveResume(db,directory,resume);
+  savePreferences(db,{platforms:['boss']});
+  const sample=[listing,{...listing,id:'other'},{...listing,platform:'liepin'}];
+  saveJobs(db,sample);
+  saveFavorite(db,{platform:'boss',id:'job',favorite:true});
+  saveMatches(db,sample.map(({platform,id})=>({platform,id,resumeId:version.id,level:'medium',role:'开发',
+    reason:'测试',advice:'核实',strengths:[]})));
+  syncHistory(db,[{...history,jobId:'other'}]);
+  const snapshot=readSnapshot(directory);
+  assert.equal(snapshot.summary.newMatched,1);
+  assert.equal(snapshot.summary.favorites,1);
+  assert.deepEqual(snapshot.workplaceJobs.filter(j=>j.newMatched).map(j=>[j.platform,j.id]),[['boss','job']]);
+  saveResume(db,directory,{...resume,content:'新正文'});
+  assert.equal(insights(db).summary.newMatched,0);
+  assert.equal(insights(db).summary.newEligible,1);
 });
 
 test('补录遇验证停止，已核实岗位保留，后续计划跳过已补记录', async t => {

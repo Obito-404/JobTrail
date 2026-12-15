@@ -9,7 +9,7 @@ import { readSnapshot } from '../dashboard/snapshot.mjs';
 import { readDashboardProfile, saveDashboardProfile } from '../dashboard/profile-service.mjs';
 import {
   openStore, saveResume, readProfile, savePreferences, saveSetting, saveJobs, reserveAction,
-  finishAction, listJobs, saveMatches, saveCompany,
+  finishAction, listJobs, saveMatches, saveCompany, syncHistory,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 
 const draft = { id: null, label: '测试简历', content: '工作经历\n负责知识库试点', facts: ['支持内部检索'] };
@@ -35,11 +35,109 @@ async function http(t, directory) {
   const origin = 'http://127.0.0.1:' + server.address().port;
   const get = (path = '/api/profile', headers = {}) =>
     fetch(origin + path, {headers:{'X-JobTrail-Profile':'1', ...headers}});
-  const post = (data, from = origin) => fetch(origin + '/api/profile', {
+  const post = (data, from = origin, path = '/api/profile') => fetch(origin + path, {
     method:'POST', body:JSON.stringify(data), headers:{ Origin:from, 'Content-Type':'application/json', 'X-JobTrail-Profile':'1' },
   });
-  return { get, post, origin };
+  return { get, post, origin, send: (path, body) => post(body, origin, path) };
 }
+
+test('实时试算只读所选平台，区分已跟踪和未知条件，返回值不包含档案与岗位原文', async t => {
+  const {db,directory}=fixture(t);
+  const {send,post}=await http(t,directory);
+  saveResume(db,directory,draft);
+  savePreferences(db,{platforms:['boss'],monthlyMinCny:10000});
+  saveJobs(db,[{...listing,description:'不公开的岗位原文'},{...listing,id:'2',monthlyMinCny:10000},
+    {...listing,id:'3',monthlyMinCny:null},{...listing,platform:'liepin'}]);
+  syncHistory(db,[{platform:'boss',jobId:'1',account:'A',evidence:'投递成功'}]);
+  const input={preferences:{monthlyMinCny:12000}};
+  const path='/api/profile/preview';
+  const res=await send(path,input);
+  assert.equal(res.status,200);
+  const data=await res.json();
+  assert.deepEqual(data.before,{total:3,eligible:2,untracked:1,review:1,excluded:0});
+  assert.deepEqual(data.after,{total:3,eligible:1,untracked:0,review:1,excluded:1});
+  assert.equal(data.jobs[0].tracked,true);
+  assert.ok(!JSON.stringify(data).includes('不公开的岗位原文') && !JSON.stringify(data).includes('支持内部检索'));
+  assert.equal((await post(input,'https://other.invalid',path)).status,403);
+  assert.equal((await send(path,{preferences:{applyGrants:[]}})).status,400);
+  assert.equal((await send(path,{preferences:{maxDistanceKm:-1}})).status,400);
+  const empty=await (await send(path,{preferences:{platforms:[]}})).json();
+  assert.equal(empty.after.total,0);
+  assert.equal(readProfile(db).preferences.monthlyMinCny,10000);
+  assert.deepEqual(readProfile(db).preferences.platforms,['boss']);
+});
+
+test('网页收藏与屏蔽独立生效，取消后保留历史，拒绝外站和错误公司',async t=>{
+  const {db,directory}=fixture(t);
+  const {send,post}=await http(t,directory);
+  const path='/api/listing';
+  saveJobs(db,[listing,{...listing,id:'2'}]);
+  const item={platform:'boss',id:'1',company:listing.company};
+  const mark={...item,action:'favorite',favorite:true};
+  const block={...item,action:'block',blocked:true};
+  assert.equal((await post(mark,'https://other.invalid',path)).status,403);
+  assert.equal((await send(path,{...block,company:'其他公司'})).status,409);
+  assert.equal((await send(path,{...mark,favorite:1})).status,400);
+  const added=await (await send(path,mark)).json();
+  assert.equal(added.summary.favorites,1);
+  assert.equal(added.events.length,0);
+  const blocked=await (await send(path,block)).json();
+  assert.ok(blocked.workplaceJobs.every(j=>j.blocked && !j.eligible));
+  assert.throws(()=>reserveAction(db,submit),/黑名单/);
+  const cleared=await (await send(path,{...block,blocked:false})).json();
+  assert.ok(cleared.workplaceJobs.every(j=>!j.blocked && j.eligible));
+  assert.equal(cleared.summary.favorites,1);
+  assert.equal((await (await send(path,{...mark,favorite:false})).json()).summary.favorites,0);
+});
+
+test('未投递的旧简历可单独预览和恢复，保留新版本，恢复前检查确认和并发修改',async t=>{
+  const {db,directory}=fixture(t);
+  const {get,send,origin}=await http(t,directory);
+  saveJobs(db,[listing]);
+  const old=saveResume(db,directory,draft);
+  const second=saveDashboardProfile(directory,{resume:{...draft,id:old.id,content:'新版经历'}}).resume;
+  const path='/api/profile/version?id='+old.id;
+  assert.equal((await fetch(origin+path)).status,403);
+  assert.equal((await get('/api/profile/version?id=invalid')).status,404);
+  assert.equal((await (await get(path)).json()).content,draft.content);
+  assert.ok(!JSON.stringify(await (await get()).json()).includes('负责知识库试点'));
+  assert.ok(!JSON.stringify(readSnapshot(directory)).includes('新版经历'));
+  assert.throws(()=>reserveAction(db,{...submit,resumeId:old.id,onlineResumeVersion:'v1'}),/已变化/);
+  const restore='/api/profile/restore';
+  const input={id:old.id,currentId:second.id};
+  assert.equal((await send(restore,input)).status,400);
+  assert.equal(readProfile(db).resumes[0].id,second.id);
+  const current=saveResume(db,directory,{...draft,label:'第三版简历'});
+  assert.equal((await send(restore,{...input,confirm:true})).status,409);
+  const res=await send(restore,{...input,currentId:current.id,confirm:true});
+  const data=await res.json();
+  assert.equal(data.resume.id,old.id);
+  assert.equal(data.history.length,3);
+  assert.equal(data.history.filter(item=>item.current).length,1);
+  assert.equal(readProfile(db).resumes[0].id,old.id);
+  assert.equal(readProfile(db).resumes.length,1);
+});
+
+test('仅有要点的旧版不可直接替换简历，历史原件必须同源读取且校验通过',async t=>{
+  const {db,directory}=fixture(t);
+  const file=join(directory,'old.txt');
+  writeFileSync(file,'原件内容');
+  const attachment=saveResume(db,directory,{label:'附件版',facts:['原件要点'],file});
+  db.prepare('INSERT INTO resumes VALUES (?,?,?)').run('legacy',JSON.stringify({label:'精简版',facts:['旧要点']}),new Date().toISOString());
+  const current=saveResume(db,directory,draft);
+  const {origin,get,send}=await http(t,directory);
+  const restore=id=>send('/api/profile/restore',{id,currentId:current.id,confirm:true});
+  assert.equal((await restore('legacy')).status,400);
+  assert.deepEqual((await (await get('/api/profile/version?id=legacy')).json()).facts,['旧要点']);
+  const path='/api/profile/version/attachment?id='+attachment.id;
+  assert.equal((await fetch(origin+path)).status,403);
+  assert.equal((await get('/api/profile/attachment?id='+attachment.id)).status,409);
+  assert.equal(await (await get(path)).text(),'原件内容');
+  writeFileSync(attachment.file,'原件已变化');
+  assert.equal((await get(path)).status,409);
+  assert.equal((await restore(attachment.id)).status,400);
+  assert.equal(readProfile(db).resumes[0].id,current.id);
+});
 
 test('空库网页初次填写简历及偏好，未编辑的默认值不丢失', async t => {
   const { directory } = fixture(t, false);

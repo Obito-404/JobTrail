@@ -141,15 +141,43 @@ export function saveResume(db, directory, input) {
 export function activateResume(db, resume) {
   const body = JSON.stringify(resume);
   const id = createHash('sha256').update(body).digest('hex').slice(0, 20);
-  const previousId = currentResumeRow(db)?.id ?? null;
   db.prepare('INSERT OR IGNORE INTO resumes VALUES (?, ?, ?)').run(id, body, new Date().toISOString());
   saveSetting(db, activeResumeSetting, id);
-  db.prepare(`
-    DELETE FROM resumes WHERE id = ? AND id <> ? AND NOT EXISTS (
-      SELECT 1 FROM actions WHERE json_extract(body, '$.resumeId') = resumes.id
-    )
-  `).run(previousId, id);
   return { id, ...resume };
+}
+
+// Resume bodies are immutable. Reusing a version only moves the active pointer.
+export function resumeVersions(db) {
+  if (!db) return [];
+  const current = currentResumeRow(db)?.id;
+  return db.prepare(`
+    SELECT id, json_extract(body, '$.label') AS label, created_at AS createdAt
+    FROM resumes ORDER BY rowid DESC
+  `).all().map(row => ({ ...row, current: row.id === current }));
+}
+
+export function resumeVersion(db, id) {
+  return db?.prepare('SELECT id, body, created_at AS createdAt FROM resumes WHERE id=?')
+    .get(requiredString(id, '简历版本 ID')) ?? null;
+}
+
+export function restoreResume(db, { id, currentId, confirm }) {
+  if (confirm !== true) throw new Error('请先预览并确认要恢复的简历');
+  return transaction(db, () => {
+    if (currentResumeRow(db)?.id !== requiredString(currentId, '当前简历 ID')) {
+      throw new Error('当前简历已变化，请重新读取后再恢复');
+    }
+    const row = resumeVersion(db, id);
+    if (!row) throw new Error('找不到这个简历版本');
+    const resume = JSON.parse(row.body);
+    if (!hasResumeDocument(resume)) throw new Error('这个版本缺少正文或可用原件');
+    if (resume.file && (!existsSync(resume.file) || (resume.sha256 &&
+        createHash('sha256').update(readFileSync(resume.file)).digest('hex') !== resume.sha256))) {
+      throw new Error('历史简历附件缺失或校验失败，请重新提供原件');
+    }
+    saveSetting(db, activeResumeSetting, row.id);
+    return { id: row.id, label: resume.label };
+  });
 }
 
 export function saveGrant(db, input) {

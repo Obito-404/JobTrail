@@ -8,18 +8,18 @@ import {
   openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, reserveAction, saveGrant,
   saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
 } from './store.mjs';
-import { saveCompany } from './profile.mjs';
-import { saveMatches } from './listings.mjs';
+import { resumeVersion, resumeVersions, restoreResume, saveCompany } from './profile.mjs';
+import { saveFavorite, saveMatches } from './listings.mjs';
 import { saveThreadSettings } from './followups.mjs';
 import { repairPlan, recordSync } from './repair.mjs';
-import { insights } from './insights.mjs';
+import { insights, previewSelection } from './insights.mjs';
 
 const writers = new Set([
   'prefs-save', 'resume-save', 'grant-save', 'jobs-save', 'reserve', 'finish', 'history-save', 'messages-save',
-  'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save',
+  'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore',
 ]);
 const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
-  'summary', 'analytics', 'repair-plan', 'followups', 'inbox']);
+  'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions']);
 
 function jsonInput(file) {
   const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -80,6 +80,21 @@ async function main() {
   try {
     switch (command) {
       case 'profile': return readProfile(db);
+      case 'prefs-preview': {
+        const { before, after } = previewSelection(db, input);
+        return { before, after };
+      }
+      case 'favorites': return listJobs(db, platform, input, values.job ?? []).filter(job => job.favoriteAt)
+        .sort((a,b) => b.favoriteAt.localeCompare(a.favoriteAt));
+      case 'favorite-save': return saveFavorite(db, input);
+      case 'resume-versions': {
+        if (input.id === undefined) return resumeVersions(db);
+        const row = resumeVersion(db, input.id);
+        if (!row) throw new Error('找不到这个简历版本');
+        const { label, content, facts, originalName, fileOutdated } = JSON.parse(row.body);
+        return { id: row.id, createdAt: row.createdAt, label, content, facts, originalName, fileOutdated };
+      }
+      case 'resume-restore': return restoreResume(db, input);
       case 'summary': return insights(db).summary;
       case 'analytics': return insights(db).effectiveness;
       case 'company-save': return saveCompany(db, input);

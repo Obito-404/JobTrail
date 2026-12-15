@@ -10,7 +10,7 @@
   const wall = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
   const hasResume = record => Boolean(record.applied || record.resumeSent);
   const contactOnly = record => record.contacted && !hasResume(record);
-  const requestedView = () => ['profile','analysis','nearby'].includes(location.hash?.slice(1))
+  const requestedView = () => ['profile','analysis','nearby','jobs'].includes(location.hash?.slice(1))
     ? location.hash.slice(1) : 'progress';
 
   Vue.createApp({
@@ -20,7 +20,8 @@
         connected: location.protocol !== 'file:', loadError: '',
         view: requestedView(), draftOpen: false, mode: 'records', filters: filters(), page: 0, pageSize: 20,
         stages, results, detailItem: null, detailMode: 'records',
-        saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12,
+        saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
+        task: '', jobScope: 'eligible', listingNotice: '', initialPane: 'resume',
         dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
         companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '加入黑名单' },
         matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低' },
@@ -33,14 +34,38 @@
     },
     beforeUnmount() { window.removeEventListener('hashchange', this.readView); },
     computed: {
-      workload() {
+      tasks() {
         const s = this.snapshot.summary;
         return s ? [
-          ['reply', '来信待查看', s.awaitingReview], ['followup', '可跟进', s.followupReady],
-          ['unknown', '进展待核实', s.unknown], ['missing', '缺少详情', s.missingDetail],
+          ['reply', 'HR 来信', s.awaitingReview], ['interview', '面试邀约', s.interviews],
+          ['followup', '可跟进', s.followupReady], ['matches', '今日新匹配', s.newMatched],
         ] : [];
       },
-      breakdown() { return this.snapshot.effectiveness?.[this.dimension] ?? []; },
+      activeTask() { return this.task || this.tasks.find(item => item[2])?.[0] || 'matches'; },
+      taskRows() {
+        if (this.activeTask === 'matches') return this.snapshot.workplaceJobs.filter(job => job.newMatched);
+        const key = { reply: 'lastInboundAt', interview: 'stageAt', followup: 'sentAt' }[this.activeTask];
+        const direction = this.activeTask === 'followup' ? 1 : -1;
+        return this.snapshot.records.filter(row => this.activeTask === 'reply' ? row.needsReply
+          : this.activeTask === 'followup' ? row.followupReady : row.stage === 'interview')
+          .sort((a,b) => direction * (a[key] ?? '').localeCompare(b[key] ?? ''));
+      },
+      missingSetup() {
+        return this.snapshot.setup && !this.snapshot.setup.resume ? ['简历', ...this.missingPreferences] : this.missingPreferences;
+      },
+      missingPreferences() {
+        const labels = { locations:'工作地点', roles:'岗位方向', salary:'最低月薪', platforms:'求职平台' };
+        return Object.keys(labels).filter(id => this.snapshot.setup?.[id] === false).map(id => labels[id]);
+      },
+      gettingStarted() {
+        const s = this.snapshot;
+        return this.connected && s.setup && !s.savedJobs && !s.records.length && !s.events.length && !s.summary?.unlinkedReview;
+      },
+      breakdown() {
+        const rows = this.snapshot.effectiveness?.[this.dimension] ?? [];
+        const key = this.insightOrder;
+        return [...rows].sort((a,b) => (b[key] ?? -1) - (a[key] ?? -1) || b.count - a.count);
+      },
       overview() { return this.snapshot.effectiveness?.total; },
       platforms() {
         const entries = Object.entries(this.snapshot.platformStats);
@@ -118,6 +143,11 @@
       detailRecord() {
         return this.detailMode === 'records' ? this.detailItem : this.snapshot.records[this.detailItem?.record ?? -1];
       },
+      detailListing() {
+        const row = this.detailRecord;
+        return row?.listingId && this.snapshot.workplaceJobs.find(job =>
+          job.platform === row.platform && job.id === row.listingId);
+      },
       detailEvents() {
         if (!this.detailItem) return [];
         if (this.detailMode === 'events') return [this.detailItem];
@@ -128,7 +158,13 @@
     watch: { pages(pages) { this.page = Math.min(this.page, pages - 1); } },
     methods: {
       readView() { this.view = requestedView(); },
-      chooseView(view) {
+      chooseView(view, scope = 'eligible') {
+        this.listingNotice = '';
+        if (view === 'jobs') this.jobScope = scope;
+        if (view === 'profile') {
+          this.initialPane = scope === 'preferences' ? 'preferences' : 'resume';
+          if (this.$refs.profile) this.$refs.profile.focusPane = this.initialPane;
+        }
         this.view = view;
         if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
         window.scrollTo(0, 0);
@@ -145,15 +181,45 @@
         }
       },
       rate(value) { return value == null ? '—' : (value * 100).toFixed(1) + '%'; },
+      openTask(row) {
+        if (this.activeTask === 'matches') return this.chooseView('jobs', 'matches');
+        return this.showDetail(row, 'records');
+      },
+      taskHint(row) {
+        if (this.activeTask === 'matches') return [row.salary, this.matches[row.match]].filter(Boolean).join(' · ');
+        if (this.activeTask === 'followup') return '上次发信 ' + this.pretty(row.sentAt);
+        if (this.activeTask === 'interview') return '核对时间 ' + this.pretty(row.stageAt);
+        return (row.recruiter || 'HR') + ' 来信 ' + this.pretty(row.lastInboundAt);
+      },
       showWork(stage) {
         this.mode = 'records';
-        this.filters = { ...filters(), stage: this.filters.stage === stage ? '' : stage };
+        this.filters = { ...filters(), stage };
         this.page = 0;
         this.$nextTick(() => this.$refs.records?.scrollIntoView({ block: 'start' }));
+      },
+      async changeListing(job, action) {
+        if (this.saving || !job) return;
+        if (action === 'block' && !job.blocked && !window.confirm('屏蔽「' + job.company + '」？以后将跳过这家公司，已保存的进展会保留。')) return;
+        const { platform, id, company } = job;
+        this.saving = true;
+        this.recordNotice = '';
+        this.listingNotice = '';
+        try {
+          const input = action === 'favorite' ? { favorite: !job.favoriteAt } : { blocked: !job.blocked };
+          const res = await fetch('./api/listing', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ platform, id, company, action, ...input }) });
+          const snapshot = await res.json();
+          if (!res.ok) throw new Error(snapshot.error);
+          this.snapshot = snapshot;
+          this.listingNotice = action === 'favorite' ? (input.favorite ? '已加入我的收藏。' : '已取消收藏。')
+            : (input.blocked ? '已屏蔽，可在「已屏蔽」中取消。' : '已取消屏蔽。');
+        } catch (error) { this.listingNotice = error.message || '未能保存，请稍后重试。'; }
+        finally { this.saving = false; }
       },
       async changeRecord(changes) {
         const item = this.detailRecord;
         this.saving = true;
+        this.listingNotice = '';
         this.recordNotice = '';
         try {
           const res = await fetch('./api/record', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -186,13 +252,15 @@
       },
       showPending() { this.mode = 'events'; this.filters = { ...filters(), result: 'pending' }; this.page = 0; },
       clearFilters() { this.filters = filters(); this.page = 0; },
-      async showDetail(row) {
+      async showDetail(row, mode = this.mode) {
         this.recordNotice = '';
+        this.listingNotice = '';
         this.detailItem = row;
-        this.detailMode = this.mode;
+        this.detailMode = mode;
         await this.$nextTick();
         this.$refs.detailDialog.showModal();
       },
     },
-  }).component('nearby-panel', window.JobTrailNearby).component('profile-panel', window.JobTrailProfile).mount('#app');
+  }).component('nearby-panel', window.JobTrailNearby).component('profile-panel', window.JobTrailProfile)
+    .component('job-list', window.JobTrailSelection).mount('#app');
 })();

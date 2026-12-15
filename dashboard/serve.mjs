@@ -5,12 +5,14 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { listPipeline, openStore } from '../.agents/skills/job-search/scripts/store.mjs';
+import { companyRule, effectivePrefs, listPipeline, openStore, saveFavorite } from '../.agents/skills/job-search/scripts/store.mjs';
 import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
 import { saveCompany } from '../.agents/skills/job-search/scripts/profile.mjs';
 import { dashboardTemplate, dataDirectory, readSnapshot, recordKey } from './snapshot.mjs';
 import { createMapService, MapError } from './map-service.mjs';
-import { currentAttachment, ProfileError, readDashboardProfile, saveDashboardProfile } from './profile-service.mjs';
+import {
+  currentAttachment, previewPreferences, ProfileError, readDashboardProfile, readVersion, restoreVersion, saveDashboardProfile,
+} from './profile-service.mjs';
 
 export const dashboardPort = 47680;
 export const databaseIdentity = directory => createHash('sha256').update(directory).digest('hex').slice(0, 20);
@@ -22,6 +24,8 @@ const assets = {
   '/board.js': ['board.js', 'text/javascript'],
   '/profile.js': ['profile.js', 'text/javascript'],
   '/profile.css': ['profile.css', 'text/css'],
+  '/selection.js': ['selection.js', 'text/javascript'],
+  '/selection.css': ['selection.css', 'text/css'],
   '/nearby.js': ['nearby.js', 'text/javascript'],
   '/node_modules/vue/dist/vue.global.prod.js': ['node_modules/vue/dist/vue.global.prod.js', 'text/javascript'],
   '/node_modules/leaflet/dist/leaflet.js': ['node_modules/leaflet/dist/leaflet.js', 'text/javascript'],
@@ -88,6 +92,27 @@ export function createDashboardServer(directory) {
     return dashboard();
   }
 
+  function changeListing(input) {
+    if (typeof input.platform !== 'string' || typeof input.id !== 'string' || !input.company) {
+      throw new MapError('请选择本地岗位。');
+    }
+    const db = openStore(DatabaseSync, directory, true);
+    try {
+      if (input.action === 'favorite' && typeof input.favorite === 'boolean') {
+        try { saveFavorite(db, input); }
+        catch { throw new MapError('未能更新收藏，请刷新后重试。', 409); }
+      } else if (input.action === 'block' && typeof input.blocked === 'boolean') {
+        const row = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(input.platform, input.id);
+        const job = row && JSON.parse(row.body);
+        if (!job || input.company !== job.company) throw new MapError('公司已变化，请刷新。', 409);
+        const rule = companyRule(job, effectivePrefs(db));
+        if (input.blocked && rule?.mode !== 'blocked') saveCompany(db, { name: job.company, mode: 'blocked' });
+        if (!input.blocked && rule?.mode === 'blocked') saveCompany(db, { name: rule.name, mode: 'remove' });
+      } else throw new MapError('请核对收藏或屏蔽操作。');
+    } finally { db.close(); }
+    return dashboard();
+  }
+
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -106,20 +131,26 @@ export function createDashboardServer(directory) {
       if (req.headers.host !== host) return json(res, { error: '请从本机看板地址打开。' }, 403);
       const url = new URL(req.url, origin);
       const path = url.pathname;
-      if (path === '/api/profile' || path === '/api/profile/attachment') {
+      if (path === '/api/profile' || path.startsWith('/api/profile/')) {
         res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         if (req.headers['x-jobtrail-profile'] !== '1' || (req.headers.origin && req.headers.origin !== origin)
           || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
           return json(res, { error: '请从本机看板打开档案。' }, 403);
         }
         if (req.method === 'GET' && path === '/api/profile') return json(res, readDashboardProfile(directory));
-        if (req.method === 'GET') {
-          const bytes = currentAttachment(directory, url.searchParams.get('id'));
+        if (req.method === 'GET' && path === '/api/profile/version') {
+          return json(res, readVersion(directory, url.searchParams.get('id')));
+        }
+        if (req.method === 'GET' && ['/api/profile/attachment','/api/profile/version/attachment'].includes(path)) {
+          const bytes = currentAttachment(directory, url.searchParams.get('id'), { history: path === '/api/profile/version/attachment' });
           res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment' });
           return res.end(bytes);
         }
-        if (req.method === 'POST' && path === '/api/profile' && req.headers.origin === origin) {
-          return json(res, saveDashboardProfile(directory, await jsonBody(req, 512 * 1024)));
+        if (req.method === 'POST' && req.headers.origin === origin) {
+          const input = await jsonBody(req, 512 * 1024);
+          if (path === '/api/profile/preview') return json(res, previewPreferences(directory, input));
+          if (path === '/api/profile/restore') return json(res, restoreVersion(directory, input));
+          if (path === '/api/profile') return json(res, saveDashboardProfile(directory, input));
         }
         return json(res, { error: '请从本机看板修改档案。' }, 403);
       }
@@ -138,10 +169,11 @@ export function createDashboardServer(directory) {
         }
       }
 
-      if (req.method === 'POST' && (path.startsWith('/api/map/') || path === '/api/record')) {
+      if (req.method === 'POST' && (path.startsWith('/api/map/') || path === '/api/record' || path === '/api/listing')) {
         if (req.headers.origin !== origin) return json(res, { error: '请从本机看板操作。' }, 403);
         const input = await jsonBody(req);
         if (path === '/api/record') return json(res, changeRecord(input));
+        if (path === '/api/listing') return json(res, changeListing(input));
         if (path === '/api/map/home') return json(res, map.saveHome(input));
         if (path === '/api/map/key') return json(res, map.saveKey(input));
         if (path === '/api/map/search') return json(res, { matches: await map.searchAddress(input) });

@@ -4,8 +4,10 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   activateResume, currentResumeRow, defaultPrefs, effectivePrefs, employerKey, openStore,
-  resumeText, saveSetting, setting, transaction,
+  resumeText, resumeVersion, resumeVersions, restoreResume, saveSetting, setting, transaction,
 } from '../.agents/skills/job-search/scripts/store.mjs';
+import { previewSelection } from '../.agents/skills/job-search/scripts/insights.mjs';
+import { jobCard } from './snapshot.mjs';
 
 export class ProfileError extends Error {
   constructor(message, status = 400, conflicts = []) {
@@ -35,19 +37,69 @@ function localAttachment(directory, resume) {
 
 // Only the dedicated, on-demand profile request may read the resume. Keep it out
 // of the statistics endpoint, generated HTML, logs and client-side persistence.
-function view(db, directory) {
-  const row = currentResumeRow(db);
+function resumeView(directory, row) {
   const stored = row && JSON.parse(row.body);
-  const resume = stored ? {
+  return stored ? {
     id: row.id, label: stored.label, facts: stored.facts ?? [], content: stored.content ?? '',
-    createdAt: db.prepare('SELECT created_at FROM resumes WHERE id=?').get(row.id).created_at,
+    createdAt: row.createdAt,
     attachment: localAttachment(directory, stored) ? basename(stored.originalName || '简历附件') : null,
     fileOutdated: Boolean(stored.fileOutdated),
   } : null;
+}
+
+function view(db, directory) {
+  const current = currentResumeRow(db);
+  const resume = current ? resumeView(directory, resumeVersion(db, current.id)) : null;
   const preferences = effectivePrefs(db);
   const versions = Object.fromEntries(Object.entries(preferences)
     .map(([key, value]) => [key, digest(JSON.stringify(value))]));
-  return { resume, preferences, versions, homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
+  return { resume, history: resumeVersions(db), preferences, versions,
+    homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
+}
+
+export function readVersion(directory, id) {
+  const db = openStore(DatabaseSync, directory);
+  try {
+    const row = id?.trim() && resumeVersion(db, id);
+    if (!row) throw new ProfileError('找不到这个简历版本。', 404);
+    return resumeView(directory, row);
+  } finally { db?.close(); }
+}
+
+export function restoreVersion(directory, input) {
+  onlyKeys(input, ['currentId', 'id', 'confirm']);
+  const db = openStore(DatabaseSync, directory, true);
+  try {
+    const version = typeof input.id === 'string' && input.id.trim() && resumeVersion(db, input.id);
+    if (!version) throw new ProfileError('找不到这个简历版本。', 404);
+    const resume = JSON.parse(version.body);
+    if (resume.file && !localAttachment(directory, resume)) throw new ProfileError('这个版本的附件已不可用。');
+    try {
+      restoreResume(db, input);
+    } catch (error) {
+      if (currentResumeRow(db)?.id !== input.currentId) {
+        throw new ProfileError('当前简历已变化，请重新读取后再恢复。', 409, ['resume']);
+      }
+      throw new ProfileError(error.code ? '未能恢复简历，请检查本地原件。' : error.message);
+    }
+    return view(db, directory);
+  } finally { db.close(); }
+}
+
+export function previewPreferences(directory, input) {
+  onlyKeys(input, ['preferences']);
+  onlyKeys(input.preferences, Object.keys(defaultPrefs));
+  const db = openStore(DatabaseSync, directory);
+  try {
+    db?.exec('BEGIN');
+    try {
+      validatedPreferences(db, input.preferences);
+    } catch (error) {
+      throw new ProfileError(error.code || error instanceof TypeError ? '请检查偏好格式。' : error.message);
+    }
+    const { before, after, rows } = previewSelection(db, input.preferences);
+    return { before, after, jobs: rows.map(jobCard) };
+  } finally { db?.close(); }
 }
 
 export function readDashboardProfile(directory) {
@@ -123,10 +175,11 @@ export function saveDashboardProfile(directory, input) {
   } finally { db.close(); }
 }
 
-export function currentAttachment(directory, id) {
+export function currentAttachment(directory, id, { history = false } = {}) {
   const db = openStore(DatabaseSync, directory);
   try {
-    const row = currentResumeRow(db);
+    const row = history ? id?.trim() && resumeVersion(db, id) : currentResumeRow(db);
+    if (history && !row) throw new ProfileError('找不到这个简历版本。', 404);
     if (!row || !id || id !== row.id) throw new ProfileError('当前简历已变化，请重新读取。', 409);
     const record = JSON.parse(row.body);
     const path = localAttachment(directory, record);

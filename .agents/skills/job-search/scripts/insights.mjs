@@ -40,17 +40,50 @@ function report(data, names = []) {
   }
   return [...groups.values()].map(row => {
     const known = row.replied + row.waiting;
-    return { ...row, known, replyRate: known ? row.replied / known : null };
+    return { ...row, known, replyRate: known ? row.replied / known : null,
+      interviewRate: row.count ? row.interviews / row.count : null };
   }).sort((a,b) => b.count - a.count);
 }
 
-export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePrefs(db), now = new Date()) {
-  const byId = new Map(jobs.map(job => [jobKey(job.platform, job.id), job]));
-  const tracked = new Set(pipeline.map(row => jobKey(row.platform, row.jobId)));
+// Count a job once across accounts, but never merge equal IDs from different platforms.
+export function selectJobs(jobs, pipeline, prefs, now = new Date()) {
+  const trackedJobs = new Set(pipeline.filter(row => row.jobId).map(row => jobKey(row.platform, row.jobId)));
   const day = chinaDate.format(now);
-  const today = time => time && chinaDate.format(new Date(time)) === day;
-  const candidates = jobs.filter(job => !tracked.has(jobKey(job.platform, job.id)) && today(job.firstSeen)
-    && prefs.platforms.includes(job.platform) && job.screen.status === 'eligible' && job.availability?.status !== 'closed');
+  return jobs.map(job => {
+    const tracked = trackedJobs.has(jobKey(job.platform, job.id));
+    const inScope = prefs.platforms.includes(job.platform);
+    const newEligible = inScope && !tracked && job.screen.status === 'eligible'
+      && Boolean(job.firstSeen) && chinaDate.format(new Date(job.firstSeen)) === day;
+    const newMatched = newEligible && !job.matchStale && ['high','medium'].includes(job.match?.level);
+    return { job, tracked, inScope, newEligible, newMatched };
+  });
+}
+
+function counts(rows) {
+  const result = { total: 0, eligible: 0, review: 0, excluded: 0, untracked: 0 };
+  for (const { job, tracked, inScope } of rows) {
+    if (!inScope) continue;
+    result.total++;
+    result[job.screen.status]++;
+    if (!tracked && job.screen.status === 'eligible') result.untracked++;
+  }
+  return result;
+}
+
+export function previewSelection(db, changes) {
+  const prefs = effectivePrefs(db, changes);
+  const pipeline = listPipeline(db, null, null, []);
+  const now = new Date();
+  const current = selectJobs(listJobs(db, null, {}, []), pipeline, effectivePrefs(db), now);
+  const rows = Object.keys(changes).length
+    ? selectJobs(listJobs(db, null, changes, []), pipeline, prefs, now) : current;
+  return { before: counts(current), after: counts(rows), rows: rows.filter(row => row.inScope) };
+}
+
+export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePrefs(db), now = new Date(),
+  selection = selectJobs(jobs, pipeline, prefs, now)) {
+  const byId = new Map(jobs.map(job => [jobKey(job.platform, job.id), job]));
+  const day = chinaDate.format(now);
   const count = pred => pipeline.filter(pred).length;
   const repair = repairQueue(jobs, pipeline, { limit: 0 });
   const latest = {};
@@ -67,8 +100,9 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
     awaitingReview: count(t => t.needsReply), unlinkedReview, interviews: count(t => t.stage === 'interview'),
     followupReady: count(t => t.followupReady), readFollowups: count(t => t.followupReady && t.readWithoutReply),
     unknown: count(t => !t.stage), pending: actions.filter(row => row.status === 'pending').length,
-    newEligible: candidates.length,
-    newMatched: candidates.filter(job => !job.matchStale && ['high','medium'].includes(job.match?.level)).length,
+    newEligible: selection.filter(row => row.newEligible).length,
+    newMatched: selection.filter(row => row.newMatched).length,
+    favorites: jobs.filter(job => job.favoriteAt).length,
     followupDays: prefs.followupDays, maxFollowups: prefs.maxFollowups,
     closed: jobs.filter(j => j.availability?.status === 'closed').length,
     withCoordinates: jobs.filter(j => j.workplaceCoordinates?.length).length,

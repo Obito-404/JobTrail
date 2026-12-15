@@ -5,9 +5,9 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
 import { workplacePlaces } from '../.agents/skills/job-search/scripts/locations.mjs';
-import { buildInsights } from '../.agents/skills/job-search/scripts/insights.mjs';
+import { buildInsights, selectJobs } from '../.agents/skills/job-search/scripts/insights.mjs';
 import {
-  listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
+  currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { platforms } from '../.agents/skills/job-search/scripts/platforms.mjs';
 
@@ -57,13 +57,17 @@ function summarizePlatforms(jobs, records, events, latest) {
   return summary;
 }
 
-function workplaceJobs(jobs) {
-  return jobs.map(job => ({
+export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
+  return {
     platform: job.platform, id: job.id, title: job.title, company: job.company,
-    city: job.location ?? null, url: publicJobUrl(job.url, job.platform, job.id), places: workplacePlaces(job),
+    city: job.location ?? null, url: publicJobUrl(job.url, job.platform, job.id),
     availability: job.availability?.status ?? 'unknown', eligible: job.screen.status === 'eligible',
-    salary: job.salaryLabel ?? null, match: job.matchStale ? null : job.match?.level ?? null,
-  }));
+    salary: job.salaryLabel || (job.monthlyMinCny ? job.monthlyMinCny + ' 元起' : null),
+    match: job.matchStale ? null : job.match?.level ?? null,
+    favoriteAt: job.favoriteAt ?? null, blocked: job.screen.companyMode === 'blocked',
+    status: job.screen.status, reasons: job.screen.reasons, distanceKm: job.screen.distanceKm,
+    tracked, inScope, newMatched, newEligible,
+  };
 }
 
 export const recordKey = entry => createHash('sha256').update(JSON.stringify([
@@ -75,6 +79,9 @@ function buildSnapshot(db) {
   const jobs = new Map(savedJobs.map(job => [jobKey(job.platform, job.id), job]));
   const history = new Map(listHistory(db, undefined, undefined, []).map(event => [event.id, event]));
   const pipeline = listPipeline(db, undefined, undefined, [], {});
+  const now = new Date();
+  const prefs = effectivePrefs(db);
+  const selection = selectJobs(savedJobs, pipeline, prefs, now);
   const byJob = new Map();
   const byThread = new Map();
   const latest = {};
@@ -98,7 +105,8 @@ function buildSnapshot(db) {
         level: match.level, reason: proof(match.reason), advice: proof(match.advice),
         strengths: match.strengths.map(proof), gaps: match.gaps.map(proof), assessedAt: match.assessedAt,
       },
-      id, platform: entry.platform, company: entry.company ?? job?.company ?? null,
+      id, listingId: job && (!entry.company || entry.company === job.company) ? job.id : null,
+      platform: entry.platform, company: entry.company ?? job?.company ?? null,
       title: entry.title ?? job?.title ?? null, recruiter: entry.recruiter ?? null,
       city: job?.location ?? null, url: publicJobUrl(entry.jobUrl, entry.platform, entry.jobId) ?? publicJobUrl(job?.url, entry.platform, entry.jobId),
       applied: entry.applied, resumeSent: entry.resumeSent, contacted: entry.contacted,
@@ -177,8 +185,11 @@ function buildSnapshot(db) {
   const platformStats = summarizePlatforms(savedJobs, records, events, latest);
   return {
     generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
-    platformStats, records, events, workplaceJobs: workplaceJobs(savedJobs),
-    ...buildInsights(db, savedJobs, pipeline, actions),
+    platformStats, records, events,
+    setup: { resume: Boolean(currentResumeRow(db)), locations: !!prefs.locations.length,
+      roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null, platforms: !!prefs.platforms.length },
+    workplaceJobs: selection.map(row => ({ ...jobCard(row), places: workplacePlaces(row.job) })),
+    ...buildInsights(db, savedJobs, pipeline, actions, prefs, now, selection),
   };
 }
 

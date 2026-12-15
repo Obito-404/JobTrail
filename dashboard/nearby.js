@@ -25,8 +25,9 @@
 
   window.JobTrailNearby = {
     template: '#nearby-panel',
-    props: { jobs: { type: Array, required: true }, platforms: { type: Object, required: true }, connected: Boolean },
-    emits: ['location-change'],
+    props: { jobs: { type: Array, required: true }, platforms: { type: Object, required: true }, connected: Boolean,
+      busy: Boolean, listingNotice: String },
+    emits: ['location-change','change'],
     data() {
       return {
         home: null, points: {}, keyConfigured: false, key: '', settingsOpen: false,
@@ -44,7 +45,8 @@
         const groups = new Map();
         const query = this.query.trim().toLocaleLowerCase();
         for (const job of this.jobs) {
-          if (this.scope === 'eligible' && !job.eligible) continue;
+          if (this.scope === 'eligible' && (!job.eligible || !job.inScope)) continue;
+          if (this.scope === 'favorites' && !job.favoriteAt) continue;
           if (this.scope === 'active' && job.availability === 'closed') continue;
           if (this.platform && job.platform !== this.platform) continue;
           if (this.city && job.city !== this.city) continue;

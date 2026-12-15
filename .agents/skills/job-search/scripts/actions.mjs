@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
-import { effectivePrefs } from './profile.mjs';
+import { currentResumeRow, effectivePrefs } from './profile.mjs';
 import { companyMode, educationFit, screen } from './listings.mjs';
 import { locationContext } from './locations.mjs';
 import { threadSettings } from './followups.mjs';
@@ -107,8 +107,9 @@ export function reserveAction(db, input) {
       action.job = JSON.parse(row.body);
       const { preferences, context } = checkTarget(db, action.job, input.override);
       action.resumeId = requiredString(input.resumeId, '实际使用的简历版本 ID');
-      const resumeRow = db.prepare('SELECT body FROM resumes WHERE id = ?').get(action.resumeId);
+      const resumeRow = currentResumeRow(db);
       if (!resumeRow) throw new Error('先归档实际使用的简历版本');
+      if (resumeRow.id !== action.resumeId) throw new Error('当前简历已变化，请先核对实际投递版本');
       const resume = JSON.parse(resumeRow.body);
       const hasFile = resume.file && !resume.fileOutdated && existsSync(resume.file)
         && (!resume.sha256 || createHash('sha256').update(readFileSync(resume.file)).digest('hex') === resume.sha256);

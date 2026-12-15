@@ -5,6 +5,7 @@
   const different = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
   const emptyResume = () => ({ id: null, label: '', content: '', facts: [] });
   const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium' });
+  const versionDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' });
   const degrees = { any: '不限', middle_school: '初中及以下', high_school: '高中及以下', associate: '大专及以下',
     bachelor: '本科及以下', master: '硕士及以下', doctorate: '博士及以下' };
   const companyModes = { prefer: '优先推荐', avoid: '降低推荐', blocked: '黑名单' };
@@ -18,7 +19,7 @@
   const listFields = ['locations','roles','preferredAreas','excludedAreas'];
   const fields = ['label','content','facts'];
 
-  async function request(data, attachmentId) {
+  async function request(data, path = '') {
     const headers = { 'X-JobTrail-Profile': '1' };
     const options = { headers, cache: 'no-store' };
     if (data) {
@@ -26,9 +27,8 @@
       options.method = 'POST';
       options.body = JSON.stringify(data);
     }
-    const path = attachmentId ? '/attachment?id=' + encodeURIComponent(attachmentId) : '';
     const response = await fetch('./api/profile' + path, options);
-    if (response.ok && attachmentId) return response.blob();
+    if (response.ok && path.includes('/attachment?')) return response.blob();
     const payload = await response.json();
     if (!response.ok) {
       const error = new Error(payload.error || '无法读取本地档案。');
@@ -67,13 +67,16 @@
   window.JobTrailProfile = {
     template: '#profile-panel',
     components: { 'tag-field': TagField },
-    props: { active: Boolean, connected: Boolean, platforms: Object },
-    emits: ['saved', 'draft', 'map'],
+    props: { active: Boolean, connected: Boolean, platforms: Object, initialPane: String, jobs: Array,
+      busy: Boolean, listingNotice: String },
+    emits: ['saved', 'draft', 'map', 'change'],
     data() {
       return {
         source: null, resume: emptyResume(), prefs: {}, pending: {}, salaryMode: 'unset',
-        sizeMode: 'unset', sizeMin: '', sizeMax: '', editing: false, focusPane: 'resume',
+        sizeMode: 'unset', sizeMin: '', sizeMax: '', editing: false, focusPane: this.initialPane || 'resume',
         loading: false, saving: false, error: '', notice: '', conflicts: [],
+        preview: null, previewError: '', previewTimer: null, previewSeq: 0, previewing: false,
+        historyId: '', historical: null, historyError: '', historySeq: 0,
         degrees, companyModes, titles,
       };
     },
@@ -100,6 +103,24 @@
         return changes;
       },
       dirty() { return this.resumeChanged || Object.keys(this.edits).length > 0; },
+      screeningInput() {
+        if (!this.source) return '';
+        const changes = this.preferenceChanges();
+        delete changes.followupDays;
+        delete changes.maxFollowups;
+        return JSON.stringify(changes);
+      },
+      trialChanged() { return Boolean(this.screeningInput && this.screeningInput !== '{}'); },
+      trialJobs() {
+        const marks = new Map((this.jobs || []).map(j => [j.platform + '/' + j.id, j.favoriteAt]));
+        return (this.preview?.jobs ?? []).map(job => ({ ...job, favoriteAt: marks.get(job.platform + '/' + job.id) }));
+      },
+      versionChanges() {
+        const current = this.source?.resume;
+        if (!this.historical || !current) return [];
+        const names = { label:'名称', facts:'简历要点', content:'正文', attachment:'原件', fileOutdated:'附件状态' };
+        return Object.keys(names).filter(key => different(current[key], this.historical[key])).map(key => names[key]);
+      },
       updateCount() { return Number(this.resumeChanged) + Object.keys(this.edits).length; },
       resumeDate() { return this.resume.createdAt ? date.format(new Date(this.resume.createdAt)) : ''; },
       bodyLines() {
@@ -125,9 +146,13 @@
       async active(visible) {
         if (visible && this.dirty && this.source) {
           // A map edit may have happened while a draft was open.
-          try { this.source.homeLabel = (await request()).homeLabel; } catch { this.error = '住址暂时无法刷新，修改仍在本页。'; }
+          try {
+            this.source.homeLabel = (await request()).homeLabel;
+            this.schedulePreview();
+          } catch { this.error = '住址暂时无法刷新，修改仍在本页。'; }
         }
       },
+      screeningInput() { this.schedulePreview(); },
       dirty(value) { this.$emit('draft', value); },
       updateCount() { if (this.dirty) this.notice = ''; },
     },
@@ -137,6 +162,9 @@
       if (this.connected) this.load();
     },
     beforeUnmount() {
+      clearTimeout(this.previewTimer);
+      this.previewSeq++;
+      this.historySeq++;
       window.removeEventListener('beforeunload', this.guard);
       window.removeEventListener('keydown', this.shortcut);
     },
@@ -147,21 +175,104 @@
       shortcut(event) {
         if (!this.active || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
         event.preventDefault();
-        if (this.dirty && !this.saving && !this.$refs.confirm?.open) this.review();
+        if (this.dirty && !this.saving && !this.$el.querySelector('dialog[open]')) this.review();
       },
       fill(profile) {
         this.source = profile;
         this.resume = clone(profile.resume || emptyResume());
-        this.prefs = clone(profile.preferences);
+        this.fillPreferences(profile.preferences);
+        this.editing = !profile.resume;
+        this.error = '';
+        this.notice = '';
+        this.conflicts = [];
+        this.schedulePreview();
+      },
+      fillPreferences(preferences) {
+        this.prefs = clone(preferences);
         this.salaryMode = this.prefs.monthlyMinCny == null ? 'unset' : this.prefs.monthlyMinCny === 0 ? 'any' : 'min';
         this.sizeMode = this.prefs.companySize?.mode ?? 'unset';
         this.sizeMin = this.prefs.companySize?.minEmployees ?? '';
         this.sizeMax = this.prefs.companySize?.maxEmployees ?? '';
-        this.editing = !profile.resume;
         this.pending = {};
-        this.error = '';
-        this.notice = '';
-        this.conflicts = [];
+      },
+      preferenceChanges() {
+        const changes = clone(this.edits);
+        for (const key of ['required','preferred']) if (changes[key]) changes[key] = changes[key].filter(s => s.trim());
+        return changes;
+      },
+      schedulePreview() {
+        clearTimeout(this.previewTimer);
+        const seq = ++this.previewSeq;
+        this.previewError = '';
+        this.previewing = true;
+        this.previewTimer = setTimeout(async () => {
+          try {
+            const problem = this.invalid(true);
+            if (problem && problem[0] !== 'follow') throw new Error(problem[1]);
+            const result = await request({ preferences: JSON.parse(this.screeningInput) }, '/preview');
+            if (seq === this.previewSeq) this.preview = result;
+          } catch (error) {
+            if (seq === this.previewSeq) this.previewError = error.message || '暂时无法试算。';
+          } finally { if (seq === this.previewSeq) this.previewing = false; }
+        }, 260);
+      },
+      finishTrial() {
+        this.$refs.trial.close();
+        const { followupDays, maxFollowups } = this.prefs;
+        this.fillPreferences({ ...this.source.preferences, followupDays, maxFollowups });
+        this.notice = '已结束本次筛选，长期偏好未变。';
+      },
+      versionLabel(item) {
+        return (item.current ? '当前 · ' : '') + versionDate.format(new Date(item.createdAt)) + ' · ' + item.label;
+      },
+      showHistory() {
+        this.historyId = (this.source.history.find(item => !item.current) ?? this.source.history[0]).id;
+        this.loadVersion();
+        this.$refs.history.showModal();
+      },
+      async loadVersion() {
+        const seq = ++this.historySeq;
+        this.historical = null;
+        this.historyError = '';
+        try {
+          const data = await request(null, '/version?id=' + encodeURIComponent(this.historyId));
+          if (seq === this.historySeq) this.historical = data;
+        } catch (error) { if (seq === this.historySeq) this.historyError = error.message; }
+      },
+      appendFacts() {
+        const current = new Set(this.resume.facts.map(f => f.trim()));
+        const extra = this.historical.facts.filter(f => !current.has(f.trim()));
+        if (!extra.length) { this.historyError = '这些要点已经在当前简历中。'; return; }
+        this.resume.facts.push(...extra);
+        this.editing = true;
+        this.$refs.history.close();
+        this.$nextTick(() => { this.notice = '已在草稿中补充 ' + extra.length + ' 条要点，请核对后保存。'; });
+      },
+      async downloadVersion() {
+        const version = this.historical;
+        try { download(await request(null, '/version/attachment?id=' + encodeURIComponent(version.id)), version.attachment); }
+        catch (error) { this.historyError = error.message; }
+      },
+      async restore() {
+        if (this.saving || !this.historical || this.resumeChanged || this.historical.id === this.resume.id) return;
+        this.saving = true;
+        this.historyError = '';
+        try {
+          const data = await request({ currentId: this.resume.id, id: this.historical.id, confirm: true }, '/restore');
+          this.$refs.history.close();
+          if (this.dirty) {
+            this.source.history = data.history;
+            this.source.resume = data.resume;
+            this.resume = clone(data.resume);
+            this.editing = false;
+            this.schedulePreview();
+          } else this.fill(data);
+          this.notice = '已切换当前简历，原版本仍可在历史版本中找到。';
+          this.$emit('saved');
+        } catch (error) {
+          this.historyError = error.message;
+          this.conflicts = error.conflicts || [];
+        } finally { this.saving = false; }
       },
       async load() {
         if (this.dirty && !window.confirm('重新读取会丢弃本页未保存的修改，确定继续吗？')) return;
@@ -220,12 +331,12 @@
         download(new Blob([this.resume.content], {type:'text/plain;charset=utf-8'}), (this.resume.label || '简历') + '.txt');
       },
       async downloadAttachment() {
-        try { download(await request(null, this.resume.id), this.resume.attachment); }
+        try { download(await request(null, '/attachment?id=' + encodeURIComponent(this.resume.id)), this.resume.attachment); }
         catch (error) { this.error = error.message; }
       },
-      invalid() {
+      invalid(preferencesOnly = false) {
         const p = this.prefs;
-        if (this.resumeChanged) {
+        if (!preferencesOnly && this.resumeChanged) {
           if (!this.resume.label.trim()) return ['resume','请填写简历名称。'];
           if (!this.resume.content.trim() && (!this.resume.attachment || this.source.resume?.content)) return ['resume','请填写简历正文。'];
           if (!this.resume.facts.some(s => s.trim())) return ['resume','请添加至少一条简历要点。'];
@@ -268,8 +379,7 @@
       async save() {
         if (this.saving) return;
         this.$refs.confirm?.close();
-        const changes = clone(this.edits);
-        for (const key of ['required','preferred']) if (changes[key]) changes[key] = changes[key].filter(s => s.trim());
+        const changes = this.preferenceChanges();
         const payload = { preferences: changes, versions: this.source.versions };
         if (this.resumeChanged) {
           const { id, label, content, facts } = this.resume;

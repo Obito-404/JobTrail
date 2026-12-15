@@ -7,10 +7,13 @@
 | `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘、猎聘和智联招聘。登录检测范围与实际搜岗、投递范围分开。可重复传入 `--platform` 限定范围。 |
 | `profile` | 从同一本地数据库读取当前简历、偏好、`applyGrants` 和 `replyGrants`。`resumes` 返回当前一份或空列表。 |
 | `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
+| `prefs-preview` | 对本地已收录岗位试算。输入格式同 `prefs-save`，返回修改前后的初筛数量，不保存。 |
 | `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
+| `resume-versions`、`resume-restore` | 列出本地历史版本、预览指定内容，或确认后切换唯一的当前简历。 |
 | `grant-save` | 默认保存持续代投范围。`kind: "reply"` 保存用户明确授权的账号自动回复范围。暂停用相同授权类型、平台和账号，传 `enabled: false`。 |
 | `jobs-save` | 写入本轮观察到的岗位数组，并返回新增或变更的岗位 ID。 |
 | `jobs [--platform 51job]` | 含硬条件结果的岗位记录。可用 `--input` 传本轮偏好覆盖值，适用 `--job <ID>` 只读这轮岗位。 |
+| `favorites [--platform boss]`、`favorite-save` | 查询岗位收藏或按平台和岗位 ID 设置收藏状态。 |
 | `history-save` | 合并平台确认的投递、主动开聊和发简历记录，也可核实本地待核实投递。 |
 | `history [--kind apply\|contact\|resume_sent] [--platform 51job] [--account 主账号]` | 查询已确认的求职记录，按发生日期倒序排列，日期未知的排在末尾。 |
 | `progress [--reply waiting\|replied\|unchecked] [--kind apply\|contact\|resume_sent] [--platform 51job] [--company 公司名]` | 按动作和回复状态查询本地进度。支持 `--account` 和 `--job`。 |
@@ -38,13 +41,15 @@
 
 `pipeline --stage unknown` 查待核实进展。四种主状态不变。`lastInboundAt`、`lastOutboundAt`、`lastSyncAt` 分别是可核实的来信、发信和核对时间。`followupCount` 只统计已确认的 `follow-up:` 动作。`followupReason` 给出跳过原因。`followups --input` 可传 `{"followupDays":3,"maxFollowups":2}` 覆盖本轮间隔与次数上限，按完整 24 小时计。长期值用 `prefs-save`。跟进时把相同覆盖值传给 `reserve.override`。每次用最新我方消息 ID 生成 `follow-up:<ID>`，收到回信先处理来信。
 
-`analytics` 的简历回复率按确认发出简历的岗位或会话去重。分母只包含有后续来信或已核对未回的记录。单有投递回执、当前主状态或已读标记不足以认定有无回信。没有已核实样本时为 `null`。招呼文案按每个会话首次已确认且带 `variant` 的消息分组，缺少可信时间或回信证据时单列待核实。邀约数按当前面试状态统计。
+`analytics` 的简历回复率按确认发出简历的岗位或会话去重。分母只包含有后续来信或已核对未回的记录。单有投递回执、当前主状态或已读标记不足以认定有无回信。没有已核实样本时为 `null`。招呼文案按每个会话首次已确认且带 `variant` 的消息分组，缺少可信时间或回信证据时单列待核实。当前邀约率 `interviewRate` 按当前面试邀约数除以本组全部已发简历或招呼数计算，分母为零时返回 `null`。状态变化后这个比例也会变。
 
 ## 距离和公司
 
 距离偏好示例为 `{"maxDistanceKm":30,"preferredDistanceKm":10,"unknownDistance":"review","preferredAreas":["横沥镇"],"excludedAreas":["某镇"]}`。上限和优先距离用正数，清空用 `null`，默认均未设。未知距离可选 `keep` 保留、`exclude` 排除或默认 `review` 在有硬上限时待核实。按工作地址换算直线距离，公司办公地址仅供参考。多地点有超限或排除区域时先核实实际到岗地址。住址沿用看板。坐标换算共用看板的 gcoord 依赖，在项目下运行 `npm ci --prefix dashboard` 安装。缺依赖时无法换算的平台点保留待核实。
 
 `company-save` 示例为 `{"name":"某科技有限公司","mode":"blocked"}`。可用 `prefer`、`avoid`、`blocked`、`remove` 表示优先、降低推荐、屏蔽、清除。用公司名或已核实的工商全称精确匹配，不做模糊合并。行业和公司性质沿用 `required` 与 `preferred`，由当前模型检查。
+
+`favorite-save` 输入如 `{"platform":"boss","id":"岗位ID","company":"某科技有限公司","favorite":true}`。取消时将 `favorite` 设为 `false`。公司名可选，用于防止误改更换了公司的岗位。`favorites` 按收藏时间倒序返回，支持 `jobs` 的平台、岗位和临时偏好参数。收藏包含未选平台和已屏蔽岗位，筛选时仍需遵守本轮范围。收藏和屏蔽互相独立，不改变采集日期或历史投递。
 
 ## 匹配分析
 
@@ -68,9 +73,17 @@
 
 回复时优先给各平台的简表和刷新后的看板链接。看板可按平台、城市、状态和动作筛选，岗位明细可查看原链接和操作凭据。用户在聊天中指定平台或单项状态时，可用 `pipeline` 查询明细。查最新平台进展时使用第 2 项。
 
+首次无记录时首页引导用户添加简历、设置偏好、回对话找岗位。有记录时「今日待办」汇总本地待处理来信、当前面试邀约、可跟进和今日新匹配。网址加 `#jobs` 可查看初筛岗位、我的收藏、全部岗位和已屏蔽岗位。加 `#analysis` 按回复率或当前邀约率比较各组。
+
 在「离家最近」里，可以直接在地图上选好住址，按直线公里数查看带平台坐标的岗位。页面标明坐标来源并在底图上显示地点。住址、岗位坐标和位置缓存均存于本机数据库。地点优先使用已确认的手动标记，其次使用招聘平台给出的坐标，再使用地址定位缓存。需要按地址查找住址或批量定位剩余岗位时，可在「地址定位设置」保存高德 Web 服务 Key。缺坐标的地点可手动标记。
 
 ## 偏好与档案
+
+`prefs-preview` 可传 `{"monthlyMinCny":12000}`，比较 `before` 和 `after`。每组 `total` 是所选平台的本地岗位数，等于 `eligible`（通过）、`review`（待核实）和 `excluded`（排除）之和。`untracked` 是通过初筛且无同平台同岗位进展的子集。网页「仅本次筛选」只在当前页面试用，收藏可单独保存。「保存为长期偏好」供后续对话读取。
+
+`resume-versions` 默认列出名称、日期和当前标记，传 `{"id":"旧版ID"}` 预览正文和要点。用户核对并确认后，给 `resume-restore` 传 `{"id":"旧版ID","currentId":"预览时的当前ID","confirm":true}`。仅切换当前引用，保留各版本与既有投递记录。投递前读取当前版本，旧聊天缓存的简历 ID 可能已经失效。
+
+旧版本只有原件和要点时，可在「历史版本」下载原件核对。只有要点时，允许把要点加到草稿中再预览、保存，保留当前简历正文。
 
 网页编辑使用看板网址加 `#profile`，例如 [简历与偏好](http://127.0.0.1:47680/#profile)。只有本机服务支持读取与保存，离线 HTML 不包含档案。可以编辑当前简历名称、正文、要点，导入 UTF-8 文本或 Markdown，修改各项偏好。住址通过「离家最近」修改。简历修改需预览后确认，偏好可单独保存。未保存的草稿仅在当前页面保留。网页和聊天修改不同的偏好字段会合并，同时修改同一字段时先提示冲突。
 

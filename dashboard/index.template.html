@@ -7,9 +7,11 @@
   <link rel="stylesheet" href="./node_modules/leaflet/dist/leaflet.css">
   <link rel="stylesheet" href="./board.css">
   <link rel="stylesheet" href="./profile.css">
+  <link rel="stylesheet" href="./selection.css">
   <script defer src="./node_modules/vue/dist/vue.global.prod.js"></script>
   <script defer src="./node_modules/leaflet/dist/leaflet.js"></script>
   <script defer src="./nearby.js"></script>
+  <script defer src="./selection.js"></script>
   <script defer src="./profile.js"></script>
   <script defer src="./board.js"></script>
 </head>
@@ -20,6 +22,7 @@
         <a class="brand" href="./" aria-label="JobTrail 看板"><span class="brand-mark" aria-hidden="true"></span>JobTrail</a>
         <nav aria-label="看板视图" class="main-tabs">
           <button type="button" :aria-pressed="view === 'progress'" @click="chooseView('progress')">投递进展</button>
+          <button type="button" :aria-pressed="view === 'jobs'" @click="chooseView('jobs')">选岗位</button>
           <button type="button" :aria-pressed="view === 'nearby'" @click="chooseView('nearby')">离家最近</button>
           <button type="button" :aria-pressed="view === 'analysis'" @click="chooseView('analysis')">效果分析</button>
           <button type="button" :aria-pressed="view === 'profile'" @click="chooseView('profile')">简历与偏好<span v-if="draftOpen" class="draft-dot" aria-label="有未保存的修改"></span></button>
@@ -30,10 +33,22 @@
 
     <main class="shell">
       <p v-if="loadError" class="status-line" role="status">{{ loadError }}</p>
-      <profile-panel v-if="view === 'profile' || draftOpen" v-show="view === 'profile'"
+      <profile-panel v-if="view === 'profile' || draftOpen" v-show="view === 'profile'" ref="profile"
         :active="view === 'profile'" :connected="connected" :platforms="platforms"
+        :initial-pane="initialPane" :busy="saving" :jobs="snapshot.workplaceJobs" :listing-notice="listingNotice"
+        @change="changeListing"
         @draft="draftOpen = $event" @saved="reloadDashboard" @map="chooseView('nearby')"></profile-panel>
-      <nearby-panel v-if="view === 'nearby'" :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected" @location-change="reloadDashboard"></nearby-panel>
+      <section v-if="view === 'jobs'">
+        <div class="page-heading heading-action">
+          <div><h1>选岗位</h1><p>从本地收录的 {{ snapshot.savedJobs }} 个岗位中筛选。点击岗位名称查看原文。</p></div>
+          <button type="button" v-if="connected" class="button" @click="chooseView('profile','preferences')">调整偏好</button>
+        </div>
+        <p v-if="listingNotice" class="profile-saved" role="status">{{ listingNotice }}</p>
+        <job-list :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected" :busy="saving" :initial="jobScope"
+          @change="changeListing" @profile="chooseView('profile','preferences')"></job-list>
+      </section>
+      <nearby-panel v-else-if="view === 'nearby'" :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected"
+        :busy="saving" :listing-notice="listingNotice" @change="changeListing" @location-change="reloadDashboard"></nearby-panel>
       <section v-else-if="view === 'analysis'" class="analysis">
         <div class="page-heading">
           <div><h1>投递效果</h1><p>每份已发简历按平台、账号和岗位或会话合并统计。</p></div>
@@ -42,7 +57,10 @@
           <div class="panel outcome">
             <div class="outcome-title">
               <div><h2>简历发出后的回复</h2><p>共 {{ number(overview.count) }} 份，已核实 {{ number(overview.known) }} 份</p></div>
-              <div><strong>{{ rate(overview.replyRate) }}</strong><span>已核实样本回复率</span></div>
+              <div class="outcome-numbers">
+                <div><strong>{{ rate(overview.replyRate) }}</strong><span>已核实样本回复率</span></div>
+                <div><strong>{{ rate(overview.interviewRate) }}</strong><span>当前邀约率 · {{ overview.interviews }} 份</span></div>
+              </div>
             </div>
             <div class="distribution" aria-hidden="true">
               <i v-for="key in ['replied','waiting','unknown']" :key="key" :class="key" :style="{ flexGrow: overview[key] }"></i>
@@ -53,16 +71,20 @@
             <div class="table-tabs" aria-label="分析维度">
               <button type="button" v-for="(name,id) in dimensions" :key="id" :aria-pressed="dimension === id" @click="dimension = id; insightLimit = 12">{{ name }}</button>
             </div>
-            <p class="analysis-note" v-if="dimension === 'copy'">每个会话仅统计首次带分类的已确认招呼，按发出后是否收到来信计算。</p>
-            <p v-else class="analysis-note">回复率按已回复数除以已核实数计算。无核实样本时显示「—」。面试列为当前已确认邀约。</p>
+            <div class="analysis-controls">
+              <p class="analysis-note"><template v-if="dimension === 'copy'">每个会话只统计首次带分类的已确认招呼。</template>回复率只看已核实样本。邀约率按当前面试邀约数除以本组全部已发{{ dimension === 'copy' ? '招呼' : '简历' }}数计算。</p>
+              <select v-model="insightOrder" @change="insightLimit = 12" aria-label="效果排序">
+                <option value="count">已发数量优先</option><option value="replyRate">回复率优先</option><option value="interviewRate">邀约率优先</option>
+              </select>
+            </div>
             <table v-if="breakdown.length" :aria-label="dimensions[dimension] + '效果'">
-              <thead><tr><th>{{ dimensions[dimension] }}</th><th>{{ dimension === 'copy' ? '已发招呼' : '已发简历' }}</th><th>已回复</th><th>未回复</th><th>待核实</th><th>面试</th><th>回复率</th></tr></thead>
+              <thead><tr><th>{{ dimensions[dimension] }}</th><th>{{ dimension === 'copy' ? '已发招呼' : '已发简历' }}</th><th>已回复</th><th>未回复</th><th>待核实</th><th>邀约率</th><th>回复率</th></tr></thead>
               <tbody>
                 <tr v-for="row in breakdown.slice(0, insightLimit)" :key="row.label">
                   <td><strong>{{ row.label }}</strong></td>
                   <td :data-label="dimension === 'copy' ? '已发招呼' : '已发简历'">{{ row.count }}</td>
                   <td data-label="已回复">{{ row.replied }}</td><td data-label="未回复">{{ row.waiting }}</td>
-                  <td data-label="待核实">{{ row.unknown }}</td><td data-label="面试">{{ row.interviews }}</td>
+                  <td data-label="待核实">{{ row.unknown }}</td><td data-label="邀约率"><b>{{ rate(row.interviewRate) }}</b><small>面试邀约 {{ row.interviews }}</small></td>
                   <td data-label="回复率"><b class="rate">{{ rate(row.replyRate) }}</b><small>已核实 {{ row.known }} 份</small>
                     <div class="rate-track" v-if="row.known"><i :style="{width: (100 * row.replyRate) + '%'}"></i></div>
                   </td>
@@ -75,20 +97,64 @@
         </template>
       </section>
 
-      <template v-else-if="view === 'progress'">
+      <section class="welcome" v-else-if="view === 'progress' && gettingStarted">
         <div class="page-heading">
+          <div><h1>开始找工作</h1><p>收录岗位后，这里会显示新匹配、HR 来信、面试邀约和待跟进事项。</p></div>
+        </div>
+        <ol class="panel first-steps">
+          <li :class="{ ready: snapshot.setup.resume }">
+            <div><h2>准备简历</h2>
+              <p>{{ snapshot.setup.resume ? '已保存一份当前简历。' : '在这里粘贴简历，或在对话里上传文件、选择已登录平台的在线简历。' }}</p>
+            </div>
+            <button class="button" :class="{ primary: !snapshot.setup.resume }" type="button" @click="chooseView('profile')">{{ snapshot.setup.resume ? '查看简历' : '添加简历' }}</button>
+          </li>
+          <li :class="{ ready: !missingPreferences.length }">
+            <div><h2>设置求职偏好</h2>
+              <p>{{ missingPreferences.length ? '待补充' + missingPreferences.join('、') + '。薪资可以待定，其他条件随时能改。' : '已保存基本偏好，后续找岗位会自动沿用。' }}</p>
+            </div>
+            <button class="button" :class="{ primary: snapshot.setup.resume && missingSetup.length }" type="button" @click="chooseView('profile','preferences')">设置偏好</button>
+          </li>
+          <li>
+            <div><h2>回到对话找岗位</h2>
+              <p>对求职助手说「按我的偏好找岗位，先给我看名单」。</p>
+              <p>之后可以在「选岗位」里收藏感兴趣的职位。</p>
+            </div>
+          </li>
+        </ol>
+      </section>
+      <template v-else-if="view === 'progress'">
+        <div class="page-heading heading-action">
           <div>
-            <h1>求职投递</h1>
-            <p>本地收录 {{ number(snapshot.savedJobs) }} 个岗位，跟踪 {{ number(snapshot.records.length) }} 条进展</p>
+            <h1>今日待办</h1>
+            <p>已收录 {{ number(snapshot.savedJobs) }} 个岗位，跟踪 {{ number(snapshot.records.length) }} 条进展。查最新回复请对求职助手说「查进展」。</p>
           </div>
-          <button v-if="pendingCount" type="button" class="button quiet-action" @click="showPending">{{ pendingCount }} 笔操作待核实</button>
+          <button class="button" type="button" @click="chooseView('jobs','favorites')">我的收藏 {{ snapshot.summary?.favorites || 0 }}</button>
         </div>
-
-        <div class="workload" v-if="snapshot.summary">
-          <button type="button" v-for="([id,name,count]) in workload" :key="id" :aria-pressed="filters.stage === id" @click="showWork(id)">{{ name }} <b>{{ count }}</b></button>
-          <span>今日新匹配 {{ snapshot.summary.newMatched }} 个</span>
-          <small class="inbox-note" v-if="snapshot.summary.unlinkedReview">另有 {{ snapshot.summary.unlinkedReview }} 个来信会话尚未关联岗位，可在求职助手选「2」核对。</small>
+        <div v-if="connected && missingSetup.length" class="home-band setup-hint">
+          <p>还可以补充{{ missingSetup.join('、') }}，方便求职助手筛选岗位。</p>
+          <button type="button" class="button primary" @click="chooseView('profile',snapshot.setup.resume ? 'preferences' : 'resume')">完善档案</button>
         </div>
+        <section class="panel agenda" v-if="snapshot.summary" aria-label="今日待办">
+          <div class="table-tabs">
+            <button type="button" v-for="([id,name,count]) in tasks" :key="id" :aria-pressed="activeTask === id"
+              @click="task = id">{{ name }} <b>{{ count }}</b></button>
+          </div>
+          <template v-if="taskRows.length">
+            <div v-for="row in taskRows.slice(0,3)" :key="row.platform + '/' + row.id" class="agenda-row">
+              <div><strong>{{ row.title || '岗位待核实' }}</strong><span>{{ row.company || '公司待核实' }}</span></div>
+              <small>{{ platforms[row.platform] }} · {{ taskHint(row) }}</small>
+              <a v-if="activeTask === 'matches' && row.url" :href="row.url" target="_blank" rel="noopener noreferrer">岗位原文</a>
+              <button v-else class="profile-link" type="button" @click="openTask(row)">{{ activeTask === 'matches' ? '去选岗位' : '查看详情' }}</button>
+            </div>
+            <button v-if="taskRows.length > 3 || activeTask === 'matches'" class="profile-link agenda-all" type="button"
+              @click="activeTask === 'matches' ? chooseView('jobs','matches') : showWork(activeTask)">查看全部 {{ taskRows.length }} 条</button>
+          </template>
+          <p v-else class="empty">
+            <template v-if="activeTask === 'matches'">今天暂无经简历确认的中高匹配岗位。<button type="button" class="profile-link" @click="chooseView('jobs')">查看初筛岗位</button></template>
+            <template v-else>{{ { reply:'暂无关联岗位的待处理来信', interview:'暂无面试邀约', followup:'暂时没有到期的跟进' }[activeTask] }}。</template>
+          </p>
+          <p v-if="snapshot.summary.unlinkedReview" class="inbox-note">另有 {{ snapshot.summary.unlinkedReview }} 个来信会话尚未关联岗位，可在求职助手选「2」核对。</p>
+        </section>
         <dl class="stats-strip">
           <div v-for="metric in metrics" :key="metric.label"><dt>{{ metric.label }}</dt><dd>{{ number(metric.value) }}</dd></div>
         </dl>
@@ -116,6 +182,11 @@
           <div class="table-tabs" aria-label="明细类型">
             <button type="button" :aria-pressed="mode === 'records'" @click="chooseMode('records')">岗位明细</button>
             <button type="button" :aria-pressed="mode === 'events'" @click="chooseMode('events')">操作历史</button>
+          </div>
+          <div class="workload" v-if="snapshot.summary">
+            <button type="button" :aria-pressed="filters.stage === 'unknown'" @click="showWork('unknown')">进展待核实 <b>{{ snapshot.summary.unknown }}</b></button>
+            <button type="button" :aria-pressed="filters.stage === 'missing'" @click="showWork('missing')">缺少详情 <b>{{ snapshot.summary.missingDetail }}</b></button>
+            <button type="button" v-if="pendingCount" @click="showPending">操作待核实 <b>{{ pendingCount }}</b></button>
           </div>
           <div class="filters" @input="page = 0" @change="page = 0">
             <label class="search-field">搜索<input type="search" v-model="filters.query" placeholder="公司或岗位名称"></label>
@@ -178,13 +249,15 @@
           </section>
           <p v-else-if="detailRecord.matchStale">简历或岗位要求已变化，需重新评估匹配度。</p>
           <div class="record-edit" v-if="connected">
+            <button v-if="detailListing" type="button" class="button star" :aria-pressed="!!detailListing.favoriteAt"
+              :disabled="saving" @click="changeListing(detailListing,'favorite')">{{ detailListing.favoriteAt ? '★ 已收藏' : '☆ 收藏岗位' }}</button>
             <label v-if="detailRecord.company">公司偏好
               <select :value="detailRecord.companyMode || 'remove'" :disabled="saving" @change="changeRecord({ action: 'company', mode: $event.target.value })">
                 <option v-for="(label,mode) in companyModes" :key="mode" :value="mode">{{ label }}</option>
               </select>
             </label>
             <button v-if="detailRecord.hasThread" class="button" type="button" :disabled="saving" @click="changeRecord({ action: 'stop', stopped: !detailRecord.stopped })">{{ detailRecord.stopped ? '恢复跟进' : '停止跟进' }}</button>
-            <small role="status">{{ recordNotice }}</small>
+            <small role="status">{{ recordNotice || listingNotice }}</small>
           </div>
         </div>
         <h3 v-if="detailEvents.length">操作记录</h3>
@@ -205,7 +278,7 @@
             <span class="change-count" v-if="dirty">已改 {{ updateCount }} 项</span>
             <button type="button" class="button" v-if="dirty" :disabled="saving || loading" @click="reset">撤销修改</button>
             <button type="button" class="button" v-if="!dirty || conflicts.length" :disabled="saving || loading" @click="load">重新读取</button>
-            <button type="button" class="button primary" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : '保存修改' }}</button>
+            <button type="button" class="button primary" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : trialChanged && !resumeChanged ? '保存为长期偏好' : '保存修改' }}</button>
           </div>
         </div>
         <p class="status-line" v-if="!connected">请运行「打开投递看板」后再查看或编辑档案。离线快照不包含简历。</p>
@@ -218,6 +291,23 @@
           <button type="button" v-for="(title,id) in {resume:'我的简历',preferences:'求职偏好'}" :key="id"
             :aria-pressed="focusPane === id" @click="focusPane = id">{{ title }}</button>
         </div>
+        <div class="trial-strip" :class="{ 'on-resume': focusPane === 'resume' }" v-if="source">
+          <div aria-live="polite">
+            <span v-if="previewError">{{ previewError }}</span>
+            <span v-else-if="previewing || !preview">正在试算本地岗位…</span>
+            <span v-else-if="!prefs.platforms.length">请先选择求职平台。</span>
+            <span v-else-if="!jobs.length">在对话中让求职助手找岗位后，这里会实时显示筛选结果。</span>
+            <template v-else>
+              <span>本地 {{ preview.after.total }} 个</span>
+              <strong>通过初筛 <template v-if="trialChanged && preview.before.eligible !== preview.after.eligible">{{ preview.before.eligible }} → </template>{{ preview.after.eligible }}</strong>
+              <span>其中未跟踪 {{ preview.after.untracked }}</span>
+              <span>待核实 {{ preview.after.review }}</span>
+              <span>已排除 {{ preview.after.excluded }}</span>
+            </template>
+          </div>
+          <button class="profile-link" v-if="jobs.length" type="button" :disabled="previewing || !preview || !!previewError || !prefs.platforms.length || saving"
+            @click="$refs.trial.showModal()">{{ trialChanged ? '仅本次筛选' : '查看岗位' }}</button>
+        </div>
       </div>
 
       <fieldset class="profile-layout" v-if="source" :disabled="saving || loading">
@@ -229,7 +319,10 @@
                 <small v-if="resumeDate">{{ resumeDate }} 保存的版本</small><small v-else>粘贴简历或导入文本</small>
               </div>
             </div>
-            <button class="button" type="button" @click="editing = !editing">{{ editing ? '预览简历' : '编辑简历' }}</button>
+            <div class="profile-actions">
+              <button class="profile-link" type="button" v-if="source.history?.length" @click="showHistory">历史版本</button>
+              <button class="button" type="button" @click="editing = !editing">{{ editing ? '预览简历' : '编辑简历' }}</button>
+            </div>
           </div>
           <div class="paper-content">
             <template v-if="editing">
@@ -368,6 +461,49 @@
         </aside>
       </fieldset>
 
+      <dialog ref="trial" class="resume-confirm trial-dialog" aria-labelledby="trial-title" v-if="source">
+        <div class="confirm-heading">
+          <h2 id="trial-title">{{ trialChanged ? '本次筛选' : '本地岗位' }}</h2>
+          <p>只查看本地结果，不会改动长期偏好或投递简历。点击收藏会单独保存。</p>
+          <p v-if="listingNotice" role="status">{{ listingNotice }}</p>
+        </div>
+        <div class="confirm-body">
+          <job-list temporary :jobs="trialJobs" :platforms="platforms" :connected="connected" :busy="busy"
+            @change="(job,action) => $emit('change',job,action)"></job-list>
+        </div>
+        <div class="confirm-actions">
+          <button type="button" class="button" @click="$refs.trial.close()">返回调整</button>
+          <button type="button" v-if="trialChanged" class="button primary" @click="finishTrial">结束并撤销试算</button>
+        </div>
+      </dialog>
+      <dialog ref="history" v-if="source" class="resume-confirm history-dialog" aria-labelledby="history-title"
+        @close="historySeq++; historical = null">
+        <div class="confirm-heading">
+          <h2 id="history-title">简历历史版本</h2>
+          <p>{{ source.history?.length === 1 ? '目前只有一个版本。下次保存修改后，可以在这里恢复旧版。' : '选择版本预览。恢复后仅切换本地当前简历，已投递的记录会保留。' }}</p>
+          <select aria-label="选择简历版本" v-model="historyId" :disabled="saving" @change="loadVersion">
+            <option v-for="item in source.history" :key="item.id" :value="item.id">{{ versionLabel(item) }}</option>
+          </select>
+          <p v-if="historyError" class="status-line error" role="alert">{{ historyError }}</p>
+        </div>
+        <div class="confirm-body" v-if="historical" :key="historical.id">
+          <p class="profile-help" v-if="versionChanges.length">和当前版本有差异的部分为{{ versionChanges.join('、') }}。</p>
+          <h3>{{ historical.label }}</h3>
+          <ul><li v-for="(fact,i) in historical.facts" :key="i">{{ fact }}</li></ul>
+          <button class="profile-link" type="button" v-if="historical.attachment" @click="downloadVersion">下载原件 · {{ historical.attachment }}{{ historical.fileOutdated ? '（需要更新）' : '' }}</button>
+          <p class="resume-text" v-if="historical.content">{{ historical.content }}</p>
+          <p class="profile-help" v-else-if="historical.attachment">这个版本没有保存正文，恢复前可以先下载原件核对。</p>
+          <p class="profile-help" v-else>这个版本仅保留了要点。你可以把要点加入当前简历的草稿，原有内容会保留。</p>
+        </div>
+        <div class="confirm-body" v-else>{{ historyError ? '' : '正在读取简历…' }}</div>
+        <div class="confirm-actions">
+          <small v-if="resumeChanged && (historical?.content || historical?.attachment)">切换版本前，请先保存或撤销简历修改。</small>
+          <button type="button" class="button" :disabled="saving" @click="$refs.history.close()">关闭</button>
+          <button type="button" class="button primary" v-if="historical && !historical.content && !historical.attachment && historyId !== resume.id"
+            :disabled="saving || !historical.facts.length" @click="appendFacts">将要点加入草稿</button>
+          <button type="button" class="button primary" v-else-if="historyId !== resume.id" :disabled="saving || !historical || resumeChanged" @click="restore">确认恢复此版本</button>
+        </div>
+      </dialog>
       <dialog ref="confirm" class="resume-confirm" aria-labelledby="profile-confirm-title" v-if="source">
         <div class="confirm-heading"><h2 id="profile-confirm-title">确认当前简历</h2>
           <p>保存后求职助手将使用这份简历，历史投递保留原版本。招聘网站的简历不会自动修改。</p>
@@ -437,8 +573,9 @@
             <label>平台<select v-model="platform"><option value="">全部平台</option><option v-for="(label, id) in platforms" :key="id" :value="id">{{ label }}</option></select></label>
             <label>城市<select v-model="city"><option value="">全部城市</option><option v-for="name in cities" :key="name">{{ name }}</option></select></label>
             <label>离家距离<select v-model="radius" :disabled="!home"><option value="">不限</option><option v-for="n in [5,10,15,20,30,50]" :key="n" :value="n">{{ n }} 公里内</option></select></label>
-            <label>岗位范围<select v-model="scope"><option value="all">全部岗位</option><option value="active">隐藏已下架</option><option value="eligible">通过硬筛</option></select></label>
+            <label>岗位范围<select v-model="scope"><option value="all">全部岗位</option><option value="active">隐藏已下架</option><option value="eligible">通过初筛</option><option value="favorites">我的收藏</option></select></label>
           </div>
+          <p class="result-count" v-if="listingNotice" role="status">{{ listingNotice }}</p>
           <div v-if="connected && pendingPlaces.length" class="locate-actions">
             <button v-if="batch" type="button" class="button" @click="batch.stop = true">停止定位</button>
             <button v-else type="button" class="button" :disabled="!keyConfigured" @click="locateCompanies">定位公司地址</button>
@@ -457,6 +594,8 @@
               <ul class="roles">
                 <li v-for="job in item.jobs" :key="job.platform + job.id">
                   <a v-if="job.url" :href="job.url" target="_blank" rel="noopener noreferrer">{{ job.title }}</a><span v-else>{{ job.title }}</span>
+                  <button type="button" v-if="connected" class="profile-link map-star" :aria-pressed="!!job.favoriteAt" :disabled="busy"
+                    @click="$emit('change',job,'favorite')">{{ job.favoriteAt ? '★ 已收藏' : '☆ 收藏' }}</button>
                   <small>{{ platforms[job.platform] || job.platform }}<template v-if="job.salary"> · {{ job.salary }}</template><template v-if="job.availability === 'closed'"> · 已下架</template></small>
                 </li>
               </ul>

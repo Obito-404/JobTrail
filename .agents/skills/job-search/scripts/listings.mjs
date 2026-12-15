@@ -92,8 +92,9 @@ export function saveJobs(db, inputs) {
       const previous = sameEmployer ? stored : {};
       const job = { ...previous, ...input, platform, id };
       // A refresh or repair must not masquerade as a new match assessment.
-      for (const key of ['firstSeen', 'lastSeen', 'screen', 'match', 'matchStale']) delete job[key];
+      for (const key of ['firstSeen', 'lastSeen', 'screen', 'match', 'matchStale', 'favoriteAt']) delete job[key];
       if (previous.match) job.match = previous.match;
+      if (previous.favoriteAt) job.favoriteAt = previous.favoriteAt;
       if (input.availability !== undefined) {
         const info = input.availability;
         const observed = {
@@ -147,6 +148,23 @@ export function saveJobs(db, inputs) {
   });
 }
 
+// A personal bookmark is independent of collection dates and application history.
+export function saveFavorite(db, input) {
+  const platform = platformId(input.platform);
+  const id = requiredString(input.id, '岗位 ID');
+  const favorite = choice(input.favorite, [true, false], '是否收藏');
+  return transaction(db, () => {
+    const row = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(platform, id);
+    if (!row) throw new Error('找不到这个本地岗位');
+    const job = JSON.parse(row.body);
+    if (input.company !== undefined && input.company !== job.company) throw new Error('公司已变化，请刷新岗位');
+    if (favorite) job.favoriteAt ??= new Date().toISOString();
+    else delete job.favoriteAt;
+    db.prepare('UPDATE jobs SET body=? WHERE platform=? AND job_id=?').run(JSON.stringify(job), platform, id);
+    return { platform, id, favoriteAt: job.favoriteAt ?? null };
+  });
+}
+
 function companySizeFit(observed, preference) {
   if (!preference || preference.mode === 'any') return null;
   const min = observed?.minEmployees ?? null;
@@ -170,10 +188,14 @@ export function educationFit(requirement, maximum) {
   return minimum <= educationOrder.indexOf(maximum) ? 'match' : 'outside';
 }
 
-export function companyMode(job, prefs) {
+export function companyRule(job, prefs) {
   const names = [job.company, job.companyProfile?.legalName].filter(Boolean).map(employerKey);
   const matches = prefs.companies.filter(rule => names.includes(employerKey(rule.name)));
-  return ['blocked', 'avoid', 'prefer'].find(mode => matches.some(rule => rule.mode === mode)) ?? null;
+  return ['blocked', 'avoid', 'prefer'].map(mode => matches.find(rule => rule.mode === mode)).find(Boolean);
+}
+
+export function companyMode(job, prefs) {
+  return companyRule(job, prefs)?.mode ?? null;
 }
 
 export function screen(job, prefs, matchedRole, context) {
