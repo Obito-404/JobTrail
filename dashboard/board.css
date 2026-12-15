@@ -167,6 +167,52 @@ dialog::backdrop { background: #122d3a80; }
 .roles small { margin-left: 5px; }
 .text-button { background: none; color: var(--teal); border: 0; padding: 3px 0; text-decoration: underline; font-size: 12px; }
 .more { margin: 9px 13px 12px; }
+.workload, .record-edit {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 14px; font-size: 13px;
+}
+.workload button {
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  padding: 5px 8px; color: var(--ink);
+}
+.workload button:first-child { background: var(--teal-light); color: var(--teal); }
+.workload button:hover, .workload button[aria-pressed="true"] { border-color: var(--teal); }
+.workload b { margin-left: 4px; font-variant-numeric: tabular-nums; }
+.workload > span { margin-left: auto; color: var(--muted); }
+.inbox-note { flex-basis: 100%; padding-left: 8px; font-size: 12px; }
+.records-panel { scroll-margin-top: 16px; }
+.record-edit { align-items: end; border-top: 1px solid var(--line); padding-top: 9px; margin-bottom: 0; }
+.record-edit small { flex-basis: 100%; }
+.match-facts { margin-top: 12px; background: var(--teal-light); padding: 12px; border-radius: 6px; }
+.outcome { padding: 20px; margin-bottom: 18px; }
+.outcome-title { display: flex; align-items: center; justify-content: space-between; gap: 15px; }
+.outcome-title strong { color: var(--teal); font: 720 32px/1.1 "Segoe UI", system-ui, sans-serif; display: block; text-align: right; }
+.outcome-title p, .outcome-title span, .analysis-note { font-size: 13px; color: var(--muted); }
+.distribution { height: 14px; border-radius: 4px; display: flex; overflow: hidden; margin: 16px 0 10px; background: var(--wash); }
+.distribution i { flex-basis: 0; background: var(--stage); }
+.distribution .replied { background: var(--talking); }
+.analysis-note { padding: 13px 18px; }
+.breakdown { overflow: hidden; }
+.breakdown .table-tabs { flex-wrap: wrap; row-gap: 0; }
+.breakdown table { font-variant-numeric: tabular-nums; }
+.breakdown table th { width: auto; }
+.breakdown th:first-child { width: 27%; }
+.breakdown th:last-child { width: 19%; }
+.breakdown td { vertical-align: middle; }
+.breakdown tr:hover { background: #f5faf8; }
+.rate { color: var(--teal); }
+.rate-track { margin-top: 5px; height: 4px; background: var(--wash); border-radius: 4px; overflow: hidden; }
+.rate-track i { height: 100%; display: block; background: var(--talking); }
+.near-filters label { flex: 1 1 42%; }
+@media (max-width: 520px) {
+  .header-content { flex-wrap: wrap; justify-content: space-between; row-gap: 0; }
+  .header-content .main-tabs { gap: 5px; }
+  .outcome { padding: 14px; }
+  .outcome-title strong { font-size: 25px; }
+  .outcome-title span { font-size: 11px; white-space: nowrap; }
+  .breakdown .table-tabs { gap: 0 7px; padding-inline: 10px; font-size: 13px; }
+  .workload { gap: 4px; }
+  .workload > span { margin-left: 8px; }
+}
 @media (max-width: 980px) {
   .shell { width: calc(100% - 36px); }
   .platform-row { grid-template-columns: 83px minmax(60px,1fr) 76px 70px 132px; column-gap: 8px; }

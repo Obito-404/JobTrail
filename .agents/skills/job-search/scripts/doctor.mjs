@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { platforms } from './platforms.mjs';
+import { insights } from './insights.mjs';
 import { databaseName, defaultPrefs, educationLabels, hasResumeDocument, openStore, readProfile } from './store.mjs';
 
 const platformLabels = {
@@ -33,8 +34,8 @@ function checkLogins(ids) {
   const id = browserLine(output, 'JOBTRAIL_SPACE ');
   const userControlsBrowser = output.includes('JOBTRAIL_USER_CONTROL');
   let cleanup;
-  if (id && /^\d+$/.test(id) && !userControlsBrowser) {
-    const close = runEgo(['nodejs', '-e', `await (await import(${module})).closeProbe(${id})`], 10000);
+  if (id && /^JobTrail doctor \d+-[a-z0-9]+$/.test(id) && !userControlsBrowser) {
+    const close = runEgo(['nodejs', '-e', `await (await import(${module})).closeProbe(${JSON.stringify(id)})`], 10000);
     if (close.error || close.status !== 0) cleanup = '浏览器未能自动收起检查页面';
   }
   const json = browserLine(output, 'JOBTRAIL_LOGIN ');
@@ -77,7 +78,7 @@ function inspectStore(DatabaseSync, directory) {
   try {
     db = openStore(DatabaseSync, directory);
     if (!db) return { status: 'missing', profile: emptyProfile };
-    return { status: 'ready', profile: readProfile(db) };
+    return { status: 'ready', profile: readProfile(db), summary: insights(db).summary };
   } catch {
     return { status: 'unavailable', profile: emptyProfile };
   } finally {
@@ -125,7 +126,7 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
     : { status: ego.error?.code === 'ENOENT' ? 'missing' : 'unavailable',
       message: ego.error?.code === 'ENOENT' ? '未找到 ego-browser 命令，请安装或检查 PATH' : 'ego-browser 命令无法运行' };
   const { preferences, applyGrants, resumes } = saved.profile;
-  const ids = requestedPlatforms.length ? requestedPlatforms : ['51job', 'boss', 'liepin'];
+  const ids = requestedPlatforms.length ? requestedPlatforms : Object.keys(platforms);
   const browser = localOnly || !cliReady || !ids.length
     ? { status: 'not_checked', message: '本次未连接浏览器', logins: {} }
     : checkLogins(ids);
@@ -157,6 +158,8 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
         not_checked: 'SQLite 不可用，未检查本地档案' }[saved.status],
     },
     egoBrowser: cli,
+    homeConfigured: saved.profile.homeConfigured ?? false,
+    summary: saved.summary ?? null,
     browser: { status: browser.status, message: browser.message, cleanup: browser.cleanup },
     preferences: {
       ...preferences,

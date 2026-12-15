@@ -7,6 +7,22 @@
 | 前程无忧 | [职位搜索](https://we.51job.com/pc/search) · [我的申请](https://i.51job.com/userset/my_apply.php) | 从岗位详情读实际地点、工资、职责和岗位 ID。公司主页可查看「公司地址」和「工商信息」。投递历史从「我的申请」读取。 |
 | BOSS直聘 | [BOSS直聘](https://www.zhipin.com/) · [沟通](https://www.zhipin.com/web/geek/chat) | 从求职者个人中心的「已投递」核对投递。主动沟通和正式发送简历各使用对应的授权和凭据。 |
 | 猎聘 | [猎聘](https://www.liepin.com/) · [我的投递](https://c.liepin.com/job/record/apply) | 职位详情的「公司信息」可提供「职位地址」「企业行业」「人数规模」「融资阶段」及工商字段。投递历史从「我的投递」读取。 |
+| 智联招聘 | [智联招聘](https://www.zhaopin.com/) · [简历中心](https://i.zhaopin.com/resume) | 从当前账号的投递和消息入口核对进展。保留职位原文的 `.htm` 链接，按职位编号核对工作地点。 |
+
+每次在线搜岗、查信或同步投递历史后用 `sync-save` 记录实际核对的范围。输入含 `platform`、`account`、`scope`（`jobs`、`messages`、`history`、`repair`）、`checkedAt`、`note`（本次范围和未完成项）与 `status`（`complete`、`partial`、`blocked`、`login`、`failed`）。遇到验证、登录或页面异常不能报完成。
+
+## 分批补录
+
+在线搜岗或同步历史完成后，先用 `repair-plan --platform <平台>` 查看队列。在已核实账号的同一个 ego-browser 任务空间里，复用本轮已完成操作的页面。执行以下调用时，把文件路径换成本机 Skill 绝对路径，`directory` 取本次 doctor 的 `dataDirectory.path`。默认本轮每个已使用平台最多 3 个。用户明确要求补全时，可分批继续，轮转未尝试的链接，避免循环重试缺字段的岗位。
+
+```js
+const { supplement } = await import('file:///D:/JobTrail/.agents/skills/job-search/scripts/supplement.mjs');
+const result = await supplement(page, { directory, platform, account, limit: 3 });
+console.log(result);
+if (result.status === 'blocked' || result.status === 'login') await task.handOff();
+```
+
+补录按原链接逐条读取，保留已核实字段，优先补岗位详情，再补地址和坐标。页面明确关闭才写 `closed`。跳转、超时、公司或职位名称冲突时另列待核实。补录不发消息、不投递、不改投递状态。转交浏览器后结束本轮，等用户确认完成再由同一任务空间继续。用户只查本地时不执行补录。
 
 ## 读取在线简历
 
@@ -53,5 +69,7 @@ const patch = workplacePatch(job, result.points);
 用户明确要跟进未回时，用 `progress` 查看特定动作后的回信，用 `pipeline` 看当前主状态和已读标记。有会话覆盖范围或平台证据时，可用 `history-save` 将核对时间和凭据写入动作的 `replyCheck`。同一平台账号的同一会话只列一次。按本轮要求用最近可核实的我方发信时间筛选，并展示依据。发前发现新回信时，转入上面的会话处理流程。
 
 招呼和跟进默认一两句。先从岗位描述找一个业务需求，再选已确认简历经历中最相关的一项项目成果，写成 HR 和业务负责人能快速看懂的业务结果。已有可靠数字时可以用一个关键数字，其他情况用具体可核实的成果表达。有需要时用一句话点出简历对应项目。跟进时优先补充前文未提到的一条成果或项目细节。约面时间、薪资承诺和资料未确认的细节，由用户给定后再发送。
+
+首次招呼登记时在 `reserve` 传入 `jobId` 和简洁的 `variant` 分类，如「项目成果」「业务价值」。普通回复和跟进不填招呼分类。用 `finish` 保存能核实的实际发信时间 `eventAt`。核对发简历后的回信时，另存对应动作的 `replyCheck`，避免在效果分析中误用主状态。
 
 按用户明确授权的对象和范围发送。发前核对会话末尾，收到新回信时转入回信处理。确认发送后，用 `messages-save` 保存对应会话消息和已核实的时间。确认本次是我方发起会话或确实发出简历时，再用 `history-save` 写对应动作、时间和凭据。

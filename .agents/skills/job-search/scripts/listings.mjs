@@ -1,0 +1,284 @@
+import { choice, educationChoices, educationOrder, employeeRange, nonnegativeInteger, platformId, requiredString, requiredWebUrl, stringList, transaction } from './core.mjs';
+import { createHash } from 'node:crypto';
+import { currentResumeRow, effectivePrefs, employerKey } from './profile.mjs';
+import { defaultPrefs, timestamp } from './core.mjs';
+import { locationContext, locationFit, workplaceAddressKey } from './locations.mjs';
+export { workplaceAddressKey } from './locations.mjs';
+
+const companyProfileFields = [
+  'id', 'url', 'legalName', 'officeAddress', 'registeredAddress', 'website',
+  'foundedOn', 'registeredOn', 'registeredCapital', 'fundingStage', 'businessScope', 'description',
+];
+
+function normalizeCompanyProfile(profile) {
+  if (profile === null || profile === undefined) return profile;
+  if (typeof profile !== 'object' || Array.isArray(profile)) throw new Error('公司资料应为对象');
+
+  const fields = {};
+  for (const field of companyProfileFields) {
+    if (Object.hasOwn(profile, field)) {
+      const value = profile[field];
+      if (value === null) fields[field] = null;
+      else if (field === 'url' || field === 'website') fields[field] = requiredWebUrl(value, field);
+      else fields[field] = requiredString(value, field);
+    }
+  }
+  if (Object.hasOwn(profile, 'sourceUrls')) {
+    fields.sourceUrls = stringList(profile.sourceUrls, '公司资料来源网址')
+      .map(value => requiredWebUrl(value, '公司资料来源网址'));
+  }
+  return fields;
+}
+
+function jobEducation(value) {
+  if (value == null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('岗位学历应填写要求对象或 null');
+  return {
+    minimum: value.minimum == null ? null : choice(value.minimum, educationChoices, '岗位最低学历'),
+    label: value.label == null ? null : requiredString(value.label, '岗位学历原文'),
+  };
+}
+
+function mergeWorkplaceCoordinates(job, previous, observed) {
+  const addresses = (Array.isArray(job.address) ? job.address : [job.address]).filter(workplaceAddressKey);
+  const labels = new Map(addresses.map(address => [workplaceAddressKey(address), address]));
+  const points = new Map();
+  if (previous.location === job.location) {
+    for (const point of previous.workplaceCoordinates ?? []) {
+      const key = workplaceAddressKey(point.address);
+      if (labels.has(key) || (key === null && !labels.size)) points.set(key, point);
+    }
+  }
+
+  if (observed != null && !Array.isArray(observed)) throw new Error('岗位坐标应为列表');
+  for (const point of observed ?? []) {
+    const { lat, lng, crs } = point ?? {};
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) {
+      throw new Error('填写平台提供的有效工作地点经纬度');
+    }
+    choice(crs, ['wgs84', 'gcj02', 'bd09'], '岗位坐标系');
+    const address = point.address == null ? addresses[0] ?? null : requiredString(point.address, '坐标对应的工作地址');
+    const key = workplaceAddressKey(address);
+    if ((point.address == null && labels.size > 1) || (key !== null && !labels.has(key))) {
+      throw new Error('岗位坐标必须对应已核实的工作地址');
+    }
+    const sourceUrl = requiredWebUrl(point.sourceUrl ?? job.url, '岗位坐标来源链接');
+    points.set(key, { address: labels.get(key) ?? null, lat, lng, crs, sourceUrl });
+  }
+  return [...points.values()];
+}
+
+export function saveJobs(db, inputs) {
+  if (!Array.isArray(inputs)) throw new Error('岗位输入应为列表');
+  const lookup = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?');
+  const write = db.prepare(`
+    INSERT INTO jobs VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(platform, job_id) DO UPDATE SET body = excluded.body, last_seen = excluded.last_seen
+  `);
+
+  return transaction(db, () => {
+    let added = 0;
+    const changed = [];
+    const now = new Date().toISOString();
+    for (const input of inputs) {
+      const platform = platformId(input.platform);
+      const id = requiredString(input.id, '平台岗位 ID');
+      const existing = lookup.get(platform, id);
+      const stored = existing ? JSON.parse(existing.body) : {};
+      const profile = normalizeCompanyProfile(input.companyProfile);
+      const storedId = stored.companyProfile?.id;
+      const nextCompany = input.company === undefined ? stored.company : requiredString(input.company, '公司名称');
+      const sameEmployer = storedId && profile?.id ? storedId === profile.id : stored.company === nextCompany;
+      const previous = sameEmployer ? stored : {};
+      const job = { ...previous, ...input, platform, id };
+      // A refresh or repair must not masquerade as a new match assessment.
+      for (const key of ['firstSeen', 'lastSeen', 'screen', 'match', 'matchStale']) delete job[key];
+      if (previous.match) job.match = previous.match;
+      if (input.availability !== undefined) {
+        const info = input.availability;
+        const observed = {
+          status: choice(info?.status, ['open', 'closed', 'unknown'], '岗位有效性'),
+          checkedAt: timestamp(info.checkedAt, '岗位核实时间'),
+          evidence: requiredString(info.evidence, '岗位有效性凭据'),
+        };
+        job.availability = previous.availability?.checkedAt > observed.checkedAt ? previous.availability : observed;
+      }
+      if (input.description !== undefined || input.detailCheckedAt) {
+        job.detailCheckedAt = input.detailCheckedAt ? timestamp(input.detailCheckedAt, '详情核对时间') : now;
+      }
+      if (input.workplaceCoordinates?.length) job.coordinatesCheckedAt = now;
+      if (profile && Object.keys(profile).length) job.companyCheckedAt = now;
+      job.title = requiredString(job.title, '岗位名称');
+      job.company = requiredString(job.company, '公司名称');
+      if (input.url != null) job.url = requiredWebUrl(input.url, '岗位原文链接');
+      job.monthlyMinCny = nonnegativeInteger(job.monthlyMinCny ?? null, 'monthlyMinCny');
+      job.doubleWeekend = choice(job.doubleWeekend ?? 'unknown', ['yes', 'no', 'unknown'], '岗位双休状态');
+      if (Object.hasOwn(input, 'education')) job.education = jobEducation(input.education);
+      if (Object.hasOwn(input, 'companySize')) job.companySize = employeeRange(input.companySize);
+      if (Object.hasOwn(input, 'address')) {
+        const addresses = typeof input.address === 'string' ? [input.address] : input.address ?? [];
+        job.address = stringList(addresses, '岗位工作地址');
+      }
+      if (Object.hasOwn(job, 'workplaceCoordinates')) {
+        const points = mergeWorkplaceCoordinates(job, previous, input.workplaceCoordinates);
+        if (points.length) job.workplaceCoordinates = points;
+        else {
+          delete job.workplaceCoordinates;
+          delete job.coordinatesCheckedAt;
+        }
+      }
+      if (profile) {
+        job.companyProfile = { ...previous.companyProfile, ...profile };
+        if (profile.sourceUrls) {
+          const savedSources = previous.companyProfile?.sourceUrls ?? [];
+          job.companyProfile.sourceUrls = [...new Set([...savedSources, ...profile.sourceUrls])];
+        }
+      }
+      const body = JSON.stringify(job);
+      write.run(platform, id, body, now, now);
+      if (!existing) {
+        added += 1;
+        changed.push({ platform, id, change: 'new' });
+      } else if (body !== existing.body) {
+        changed.push({ platform, id, change: 'updated' });
+      }
+    }
+    return { seen: inputs.length, added, changed };
+  });
+}
+
+function companySizeFit(observed, preference) {
+  if (!preference || preference.mode === 'any') return null;
+  const min = observed?.minEmployees ?? null;
+  const max = observed?.maxEmployees ?? null;
+  if (min === null && max === null) return 'unknown';
+
+  const lower = min ?? 0;
+  const upper = max ?? Infinity;
+  const wantedLower = preference.minEmployees ?? 0;
+  const wantedUpper = preference.maxEmployees ?? Infinity;
+  if (lower > wantedUpper || upper < wantedLower) return 'outside';
+  if (lower >= wantedLower && upper <= wantedUpper) return 'match';
+  return 'partial';
+}
+
+export function educationFit(requirement, maximum) {
+  if (maximum == null || maximum === 'any') return null;
+  if (requirement?.minimum === 'any') return 'match';
+  const minimum = educationOrder.indexOf(requirement?.minimum);
+  if (minimum < 0) return 'unknown';
+  return minimum <= educationOrder.indexOf(maximum) ? 'match' : 'outside';
+}
+
+export function companyMode(job, prefs) {
+  const names = [job.company, job.companyProfile?.legalName].filter(Boolean).map(employerKey);
+  const matches = prefs.companies.filter(rule => names.includes(employerKey(rule.name)));
+  return ['blocked', 'avoid', 'prefer'].find(mode => matches.some(rule => rule.mode === mode)) ?? null;
+}
+
+export function screen(job, prefs, matchedRole, context) {
+  prefs = { ...defaultPrefs, ...prefs };
+  const { excluded, review, ...geo } = locationFit(job, prefs, context);
+  const locationUnresolved = excluded.length > 0 || review.length > 0;
+  const company = companyMode(job, prefs);
+  if (company === 'blocked') excluded.push('公司已列入黑名单');
+  if (job.availability?.status === 'closed') excluded.push('岗位已下架');
+  if (prefs.locations.length && !prefs.locations.includes('不限')) {
+    if (!job.location) review.push('工作地点待核实');
+    else if (!prefs.locations.includes(job.location)) excluded.push('工作地点不符');
+  }
+  if (prefs.monthlyMinCny > 0) {
+    if (job.monthlyMinCny === null) review.push('薪资下限待核实');
+    else if (job.monthlyMinCny < prefs.monthlyMinCny) excluded.push('薪资下限不足');
+  }
+  const degreeFit = educationFit(job.education, prefs.educationMax);
+  if (degreeFit === 'outside') excluded.push('岗位学历高于上限');
+  if (degreeFit === 'unknown') review.push('岗位学历待核实');
+  const sizeFit = companySizeFit(job.companySize, prefs.companySize);
+  if (prefs.companySize?.mode === 'require' && sizeFit !== 'match') {
+    if (sizeFit === 'outside') excluded.push('公司人数范围不符');
+    else review.push('公司人数范围待核实');
+  }
+  if (prefs.doubleWeekend === 'require') {
+    if (job.doubleWeekend === 'unknown') review.push('双休待核实');
+    else if (job.doubleWeekend === 'no') excluded.push('作息不符');
+  }
+  if (matchedRole !== undefined && !prefs.roles.includes('不限') && !prefs.roles.includes(matchedRole)) {
+    excluded.push('超出已选方向');
+  }
+  return {
+    status: excluded.length ? 'excluded' : review.length ? 'review' : 'eligible',
+    reasons: [...excluded, ...review],
+    ...geo,
+    locationUnresolved,
+    companyMode: company,
+    educationFit: degreeFit,
+    companySizeFit: sizeFit,
+    priorityNote: prefs.doubleWeekend === 'prefer' && job.doubleWeekend === 'unknown' ? '双休待问' : null,
+  };
+}
+
+export function listJobs(db, platform, override, jobIds) {
+  if (!db) return [];
+  const prefs = effectivePrefs(db, override);
+  const context = locationContext(db);
+  const resumeId = currentResumeRow(db)?.id;
+  const ids = JSON.stringify(jobIds);
+  const rows = db.prepare(`
+    SELECT body, first_seen, last_seen FROM jobs
+    WHERE (? IS NULL OR platform = ?) AND (? = '[]' OR job_id IN (SELECT value FROM json_each(?)))
+    ORDER BY last_seen DESC, first_seen DESC
+  `).all(platform ?? null, platform ?? null, ids, ids);
+  const jobs = rows.map(row => {
+    const job = JSON.parse(row.body);
+    const matchStale = Boolean(job.match && (job.match.resumeId !== resumeId ||
+      job.match.basis !== matchBasis(job, prefs)));
+    return { ...job, firstSeen: row.first_seen, lastSeen: row.last_seen, matchStale,
+      screen: screen(job, prefs, undefined, context) };
+  });
+  const tier = { eligible: 0, review: 1, excluded: 2 };
+  const rank = job => {
+    const fit = job.screen;
+    return (fit.companyMode === 'prefer' ? 10 : fit.companyMode === 'avoid' ? -10 : 0)
+      + Number(fit.nearby) * 2 + Number(fit.preferredArea) * 2
+      + Number(prefs.companySize?.mode === 'prefer' && fit.companySizeFit === 'match')
+      + Number(prefs.doubleWeekend === 'prefer' && job.doubleWeekend === 'yes')
+      + (job.matchStale ? 0 : ({ high: 4, medium: 2, low: -2 }[job.match?.level] ?? 0));
+  };
+  const byDistance = prefs.maxDistanceKm != null || prefs.preferredDistanceKm != null;
+  return jobs.sort((a,b) => tier[a.screen.status] - tier[b.screen.status] || rank(b) - rank(a)
+    || (byDistance ? (a.screen.distanceKm ?? Infinity) - (b.screen.distanceKm ?? Infinity) : 0));
+}
+
+function matchBasis(job, prefs) {
+  const fields = ['title','description','company','location','address','salaryLabel','monthlyMinCny',
+    'education','doubleWeekend','companySize','industry','companyType'];
+  return createHash('sha256').update(JSON.stringify([fields.map(key => job[key]), prefs.roles,
+    prefs.required, prefs.preferred])).digest('hex');
+}
+
+export function saveMatches(db, inputs) {
+  if (!Array.isArray(inputs)) throw new Error('匹配分析应为列表');
+  return transaction(db, () => {
+    const current = currentResumeRow(db)?.id;
+    const prefs = effectivePrefs(db);
+    const lookup = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
+    const update = db.prepare('UPDATE jobs SET body=? WHERE platform=? AND job_id=?');
+    for (const input of inputs) {
+      const platform = platformId(input.platform);
+      const id = requiredString(input.id, '岗位 ID');
+      const row = lookup.get(platform, id);
+      if (!row) throw new Error('先保存岗位');
+      if (!current || current !== input.resumeId) throw new Error('请使用当前简历重新分析');
+      const job = JSON.parse(row.body);
+      job.match = {
+        resumeId: current, level: choice(input.level, ['high', 'medium', 'low'], '匹配程度'),
+        strengths: stringList(input.strengths, '匹配优势'), gaps: stringList(input.gaps ?? [], '潜在不足'),
+        reason: requiredString(input.reason, '匹配依据'), advice: requiredString(input.advice, '建议'),
+        role: requiredString(input.role, '岗位方向'), basis: matchBasis(job, prefs), assessedAt: new Date().toISOString(),
+      };
+      update.run(JSON.stringify(job), platform, id);
+    }
+    return { saved: inputs.length };
+  });
+}

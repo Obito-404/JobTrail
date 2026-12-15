@@ -34,7 +34,7 @@ export const platforms = {
     domain: 'zhaopin.com',
     loginRoute: '^/(?:login|signin)(?:[./]|$)',
     protectedRoute: '^/resume(?:/|$)',
-    signedIn: [['在线简历', '简历管理', '欢迎回来']],
+    signedIn: [['在线简历', '简历管理'], ['我的简历', '简历管理'], ['编辑简历', '求职意向'], ['退出登录']],
     guest: ['登录', '立即登录', '登录/注册', '登录注册'],
   },
 };
@@ -48,7 +48,7 @@ function loginStatus(rules) {
 
   const headings = document.querySelectorAll('h1, h2, h3, [role="dialog"]');
   const headingsText = [...headings].map(node => node.innerText).join(' ');
-  if (/安全验证|访问异常|访问受限|人机验证|访问频繁/.test(document.title + headingsText)) {
+  if (/滑动验证|安全验证|访问异常|访问受限|人机验证|访问频繁/.test(document.title + headingsText)) {
     return 'blocked';
   }
 
@@ -73,8 +73,8 @@ function loginStatus(rules) {
 
 // Invoked inside ego-browser by the doctor command.
 export async function probeLogins(ids) {
-  const task = await taskSpace('JobTrail doctor ' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
-  console.log('JOBTRAIL_SPACE ' + task.spaceId);
+  const task = await createTaskSpace('JobTrail doctor ' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
+  console.log('JOBTRAIL_SPACE ' + task.name);
   const page = task.page('p1');
   const results = {};
 
@@ -101,7 +101,7 @@ export async function probeLogins(ids) {
   console.log('JOBTRAIL_LOGIN ' + JSON.stringify(results));
 }
 
-export async function closeProbe(id) {
-  const task = await taskSpace(id);
+export async function closeProbe(name) {
+  const task = await useTaskSpace(name);
   await task.finish({ keep: [] });
 }

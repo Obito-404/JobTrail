@@ -1,0 +1,278 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
+import { effectivePrefs } from './profile.mjs';
+import { companyMode, educationFit, screen } from './listings.mjs';
+import { locationContext } from './locations.mjs';
+import { threadSettings } from './followups.mjs';
+import { listMessages } from './messages.mjs';
+import { upsertJobProgress, listPipeline } from './progress.mjs';
+import { listProgress } from './history.mjs';
+
+// An initial chat can be the platform's only application entry point.
+function checkTarget(db, job, override) {
+  const preferences = effectivePrefs(db, override);
+  const context = locationContext(db);
+  const fit = screen(job, preferences, undefined, context);
+  if (job.availability?.status === 'closed') throw new Error('岗位已下架');
+  if (companyMode(job, effectivePrefs(db)) === 'blocked' || fit.companyMode === 'blocked') {
+    throw new Error('公司已列入黑名单');
+  }
+  if (fit.locationUnresolved) throw new Error('请先核实工作地点和距离或明确调整本轮范围');
+  if (educationFit(job.education, preferences.educationMax) === 'outside') {
+    throw new Error('岗位最低学历超出当前学历上限');
+  }
+  return { preferences, context };
+}
+
+function previousAction(db, action) {
+  return db.prepare(`
+    SELECT id, body, status, evidence FROM actions
+    WHERE platform = ? AND account = ? AND kind = ? AND target = ? AND operation = ? AND status <> 'failed'
+  `).get(action.platform, action.account, action.kind, action.target, action.operation);
+}
+
+function insertAction(db, action, status, evidence = null, time = now()) {
+  const { iso, localDay } = time;
+  const row = db.prepare(`
+    INSERT INTO actions (platform, account, kind, target, operation, body, status, evidence, local_day, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(action.platform, action.account, action.kind, action.target, action.operation, JSON.stringify(action), status,
+    evidence, localDay, iso, iso);
+  return Number(row.lastInsertRowid);
+}
+
+export function reserveAction(db, input) {
+  const kind = choice(input.kind, ['apply', 'message'], 'kind');
+  const action = {
+    kind,
+    platform: platformId(input.platform),
+    account: requiredString(input.account, '已核对的平台账号标识'),
+    target: requiredString(kind === 'apply' ? input.jobId : input.threadId, '岗位或会话 ID'),
+    operation: kind === 'apply' ? '' : requiredString(input.operation, '本次发送的稳定操作标识'),
+    authorization: choice(input.authorization, ['selected', 'standing'], 'authorization'),
+  };
+
+  return transaction(db, () => {
+    const time = now();
+    const previous = previousAction(db, action);
+    if (previous) return { id: previous.id, status: previous.status, evidence: previous.evidence, proceed: false };
+    if (kind === 'message') {
+      const unresolved = db.prepare(`
+        SELECT id, status, evidence FROM actions
+        WHERE platform = ? AND account = ? AND kind = 'message' AND target = ? AND status = 'pending'
+        ORDER BY id DESC LIMIT 1
+      `).get(action.platform, action.account, action.target);
+      if (unresolved) return { ...unresolved, proceed: false };
+      const followup = action.operation.startsWith('follow-up:');
+      const flags = threadSettings(db, { ...action, threadId: action.target });
+      if (flags.stopped && (followup || action.authorization === 'standing')) throw new Error('该会话已暂停跟进');
+      const entries = listPipeline(db, action.platform, action.account, [], {
+        thread: action.target, includeUnlinked: true, override: input.override,
+      });
+      const item = entries[0];
+      if (input.jobId) {
+        const saved = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(action.platform, input.jobId);
+        if (saved) {
+          const job = JSON.parse(saved.body);
+          if (companyMode(job, effectivePrefs(db)) === 'blocked') throw new Error('公司已列入黑名单');
+          if (!followup && !action.operation.startsWith('reply:')) checkTarget(db, job, input.override);
+        }
+      }
+      if (entries.some(row => row.blocked)) throw new Error('公司已列入黑名单');
+      if (followup || action.authorization === 'standing') {
+        if (entries.length !== 1 || (input.jobId && item.jobId && input.jobId !== item.jobId)) throw new Error('请核实会话和岗位的关联');
+        if (item.stage === 'rejected') throw new Error('对方已明确拒绝');
+        if (followup && (!item.followupReady || !item.latestMessageId ||
+            action.operation !== 'follow-up:' + item.latestMessageId)) {
+          throw new Error(item.followupReason || '请核实会话最新发信');
+        }
+      }
+      if (input.variant != null) action.variant = requiredString(input.variant, '招呼文案类型');
+      if (action.authorization === 'standing') {
+        const grant = setting(db, 'replyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
+        if (!grant) throw new Error('这个平台账号缺少自动回复授权');
+        const messages = listMessages(db, action.platform, action.account, action.target);
+        const incoming = messages.at(-1);
+        if (!item.needsReply || incoming?.direction !== 'incoming' || action.operation !== 'reply:' + incoming.id) {
+          throw new Error('自动回复须对应已同步且尚未回复的最新 HR 来信');
+        }
+      }
+      action.text = requiredString(input.text, '待发送消息');
+      if (input.jobId) action.jobId = requiredString(input.jobId, '相关平台岗位 ID');
+      if (input.threadUrl != null) action.threadUrl = requiredWebUrl(input.threadUrl, '原会话链接');
+    } else {
+      const row = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?').get(action.platform, action.target);
+      if (!row) throw new Error('先保存平台上确认的岗位详情');
+      action.job = JSON.parse(row.body);
+      const { preferences, context } = checkTarget(db, action.job, input.override);
+      action.resumeId = requiredString(input.resumeId, '实际使用的简历版本 ID');
+      const resumeRow = db.prepare('SELECT body FROM resumes WHERE id = ?').get(action.resumeId);
+      if (!resumeRow) throw new Error('先归档实际使用的简历版本');
+      const resume = JSON.parse(resumeRow.body);
+      const hasFile = resume.file && existsSync(resume.file)
+        && (!resume.sha256 || createHash('sha256').update(readFileSync(resume.file)).digest('hex') === resume.sha256);
+      let onlineVersion = input.onlineResumeVersion;
+      if (onlineVersion == null && resume.online?.platform === action.platform && resume.online.account === action.account) {
+        onlineVersion = resume.online.version;
+      }
+      if (onlineVersion != null) onlineVersion = requiredString(onlineVersion, '已核对的当前平台简历版本');
+      const methods = [...(hasFile ? ['file'] : []), ...(onlineVersion ? ['online'] : [])];
+      if (!methods.length) throw new Error('提供可用的本地简历文件或已核对的当前平台简历版本');
+      action.resumeMethod = choice(input.resumeMethod ?? (methods.length === 1 ? methods[0] : null), methods, 'resumeMethod');
+      if (action.resumeMethod === 'online') action.onlineResumeVersion = onlineVersion;
+      if (action.authorization === 'standing') {
+        const grant = setting(db, 'applyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
+        if (!grant) throw new Error('这个平台账号缺少持续投递授权');
+        const matchedRole = requiredString(input.matchedRole, '符合的授权方向');
+        const currentRole = requiredString(input.currentRole ?? matchedRole, '本轮匹配的求职方向');
+        action.matchEvidence = requiredString(input.matchEvidence, '岗位要求对应的简历经历');
+        if (!preferences.platforms.includes(action.platform)
+          || screen(action.job, preferences, currentRole, context).status !== 'eligible'
+          || screen(action.job, grant.scope, matchedRole, context).status !== 'eligible') {
+          throw new Error('岗位须符合当前条件和已授权范围');
+        }
+        const used = db.prepare(`
+          SELECT count(*) AS count FROM actions WHERE platform = ? AND account = ?
+          AND kind = 'apply' AND local_day = ? AND status <> 'failed'
+          AND json_extract(body, '$.authorization') = 'standing'
+        `).get(action.platform, action.account, time.localDay).count;
+        if (grant.maxPerDay !== null && used >= grant.maxPerDay) throw new Error('已达到该账号的每日投递上限');
+        action.scope = grant.scope;
+      }
+    }
+    return { id: insertAction(db, action, 'pending', null, time), status: 'pending', proceed: true };
+  });
+}
+
+function historyMetadata(input, kind) {
+  const metadata = {};
+  if (input.eventDate != null) metadata.eventDate = calendarDate(input.eventDate, '发生日期');
+  if (input.eventAt != null) {
+    metadata.eventAt = timestamp(input.eventAt, '发生时间');
+    const day = chinaDate.format(new Date(metadata.eventAt));
+    if (metadata.eventDate && metadata.eventDate !== day) throw new Error('发生日期须与发生时间的北京时间一致');
+    metadata.eventDate = day;
+  }
+  if (kind === 'apply' && input.threadId != null) {
+    metadata.threadId = requiredString(input.threadId, '对应的平台会话 ID');
+  }
+  if (input.replyCheck != null) {
+    const check = input.replyCheck;
+    const status = choice(check.status, ['waiting', 'replied'], '会话核对结果');
+    const checkedAt = timestamp(check.checkedAt, '核对时间');
+    metadata.replyCheck = { status, checkedAt, evidence: requiredString(check.evidence, '会话核对凭据') };
+    if (status === 'replied' && check.replyAt != null) {
+      const replyAt = timestamp(check.replyAt, '回复时间');
+      if (replyAt > checkedAt) throw new Error('回复时间不能晚于核对时间');
+      metadata.replyCheck.replyAt = replyAt;
+    }
+  }
+  if (input.dateLabel != null) metadata.dateLabel = requiredString(input.dateLabel, 'dateLabel');
+  return { ...metadata, ...linkedMetadata(input) };
+}
+
+export function finishAction(db, input) {
+  if (!Number.isSafeInteger(input.id) || input.id <= 0) throw new Error('使用 reserve 返回的动作 ID');
+  const status = choice(input.status, ['pending', 'verified', 'failed'], 'status');
+  const evidence = requiredString(input.evidence, '平台核对结果或未核实原因');
+  return transaction(db, () => {
+    const current = db.prepare('SELECT body, status FROM actions WHERE id = ?').get(input.id);
+    if (!current) throw new Error('动作记录不存在');
+    if (current.status !== 'pending') return { id: input.id, status: current.status };
+    const action = JSON.parse(current.body);
+    const verified = status === 'verified' ? { ...action, ...historyMetadata(input, action.kind) } : null;
+    const checkedAt = new Date().toISOString();
+    db.prepare('UPDATE actions SET body = ?, status = ?, evidence = ?, updated_at = ? WHERE id = ?')
+      .run(verified ? JSON.stringify(verified) : current.body, status, evidence, checkedAt, input.id);
+    if (verified?.kind === 'apply') {
+      const { platform, account, target, threadId } = verified;
+      const replied = listProgress(db, platform, account, [target], { replyStatus: 'replied' }).length > 0;
+      if (!replied) {
+        upsertJobProgress(db, {
+          platform, account, jobId: target, threadId: threadId ?? null,
+          metadata: linkedMetadata(verified), stage: { value: 'waiting', checkedAt, evidence },
+        }, true);
+      }
+    }
+    return { id: input.id, status, evidence };
+  });
+}
+
+export function syncHistory(db, inputs) {
+  if (!Array.isArray(inputs)) throw new Error('求职历史应为列表');
+  return transaction(db, () => {
+    let added = 0;
+    let updated = 0;
+    for (const input of inputs) {
+      const kind = choice(input.kind ?? 'apply', historyKinds, '历史动作类型');
+      const action = {
+        platform: platformId(input.platform),
+        account: requiredString(input.account, '平台账号标识'),
+        kind,
+        target: kind === 'apply'
+          ? requiredString(input.jobId, '平台岗位 ID')
+          : requiredString(input.threadId, '平台会话 ID'),
+        operation: '',
+        authorization: 'history',
+      };
+      const metadata = historyMetadata(input, kind);
+      if (kind === 'contact') {
+        if (input.initiatedByUser !== true) throw new Error('主动开聊记录需要发起方为求职者的证据');
+        metadata.initiatedByUser = true;
+      }
+      if (kind !== 'apply') {
+        if (input.jobId != null) metadata.jobId = requiredString(input.jobId, '对应的平台岗位 ID');
+      }
+      const evidence = requiredString(input.evidence, '平台求职历史凭据');
+      const current = previousAction(db, action);
+      if (!current) {
+        insertAction(db, { ...action, ...metadata }, 'verified', evidence);
+        added += 1;
+        continue;
+      }
+
+      const stored = JSON.parse(current.body);
+      if (kind === 'resume_sent' && ((stored.eventDate && metadata.eventDate && metadata.eventDate < stored.eventDate)
+        || (stored.eventAt && metadata.eventAt && metadata.eventAt < stored.eventAt))) continue;
+      const merged = { ...stored, ...metadata };
+      const hasNewDate = metadata.eventDate && metadata.eventDate !== stored.eventDate;
+      const dateChanged = stored.eventDate && hasNewDate;
+      const timeChanged = stored.eventAt && metadata.eventAt && metadata.eventAt !== stored.eventAt;
+      const threadChanged = stored.threadId && metadata.threadId && metadata.threadId !== stored.threadId;
+      const jobChanged = stored.jobId && metadata.jobId && metadata.jobId !== stored.jobId;
+      const eventChanged = dateChanged || timeChanged || threadChanged || jobChanged;
+      if (hasNewDate && !metadata.dateLabel) delete merged.dateLabel;
+      if (dateChanged && !metadata.eventAt) delete merged.eventAt;
+      if (eventChanged && !metadata.replyCheck) delete merged.replyCheck;
+      if (!eventChanged && stored.replyCheck && metadata.replyCheck) {
+        const previous = stored.replyCheck;
+        const observed = metadata.replyCheck;
+        const usePrevious = previous.status === observed.status
+          ? previous.checkedAt > observed.checkedAt
+          : previous.status === 'replied';
+        if (usePrevious) merged.replyCheck = previous;
+        if (previous.status === 'replied' && observed.status === 'replied') {
+          const latestReplyAt = observed.replyAt && observed.replyAt > (previous.replyAt ?? '')
+            ? observed.replyAt : previous.replyAt;
+          if (latestReplyAt) merged.replyCheck = { ...merged.replyCheck, replyAt: latestReplyAt };
+        }
+      }
+      // An observation with no date must not replace a dated event's original evidence.
+      const preservesDate = stored.eventDate && !metadata.eventDate;
+      if (preservesDate) {
+        if (stored.dateLabel === undefined) delete merged.dateLabel;
+        else merged.dateLabel = stored.dateLabel;
+        if (webUrl(stored.sourceUrl)) merged.sourceUrl = stored.sourceUrl;
+      }
+      const body = JSON.stringify(merged);
+      const proof = preservesDate ? current.evidence : evidence;
+      if (current.status !== 'verified' || body !== current.body || proof !== current.evidence) {
+        db.prepare("UPDATE actions SET body = ?, status = 'verified', evidence = ?, updated_at = ? WHERE id = ?")
+          .run(body, proof, new Date().toISOString(), current.id);
+        updated += 1;
+      }
+    }
+    return { seen: inputs.length, added, updated };
+  });
+}

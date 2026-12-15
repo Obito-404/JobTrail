@@ -4,7 +4,11 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { dashboardTemplate, dataDirectory, readSnapshot } from './snapshot.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { listPipeline, openStore } from '../.agents/skills/job-search/scripts/store.mjs';
+import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
+import { saveCompany } from '../.agents/skills/job-search/scripts/profile.mjs';
+import { dashboardTemplate, dataDirectory, readSnapshot, recordKey } from './snapshot.mjs';
 import { createMapService, MapError } from './map-service.mjs';
 
 export const dashboardPort = 47680;
@@ -64,6 +68,23 @@ export function createDashboardServer(directory) {
     return place;
   }
 
+  function changeRecord(input) {
+    const db = openStore(DatabaseSync, directory, true);
+    try {
+      const item = listPipeline(db, null, null, []).find(row => recordKey(row) === input.key);
+      if (!item) throw new MapError('这条记录已变化，请刷新后重试。', 409);
+      if (input.action === 'company' && item.company && item.company === input.company
+        && ['blocked','avoid','prefer','remove'].includes(input.mode)) {
+        saveCompany(db, { name: item.company, mode: input.mode });
+      } else if (input.action === 'stop' && item.threadId && typeof input.stopped === 'boolean') {
+        saveThreadSettings(db, { ...item, stopped: input.stopped });
+      } else {
+        throw new MapError('请核对所选公司或会话。');
+      }
+    } finally { db.close(); }
+    return dashboard();
+  }
+
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -89,18 +110,17 @@ export function createDashboardServer(directory) {
         const asset = Object.hasOwn(assets, path) ? assets[path] : null;
         if (asset) {
           const [name, type] = asset;
-          const body = await readFile(new URL('./' + name, import.meta.url)).catch(error => {
-            if (name === 'index.html' && error.code === 'ENOENT') return readFile(dashboardTemplate);
-            throw error;
-          });
+          // The generated offline snapshot may belong to another --data-dir.
+          const body = await readFile(name === 'index.html' ? dashboardTemplate : new URL('./' + name, import.meta.url));
           res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
           return res.end(body);
         }
       }
 
-      if (req.method === 'POST' && path.startsWith('/api/map/')) {
+      if (req.method === 'POST' && (path.startsWith('/api/map/') || path === '/api/record')) {
         if (req.headers.origin !== origin) return json(res, { error: '请从本机看板操作。' }, 403);
         const input = await jsonBody(req);
+        if (path === '/api/record') return json(res, changeRecord(input));
         if (path === '/api/map/home') return json(res, map.saveHome(input));
         if (path === '/api/map/key') return json(res, map.saveKey(input));
         if (path === '/api/map/search') return json(res, { matches: await map.searchAddress(input) });

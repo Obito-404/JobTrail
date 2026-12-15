@@ -2,7 +2,8 @@
   "name": "jobtrail-dashboard",
   "private": true,
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning start.mjs"
+    "start": "node --disable-warning=ExperimentalWarning start.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test ../tests/*.test.mjs"
   },
   "dependencies": {
     "gcoord": "1.0.8",

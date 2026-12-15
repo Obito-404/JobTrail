@@ -8,12 +8,18 @@ import {
   openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, reserveAction, saveGrant,
   saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
 } from './store.mjs';
+import { saveCompany } from './profile.mjs';
+import { saveMatches } from './listings.mjs';
+import { saveThreadSettings } from './followups.mjs';
+import { repairPlan, recordSync } from './repair.mjs';
+import { insights } from './insights.mjs';
 
 const writers = new Set([
   'prefs-save', 'resume-save', 'grant-save', 'jobs-save', 'reserve', 'finish', 'history-save', 'messages-save',
-  'progress-save',
+  'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save',
 ]);
-const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages']);
+const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
+  'summary', 'analytics', 'repair-plan', 'followups', 'inbox']);
 
 function jsonInput(file) {
   const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -46,6 +52,7 @@ async function main() {
       doctor: 'doctor [--platform 51job|boss|liepin|zhaopin] [--local]',
       read: [...readers],
       write: [...writers],
+      maintenance: ['backup', 'backups', 'restore --input file.json'],
     };
   }
   if (positionals.length !== 1) throw new Error('每次执行一个命令');
@@ -54,6 +61,13 @@ async function main() {
   const directory = resolve(values['data-dir'] ?? (process.env.LOCALAPPDATA
     ? join(process.env.LOCALAPPDATA, 'JobTrail') : join(homedir(), '.jobtrail')));
   if (command === 'doctor') return doctor(directory, selected, values.local ?? false);
+  if (['backup','backups','restore'].includes(command)) {
+    const { backupStore, listBackups, restoreStore } = await import('./backup.mjs');
+    if (command === 'backups') return listBackups(directory);
+    if (command === 'backup') return backupStore(directory);
+    if (!values.input) throw new Error('请提供备份 id 和恢复确认');
+    return restoreStore(directory, jsonInput(values.input));
+  }
   if (!writers.has(command) && !readers.has(command)) throw new Error(`未知命令 ${command}`);
   if (selected.length > 1) throw new Error('该命令一次使用一个平台');
 
@@ -66,6 +80,17 @@ async function main() {
   try {
     switch (command) {
       case 'profile': return readProfile(db);
+      case 'summary': return insights(db).summary;
+      case 'analytics': return insights(db).effectiveness;
+      case 'company-save': return saveCompany(db, input);
+      case 'match-save': return saveMatches(db, input);
+      case 'thread-save': return saveThreadSettings(db, input);
+      case 'sync-save': return recordSync(db, input);
+      case 'repair-plan': return repairPlan(db, platform, values.account, input);
+      case 'inbox':
+      case 'followups': return listPipeline(db, platform, values.account, values.job ?? [], {
+        override: input, thread: values.thread, company: values.company, includeUnlinked: command === 'inbox',
+      }).filter(t => command === 'inbox' ? t.needsReply : t.followupReady);
       case 'prefs-save': return savePreferences(db, input);
       case 'resume-save': return saveResume(db, directory, input);
       case 'grant-save': return saveGrant(db, input);
@@ -83,7 +108,7 @@ async function main() {
         company: values.company === undefined ? undefined : requiredString(values.company, '公司名称'),
       });
       case 'pipeline': return listPipeline(db, platform, values.account, values.job ?? [], {
-        stage: values.stage === undefined ? undefined : choice(values.stage, progressStages, '进展状态'),
+        stage: values.stage === undefined ? undefined : choice(values.stage, [...progressStages, 'unknown'], '进展状态'),
         company: values.company === undefined ? undefined : requiredString(values.company, '公司名称'),
         thread: values.thread,
       });

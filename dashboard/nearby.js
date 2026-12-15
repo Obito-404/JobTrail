@@ -32,6 +32,7 @@
         address: '', addressMatches: [], homeDraft: null, pinDraft: null, pick: null,
         editingHome: false, searching: false, saving: false, error: '', notice: '',
         platform: '', city: '', query: '', limit: 20, selected: null, batch: null, mapKit: null, tileError: false,
+        radius: '', scope: 'all',
       };
     },
     computed: {
@@ -42,6 +43,8 @@
         const groups = new Map();
         const query = this.query.trim().toLocaleLowerCase();
         for (const job of this.jobs) {
+          if (this.scope === 'eligible' && !job.eligible) continue;
+          if (this.scope === 'active' && job.availability === 'closed') continue;
           if (this.platform && job.platform !== this.platform) continue;
           if (this.city && job.city !== this.city) continue;
           if (query && ![job.company, job.title].join(' ').toLocaleLowerCase().includes(query)) continue;
@@ -63,6 +66,7 @@
           }
         }
         return [...groups.values()].map(item => ({ ...item, km: distance(this.home, item.point) }))
+          .filter(item => !this.radius || (item.km != null && item.km <= this.radius))
           .sort((a,b) => (a.km ?? Infinity) - (b.km ?? Infinity)
           || Number(!a.point) - Number(!b.point) || a.company.localeCompare(b.company, 'zh-CN'));
       },
@@ -102,6 +106,8 @@
       platform() { this.limit = 20; this.$nextTick(this.fitLocations); },
       city() { this.limit = 20; this.$nextTick(this.fitLocations); },
       query() { this.limit = 20; },
+      radius() { this.limit = 20; this.$nextTick(this.fitLocations); },
+      scope() { this.limit = 20; this.$nextTick(this.fitLocations); },
     },
     methods: {
       kilometers(km) { return km < 0.1 ? km.toFixed(2) : km.toFixed(1); },

@@ -3,9 +3,11 @@ import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import gcoord from 'gcoord';
+import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
+import { workplacePlaces } from '../.agents/skills/job-search/scripts/locations.mjs';
+import { buildInsights } from '../.agents/skills/job-search/scripts/insights.mjs';
 import {
-  listActions, listHistory, listJobs, listPipeline, openStore, progressStages, workplaceAddressKey,
+  listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { platforms } from '../.agents/skills/job-search/scripts/platforms.mjs';
 
@@ -16,20 +18,6 @@ export const dashboardTemplate = new URL('./index.template.html', import.meta.ur
 const jobKey = (platform, id) => JSON.stringify([platform, id]);
 const key = (item, id) => JSON.stringify([item.platform, item.account, id]);
 const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
-const jobHosts = new Set(['www.zhipin.com', 'www.liepin.com', 'www.zhaopin.com', 'jobs.51job.com']);
-const coordinateSystems = { wgs84: gcoord.WGS84, gcj02: gcoord.GCJ02, bd09: gcoord.BD09 };
-
-function publicJobUrl(value) {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || !jobHosts.has(url.hostname) || !/\.s?html$/i.test(url.pathname)) return null;
-    return `${url.origin}${url.pathname}`;
-  } catch {
-    return null;
-  }
-}
-
 function proof(value) {
   return value?.replace(/https?:\/\/\S+/gi, '[链接]')
     .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g, '[手机号]')
@@ -70,33 +58,17 @@ function summarizePlatforms(jobs, records, events, latest) {
 }
 
 function workplaceJobs(jobs) {
-  return jobs.map(job => {
-    const addresses = [...new Set((Array.isArray(job.address) ? job.address : [job.address])
-      .filter(address => typeof address === 'string' && address.trim()).map(address => address.trim()))];
-    const office = typeof job.companyProfile?.officeAddress === 'string' ? job.companyProfile.officeAddress.trim() : '';
-    const coordinates = new Map((job.workplaceCoordinates ?? []).map(point => [workplaceAddressKey(point.address), point]));
-    const kind = addresses.length || coordinates.has(null) ? 'work' : office ? 'office' : 'unknown';
-    const locations = addresses.length ? addresses : [kind === 'office' ? office : null];
-    const places = locations.map(address => {
-      const addressKey = workplaceAddressKey(address);
-      const place = {
-        id: createHash('sha256').update(JSON.stringify(addressKey
-          ? [job.location ?? '', addressKey] : [job.platform, job.id])).digest('hex').slice(0, 24),
-        address, kind,
-      };
-      const native = kind === 'work' ? coordinates.get(addressKey) : null;
-      if (native && Object.hasOwn(coordinateSystems, native.crs)) {
-        const [lng, lat] = gcoord.transform([native.lng, native.lat], coordinateSystems[native.crs], gcoord.WGS84);
-        place.point = { lat, lng, source: 'platform' };
-      }
-      return place;
-    });
-    return {
-      platform: job.platform, id: job.id, company: job.company, title: job.title,
-      city: job.location ?? null, url: publicJobUrl(job.url), places,
-    };
-  });
+  return jobs.map(job => ({
+    platform: job.platform, id: job.id, title: job.title, company: job.company,
+    city: job.location ?? null, url: publicJobUrl(job.url, job.platform, job.id), places: workplacePlaces(job),
+    availability: job.availability?.status ?? 'unknown', eligible: job.screen.status === 'eligible',
+    salary: job.salaryLabel ?? null, match: job.matchStale ? null : job.match?.level ?? null,
+  }));
 }
+
+export const recordKey = entry => createHash('sha256').update(JSON.stringify([
+  entry.platform, entry.account, entry.jobId ?? null, entry.threadId ?? null,
+])).digest('hex');
 
 function buildSnapshot(db) {
   const savedJobs = listJobs(db, undefined, {}, []);
@@ -113,10 +85,22 @@ function buildSnapshot(db) {
 
   const records = pipeline.map((entry, id) => {
     const job = jobs.get(jobKey(entry.platform, entry.jobId));
+    const match = job?.match;
     const record = {
+      key: recordKey(entry), hasThread: Boolean(entry.threadId),
+      needsReply: entry.needsReply, followupReady: entry.followupReady, followupReason: entry.followupReason,
+      followupCount: entry.followupCount, stopped: entry.stopped, lastInboundAt: entry.lastInboundAt,
+      lastSyncAt: entry.lastSyncAt, sentAt: entry.lastOutboundAt, hasDetail: Boolean(job?.description),
+      availability: job?.availability?.status ?? 'unknown', availabilityAt: job?.availability?.checkedAt,
+      detailAt: job?.detailCheckedAt, companyMode: entry.companyMode,
+      distanceKm: job?.screen.distanceKm ?? null, salary: job?.salaryLabel ?? null,
+      matchStale: job?.matchStale, match: !match || job.matchStale ? null : {
+        level: match.level, reason: proof(match.reason), advice: proof(match.advice),
+        strengths: match.strengths.map(proof), gaps: match.gaps.map(proof), assessedAt: match.assessedAt,
+      },
       id, platform: entry.platform, company: entry.company ?? job?.company ?? null,
       title: entry.title ?? job?.title ?? null, recruiter: entry.recruiter ?? null,
-      city: job?.location ?? null, url: publicJobUrl(entry.jobUrl) ?? publicJobUrl(job?.url),
+      city: job?.location ?? null, url: publicJobUrl(entry.jobUrl, entry.platform, entry.jobId) ?? publicJobUrl(job?.url, entry.platform, entry.jobId),
       applied: entry.applied, resumeSent: entry.resumeSent, contacted: entry.contacted,
       stage: entry.stage ?? 'unknown', stageAt: entry.stageCheckedAt, stageProof: proof(entry.stageEvidence),
       read: entry.readWithoutReply, readAt: entry.readCheckedAt,
@@ -126,6 +110,7 @@ function buildSnapshot(db) {
     if (entry.threadId) addIndex(byThread, key(entry, entry.threadId), record);
     observe(entry.platform, entry.stageCheckedAt);
     observe(entry.platform, entry.readCheckedAt);
+    observe(entry.platform, entry.lastSyncAt);
     return record;
   });
 
@@ -137,7 +122,8 @@ function buildSnapshot(db) {
     }
   }
 
-  const events = listActions(db, undefined, undefined, []).map(row => {
+  const actions = listActions(db, undefined, undefined, []);
+  const events = actions.map(row => {
     const action = row.body;
     const known = history.get(row.id);
     const isApply = action.kind === 'apply';
@@ -176,6 +162,11 @@ function buildSnapshot(db) {
         record.lastAt = record.lastOutboundAt;
       }
     }
+    if (record.lastInboundAt && day.format(new Date(record.lastInboundAt)) >= (record.lastDay ?? '')
+      && record.lastInboundAt > (record.lastAt ?? '')) {
+      record.lastDay = day.format(new Date(record.lastInboundAt));
+      record.lastAt = record.lastInboundAt;
+    }
     delete record.lastOutboundAt;
     record.events = record.events.map(event => event.id);
   }
@@ -187,6 +178,7 @@ function buildSnapshot(db) {
   return {
     generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
     platformStats, records, events, workplaceJobs: workplaceJobs(savedJobs),
+    ...buildInsights(db, savedJobs, pipeline, actions),
   };
 }
 

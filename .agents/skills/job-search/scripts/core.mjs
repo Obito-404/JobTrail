@@ -1,0 +1,192 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { platforms } from './platforms.mjs';
+
+export const defaultPrefs = {
+  locations: [], roles: [], monthlyMinCny: null, doubleWeekend: 'any', platforms: ['51job'],
+  educationMax: null, companySize: null, required: [], preferred: [],
+  maxDistanceKm: null, preferredDistanceKm: null, unknownDistance: 'review',
+  preferredAreas: [], excludedAreas: [], companies: [], followupDays: 3, maxFollowups: 2,
+};
+export const educationLabels = {
+  middle_school: '初中', high_school: '高中或同等学历', associate: '大专',
+  bachelor: '本科', master: '硕士', doctorate: '博士',
+};
+export const educationOrder = Object.keys(educationLabels);
+export const educationChoices = ['any', ...educationOrder];
+export const databaseName = 'jobs.sqlite';
+export const historyKinds = ['apply', 'contact', 'resume_sent'];
+export const replyStatuses = ['waiting', 'replied', 'unchecked'];
+export const progressStages = ['waiting', 'talking', 'interview', 'rejected'];
+
+export function openStore(DatabaseSync, directory, write = false) {
+  const path = join(directory, databaseName);
+  if (!write && !existsSync(path)) return null;
+  if (write) mkdirSync(directory, { recursive: true });
+
+  const db = new DatabaseSync(path, { readOnly: !write });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    if (write) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS resumes (id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS jobs (
+          platform TEXT NOT NULL, job_id TEXT NOT NULL, body TEXT NOT NULL,
+          first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+          PRIMARY KEY (platform, job_id)
+        );
+        CREATE TABLE IF NOT EXISTS actions (
+          id INTEGER PRIMARY KEY, platform TEXT NOT NULL, account TEXT NOT NULL,
+          kind TEXT NOT NULL, target TEXT NOT NULL, operation TEXT NOT NULL,
+          body TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'verified', 'failed')),
+          evidence TEXT, local_day TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS actions_unresolved_or_verified
+        ON actions (platform, account, kind, target, operation) WHERE status <> 'failed';
+        CREATE TABLE IF NOT EXISTS messages (
+          platform TEXT NOT NULL, account TEXT NOT NULL, thread TEXT NOT NULL,
+          message_id TEXT NOT NULL, body TEXT NOT NULL, sent_at TEXT NOT NULL,
+          PRIMARY KEY (platform, account, thread, message_id)
+        );
+        CREATE TABLE IF NOT EXISTS job_progress (
+          platform TEXT NOT NULL, account TEXT NOT NULL, target TEXT NOT NULL,
+          job_id TEXT, thread_id TEXT, body TEXT NOT NULL,
+          PRIMARY KEY (platform, account, target)
+        );
+      `);
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export function transaction(db, work) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+export function requiredString(value, field) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`填写 ${field}`);
+  return value.trim();
+}
+
+export function webUrl(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!/^https?:\/\/\S+$/i.test(text)) return null;
+  try {
+    const url = new URL(text);
+    return url.username || url.password ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+export function requiredWebUrl(value, field) {
+  const url = webUrl(value);
+  if (!url) throw new Error(`${field} 应为有效的 HTTP 或 HTTPS 网页链接`);
+  return url;
+}
+
+export function platformId(value) {
+  if (typeof value !== 'string' || !Object.hasOwn(platforms, value)) {
+    throw new Error(`平台使用 ${Object.keys(platforms).join('、')}`);
+  }
+  return value;
+}
+
+export function stringList(value, field) {
+  if (!Array.isArray(value)) throw new Error(`${field} 应为文本列表`);
+  return [...new Set(value.map(item => requiredString(item, field)))];
+}
+
+export function choice(value, options, field) {
+  if (!options.includes(value)) throw new Error(`${field} 可选 ${options.join('、')}`);
+  return value;
+}
+
+export function nonnegativeInteger(value, field) {
+  if (value !== null && (!Number.isSafeInteger(value) || value < 0)) throw new Error(`${field} 应为非负整数或 null`);
+  return value;
+}
+
+export function employeeRange(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('公司人数应填写上下限对象');
+
+  const minEmployees = nonnegativeInteger(value.minEmployees ?? null, '公司人数下限');
+  const maxEmployees = nonnegativeInteger(value.maxEmployees ?? null, '公司人数上限');
+  if (minEmployees === null && maxEmployees === null) return null;
+  if (minEmployees !== null && maxEmployees !== null && minEmployees > maxEmployees) {
+    throw new Error('公司人数下限不能超过上限');
+  }
+  return { minEmployees, maxEmployees };
+}
+
+export function companySizePreference(value) {
+  if (value === null) return null;
+  const mode = choice(value?.mode, ['any', 'prefer', 'require'], '公司人数条件');
+  if (mode === 'any') return { mode };
+
+  const range = employeeRange(value);
+  if (!range) throw new Error('公司人数条件至少填写一项人数下限或上限');
+  return { mode, ...range };
+}
+
+export function setting(db, name, fallback) {
+  const row = db?.prepare('SELECT body FROM settings WHERE name = ?').get(name);
+  return row ? JSON.parse(row.body) : fallback;
+}
+
+export function saveSetting(db, name, body) {
+  db.prepare('INSERT INTO settings VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET body = excluded.body')
+    .run(name, JSON.stringify(body));
+}
+
+export const chinaDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
+
+export function now() {
+  const time = new Date();
+  return { iso: time.toISOString(), localDay: chinaDate.format(time) };
+}
+
+export function calendarDate(value, field) {
+  const text = requiredString(value, field);
+  const date = new Date(text + 'T00:00:00.000Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== text) {
+    throw new Error(`${field}应为有效的 YYYY-MM-DD`);
+  }
+  return text;
+}
+
+export function timestamp(value, field) {
+  const text = requiredString(value, field);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(text)) {
+    throw new Error(`${field}应为带时区的 ISO 时间`);
+  }
+  calendarDate(text.slice(0, 10), field);
+  const time = new Date(text);
+  if (!Number.isFinite(time.getTime())) throw new Error(`${field}应为有效时间`);
+  return time.toISOString();
+}
+
+export function linkedMetadata(input) {
+  const metadata = {};
+  for (const field of ['company', 'title', 'recruiter']) {
+    if (input[field] != null) metadata[field] = requiredString(input[field], field);
+  }
+  for (const field of ['jobUrl', 'companyUrl', 'threadUrl', 'sourceUrl']) {
+    if (input[field] != null) metadata[field] = requiredWebUrl(input[field], field);
+  }
+  return metadata;
+}

@@ -19,6 +19,7 @@
         <nav aria-label="看板视图" class="main-tabs">
           <button type="button" :aria-pressed="view === 'progress'" @click="view = 'progress'">投递进展</button>
           <button type="button" :aria-pressed="view === 'nearby'" @click="view = 'nearby'">离家最近</button>
+          <button type="button" :aria-pressed="view === 'analysis'" @click="view = 'analysis'">效果分析</button>
         </nav>
         <span class="stamp" v-if="snapshot.generatedAt">本地快照 {{ pretty(snapshot.generatedAt) }}</span>
       </div>
@@ -27,6 +28,46 @@
     <main class="shell">
       <p v-if="loadError" class="status-line" role="status">{{ loadError }}</p>
       <nearby-panel v-if="view === 'nearby'" :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected"></nearby-panel>
+      <section v-else-if="view === 'analysis'" class="analysis">
+        <div class="page-heading">
+          <div><h1>投递效果</h1><p>每份已发简历按平台、账号和岗位或会话合并统计。</p></div>
+        </div>
+        <template v-if="overview">
+          <div class="panel outcome">
+            <div class="outcome-title">
+              <div><h2>简历发出后的回复</h2><p>共 {{ number(overview.count) }} 份，已核实 {{ number(overview.known) }} 份</p></div>
+              <div><strong>{{ rate(overview.replyRate) }}</strong><span>已核实样本回复率</span></div>
+            </div>
+            <div class="distribution" aria-hidden="true">
+              <i v-for="key in ['replied','waiting','unknown']" :key="key" :class="key" :style="{ flexGrow: overview[key] }"></i>
+            </div>
+            <p class="legend"><span class="talking"><i></i>已回复 {{ overview.replied }}</span><span class="waiting"><i></i>未回复 {{ overview.waiting }}</span><span class="unknown"><i></i>待核实 {{ overview.unknown }}</span></p>
+          </div>
+          <section class="panel breakdown">
+            <div class="table-tabs" aria-label="分析维度">
+              <button type="button" v-for="(name,id) in dimensions" :key="id" :aria-pressed="dimension === id" @click="dimension = id; insightLimit = 12">{{ name }}</button>
+            </div>
+            <p class="analysis-note" v-if="dimension === 'copy'">每个会话仅统计首次带分类的已确认招呼，按发出后是否收到来信计算。</p>
+            <p v-else class="analysis-note">回复率按已回复数除以已核实数计算。无核实样本时显示「—」。面试列为当前已确认邀约。</p>
+            <table v-if="breakdown.length" :aria-label="dimensions[dimension] + '效果'">
+              <thead><tr><th>{{ dimensions[dimension] }}</th><th>{{ dimension === 'copy' ? '已发招呼' : '已发简历' }}</th><th>已回复</th><th>未回复</th><th>待核实</th><th>面试</th><th>回复率</th></tr></thead>
+              <tbody>
+                <tr v-for="row in breakdown.slice(0, insightLimit)" :key="row.label">
+                  <td><strong>{{ row.label }}</strong></td>
+                  <td :data-label="dimension === 'copy' ? '已发招呼' : '已发简历'">{{ row.count }}</td>
+                  <td data-label="已回复">{{ row.replied }}</td><td data-label="未回复">{{ row.waiting }}</td>
+                  <td data-label="待核实">{{ row.unknown }}</td><td data-label="面试">{{ row.interviews }}</td>
+                  <td data-label="回复率"><b class="rate">{{ rate(row.replyRate) }}</b><small>已核实 {{ row.known }} 份</small>
+                    <div class="rate-track" v-if="row.known"><i :style="{width: (100 * row.replyRate) + '%'}"></i></div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="empty">{{ dimension === 'copy' ? '还没有带分类的招呼。下次发出带项目成果或业务价值标签的招呼后，这里会开始比较。' : '还没有已确认的投递记录。' }}</p>
+            <button v-if="breakdown.length > insightLimit" class="button more" type="button" @click="insightLimit += 20">查看更多</button>
+          </section>
+        </template>
+      </section>
 
       <template v-else>
         <div class="page-heading">
@@ -37,6 +78,11 @@
           <button v-if="pendingCount" type="button" class="button quiet-action" @click="showPending">{{ pendingCount }} 笔操作待核实</button>
         </div>
 
+        <div class="workload" v-if="snapshot.summary">
+          <button type="button" v-for="([id,name,count]) in workload" :key="id" :aria-pressed="filters.stage === id" @click="showWork(id)">{{ name }} <b>{{ count }}</b></button>
+          <span>今日新匹配 {{ snapshot.summary.newMatched }} 个</span>
+          <small class="inbox-note" v-if="snapshot.summary.unlinkedReview">另有 {{ snapshot.summary.unlinkedReview }} 个来信会话尚未关联岗位，可在求职助手选「2」核对。</small>
+        </div>
         <dl class="stats-strip">
           <div v-for="metric in metrics" :key="metric.label"><dt>{{ metric.label }}</dt><dd>{{ number(metric.value) }}</dd></div>
         </dl>
@@ -60,7 +106,7 @@
           </button>
         </section>
 
-        <section class="panel records-panel" aria-label="求职明细">
+        <section class="panel records-panel" ref="records" aria-label="求职明细">
           <div class="table-tabs" aria-label="明细类型">
             <button type="button" :aria-pressed="mode === 'records'" @click="chooseMode('records')">岗位明细</button>
             <button type="button" :aria-pressed="mode === 'events'" @click="chooseMode('events')">操作历史</button>
@@ -69,21 +115,24 @@
             <label class="search-field">搜索<input type="search" v-model="filters.query" placeholder="公司或岗位名称"></label>
             <label>平台<select v-model="filters.platform"><option value="">全部平台</option><option v-for="(name,id) in platforms" :key="id" :value="id">{{ name }}</option></select></label>
             <label>城市<select v-model="filters.city"><option value="">全部城市</option><option v-for="city in cities" :key="city">{{ city }}</option><option value="?">城市未标注</option></select></label>
-            <label v-if="mode === 'records'">进展<select v-model="filters.stage"><option value="">全部进展</option><option v-for="(name,id) in stages" :key="id" :value="id">{{ name }}</option><option value="read">已读未回</option></select></label>
+            <label v-if="mode === 'records'">进展<select v-model="filters.stage"><option value="">全部进展</option><option v-for="(name,id) in stages" :key="id" :value="id">{{ name }}</option><option value="read">已读未回</option><option value="reply">来信待查看</option><option value="followup">可跟进</option><option value="missing">缺少详情</option><option value="closed">已下架</option><option value="stopped">已停止跟进</option><option value="blocked">已屏蔽公司</option></select></label>
             <label>动作<select v-model="filters.kind"><option value="">全部动作</option><option v-for="([id, name]) in kindOptions" :key="id" :value="id">{{ name }}</option></select></label>
             <label v-if="mode === 'events'">结果<select v-model="filters.result"><option value="">全部结果</option><option v-for="(name,id) in results" :key="id" :value="id">{{ name }}</option></select></label>
-            <label>排序<select v-model="filters.order"><option value="recent">最新在前</option><option value="oldest">最早在前</option></select></label>
+            <label>排序<select v-model="filters.order"><option value="recent">最新在前</option><option value="oldest">最早在前</option><option v-if="mode === 'records'" value="nearest">离家最近</option></select></label>
             <button type="button" class="button" @click="clearFilters">清除筛选</button>
           </div>
           <p class="result-count" aria-live="polite">{{ number(rows.length) }} 条{{ mode === 'records' ? '进展' : '操作记录' }}</p>
+          <p class="result-count" v-if="filters.stage === 'followup'">距上次发信至少 {{ snapshot.summary.followupDays }} 天，已跟进少于 {{ snapshot.summary.maxFollowups }} 次。发信前仍需核对原会话。</p>
           <table v-if="rows.length" :aria-label="mode === 'records' ? '岗位明细' : '操作历史'">
             <thead><tr><th scope="col">岗位和公司</th><th scope="col">平台与城市</th><th scope="col">动作</th><th scope="col">状态</th><th scope="col">时间</th></tr></thead>
             <tbody>
               <tr v-for="row in pageRows" :key="row.id">
                 <td><button class="job-link" type="button" @click="showDetail(row)">{{ row.title || '岗位名称未记录' }}</button><small>{{ row.company || '公司未记录' }}</small></td>
-                <td data-label="平台">{{ platforms[row.platform] || row.platform }}<small>{{ row.city || '城市未标注' }}</small></td>
+                <td data-label="平台">{{ platforms[row.platform] || row.platform }}<small>{{ row.city || '城市未标注' }}<template v-if="row.distanceKm != null"> · {{ row.distanceKm.toFixed(1) }} km</template></small></td>
                 <td data-label="动作">{{ mode === 'records' ? contact(row) : eventKind(row) }}</td>
-                <td data-label="状态"><span class="pill" :class="mode === 'records' ? row.stage : row.result">{{ mode === 'records' ? stages[row.stage] : results[row.result] }}</span><small v-if="mode === 'records' && row.read === true" class="read-mark">已读未回</small></td>
+                <td data-label="状态"><span class="pill" :class="mode === 'records' ? row.stage : row.result">{{ mode === 'records' ? stages[row.stage] : results[row.result] }}</span><small v-if="row.read === true" class="read-mark">已读未回</small>
+                  <small v-if="row.needsReply">来信待查看</small><small v-if="row.followupReady">可跟进</small><small v-if="row.availability === 'closed'">岗位已下架</small>
+                </td>
                 <td data-label="时间" class="num">{{ when(row) }}<small v-if="mode === 'events' && !row.date && row.loggedAt">登记于 {{ pretty(row.loggedAt) }}</small></td>
               </tr>
             </tbody>
@@ -110,6 +159,27 @@
           <span v-if="detailRecord.read === true" class="read-mark">已读未回</span>
           <p v-if="detailRecord.stageAt" class="muted">进展核对于 {{ pretty(detailRecord.stageAt) }}<template v-if="detailRecord.read === true && detailRecord.readAt">，已读核对于 {{ pretty(detailRecord.readAt) }}</template></p>
           <p v-if="detailRecord.stageProof">{{ detailRecord.stageProof }}</p>
+          <p>{{ availability[detailRecord.availability] }}<template v-if="detailRecord.availabilityAt"> · {{ pretty(detailRecord.availabilityAt) }} 核实</template><template v-if="detailRecord.salary"> · {{ detailRecord.salary }}</template><template v-if="detailRecord.distanceKm != null"> · 离家 {{ detailRecord.distanceKm.toFixed(1) }} 公里</template></p>
+          <p v-if="detailRecord.hasThread">跟进 {{ detailRecord.followupCount }} 次 · {{ detailRecord.needsReply ? '来信待查看' : detailRecord.followupReason || '可跟进' }}</p>
+          <p v-if="detailRecord.sentAt">最近发信 {{ pretty(detailRecord.sentAt) }}</p>
+          <p v-if="detailRecord.lastInboundAt">最近来信 {{ pretty(detailRecord.lastInboundAt) }}</p>
+          <p class="muted" v-if="detailRecord.lastSyncAt">最后核对 {{ pretty(detailRecord.lastSyncAt) }}</p>
+          <section v-if="detailRecord.match" class="match-facts">
+            <h3>{{ matches[detailRecord.match.level] }} · {{ detailRecord.match.advice }}</h3>
+            <p>{{ detailRecord.match.reason }}</p>
+            <p v-if="detailRecord.match.strengths.length">优势　{{ detailRecord.match.strengths.join('、') }}</p>
+            <p v-if="detailRecord.match.gaps.length">待确认　{{ detailRecord.match.gaps.join('、') }}</p>
+          </section>
+          <p v-else-if="detailRecord.matchStale">简历或岗位要求已变化，需重新评估匹配度。</p>
+          <div class="record-edit" v-if="connected">
+            <label v-if="detailRecord.company">公司偏好
+              <select :value="detailRecord.companyMode || 'remove'" :disabled="saving" @change="changeRecord({ action: 'company', mode: $event.target.value })">
+                <option v-for="(label,mode) in companyModes" :key="mode" :value="mode">{{ label }}</option>
+              </select>
+            </label>
+            <button v-if="detailRecord.hasThread" class="button" type="button" :disabled="saving" @click="changeRecord({ action: 'stop', stopped: !detailRecord.stopped })">{{ detailRecord.stopped ? '恢复跟进' : '停止跟进' }}</button>
+            <small role="status">{{ recordNotice }}</small>
+          </div>
         </div>
         <h3 v-if="detailEvents.length">操作记录</h3>
         <div class="event-line" v-for="event in detailEvents" :key="event.id">
@@ -170,6 +240,8 @@
             <label class="search-field">搜索<input v-model="query" type="search" placeholder="公司或岗位"></label>
             <label>平台<select v-model="platform"><option value="">全部平台</option><option v-for="(label, id) in platforms" :key="id" :value="id">{{ label }}</option></select></label>
             <label>城市<select v-model="city"><option value="">全部城市</option><option v-for="name in cities" :key="name">{{ name }}</option></select></label>
+            <label>离家距离<select v-model="radius" :disabled="!home"><option value="">不限</option><option v-for="n in [5,10,15,20,30,50]" :key="n" :value="n">{{ n }} 公里内</option></select></label>
+            <label>岗位范围<select v-model="scope"><option value="all">全部岗位</option><option value="active">隐藏已下架</option><option value="eligible">通过硬筛</option></select></label>
           </div>
           <div v-if="connected && pendingPlaces.length" class="locate-actions">
             <button v-if="batch" type="button" class="button" @click="batch.stop = true">停止定位</button>
@@ -189,7 +261,7 @@
               <ul class="roles">
                 <li v-for="job in item.jobs" :key="job.platform + job.id">
                   <a v-if="job.url" :href="job.url" target="_blank" rel="noopener noreferrer">{{ job.title }}</a><span v-else>{{ job.title }}</span>
-                  <small>{{ platforms[job.platform] || job.platform }}</small>
+                  <small>{{ platforms[job.platform] || job.platform }}<template v-if="job.salary"> · {{ job.salary }}</template><template v-if="job.availability === 'closed'"> · 已下架</template></small>
                 </li>
               </ul>
               <button v-if="connected && !item.point" class="text-button" type="button" @click="pickWorkplace(item)">在地图标记</button>

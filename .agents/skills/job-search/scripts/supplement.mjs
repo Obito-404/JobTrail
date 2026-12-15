@@ -1,0 +1,78 @@
+import { DatabaseSync } from 'node:sqlite';
+import { openStore, platformId, requiredString, saveSetting, setting, transaction } from './core.mjs';
+import { collectDetail } from './detail-page.mjs';
+import { workplacePatch } from './workplace-page.mjs';
+import { saveJobs } from './listings.mjs';
+import { jobKey, recordSync, repairPlan } from './repair.mjs';
+import { employerKey } from './profile.mjs';
+
+// Run in the same ego-browser TaskSpace as the foreground search or history check.
+// Do not keep a transaction open across page loads. Persist each confirmed job separately.
+export async function supplement(page, options, collect = collectDetail) {
+  const { directory, limit = 3, refresh = false } = options;
+  const platform = platformId(options.platform);
+  const account = requiredString(options.account, '已核对的账号');
+  const db = openStore(DatabaseSync, directory, true);
+  try {
+    const plan = repairPlan(db, platform, account, { limit, refresh });
+    const items = [];
+    let status = 'complete';
+    for (const row of plan.items) {
+      let result;
+      try {
+        result = await collect(page, row);
+      } catch (error) {
+        if (!/timeout|timed out/i.test(error.message)) throw error;
+        result = { status: 'timeout' };
+      }
+      const entry = { id: row.id, status: result.status };
+      items.push(entry);
+      if (result.status === 'verification' || result.status === 'login') {
+        status = result.status === 'login' ? 'login' : 'blocked';
+        break;
+      }
+      const patch = result.patch;
+      if (patch) {
+        const current = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(platform, row.id);
+        const old = current && JSON.parse(current.body);
+        const same = ['title', 'company'].every(key =>
+          [old?.[key], row[key]].every(text => !text || employerKey(text) === employerKey(patch[key])));
+        if (!same || patch.platform !== platform || patch.id !== row.id || patch.url !== row.url) {
+          entry.status = 'review';
+        } else if (old && row.reason !== 'refresh') {
+          // Never replace a more detailed address, description or employer on a partial repair.
+          const fields = { platform, id: row.id };
+          for (const key of ['location','salaryLabel','monthlyMinCny','description','education','industry','companyType','companySize']) {
+            if (old[key] == null && patch[key] != null) fields[key] = patch[key];
+          }
+          if (!old.address?.length && patch.address) fields.address = patch.address;
+          if (!old.companyProfile?.url && patch.companyProfile?.url) fields.companyProfile = patch.companyProfile;
+          if (patch.availability) fields.availability = patch.availability;
+          if (patch.workplaceCoordinates?.length) {
+            Object.assign(fields, workplacePatch({ ...old, ...fields }, patch.workplaceCoordinates));
+          }
+          if (Object.keys(fields).length > 2) saveJobs(db, [fields]);
+          if ((row.reason === 'coordinates' && !fields.workplaceCoordinates) ||
+              (row.reason === 'address' && !fields.address) ||
+              (row.reason === 'detail' && !fields.description && patch.availability?.status !== 'closed')) {
+            entry.status = 'incomplete';
+          }
+        } else {
+          saveJobs(db, [patch]);
+        }
+      }
+      if (!['found','closed'].includes(entry.status)) status = 'partial';
+      transaction(db, () => {
+        const attempts = setting(db, 'repairAttempts', {});
+        attempts[jobKey(platform, row.id)] = { checkedAt: new Date().toISOString(), status: entry.status };
+        saveSetting(db, 'repairAttempts', attempts);
+      });
+    }
+    const saved = items.filter(row => ['found','closed'].includes(row.status)).length;
+    if (items.length) recordSync(db, {
+      platform, account, scope: 'repair', status, checkedAt: new Date().toISOString(),
+      note: '本批查看 ' + items.length + ' 个岗位，核实 ' + saved + ' 个',
+    });
+    return { platform, status, saved, items, withoutLink: plan.withoutLink };
+  } finally { db.close(); }
+}

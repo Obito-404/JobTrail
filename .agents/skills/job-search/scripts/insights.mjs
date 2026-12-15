@@ -1,0 +1,110 @@
+import { chinaDate, setting } from './core.mjs';
+import { listActions } from './history.mjs';
+import { effectivePrefs } from './profile.mjs';
+import { listJobs } from './listings.mjs';
+import { listPipeline } from './progress.mjs';
+import { jobKey, repairQueue } from './repair.mjs';
+import { threadKey } from './followups.mjs';
+import { platforms } from './platforms.mjs';
+
+function salaryBand(min) {
+  if (!min) return '未标明';
+  if (min < 10000) return '低于 10K';
+  if (min < 15000) return '10K 至不足 15K';
+  if (min < 20000) return '15K 至不足 20K';
+  if (min < 30000) return '20K 至不足 30K';
+  return '30K 及以上';
+}
+
+function area(job) {
+  const address = (Array.isArray(job?.address) ? job.address[0] : job?.address) || '';
+  const local = address.replace(/^[\u4e00-\u9fa5]{2,6}省/, '');
+  const city = job?.location?.replace(/市$/, '');
+  const short = city && local.startsWith(city) ? local.slice(city.length).replace(/^市?[-·\s]*/, '') : local;
+  const district = job?.district || short.match(/^([\u4e00-\u9fa5]{2,6}?(?:街道|镇|区))/)?.[1];
+  return [...new Set([job?.location, district].filter(Boolean))].join(' · ') || '未标明';
+}
+
+function report(data, names = []) {
+  const groups = new Map();
+  function get(label) {
+    if (!groups.has(label)) groups.set(label, { label, count: 0, replied: 0, waiting: 0, unknown: 0, interviews: 0 });
+    return groups.get(label);
+  }
+  names.forEach(get);
+  for (const { label, outcome, interview } of data) {
+    const row = get(label);
+    row.count++;
+    row[outcome === 'replied' || outcome === 'waiting' ? outcome : 'unknown']++;
+    if (interview) row.interviews++;
+  }
+  return [...groups.values()].map(row => {
+    const known = row.replied + row.waiting;
+    return { ...row, known, replyRate: known ? row.replied / known : null };
+  }).sort((a,b) => b.count - a.count);
+}
+
+export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePrefs(db), now = new Date()) {
+  const byId = new Map(jobs.map(job => [jobKey(job.platform, job.id), job]));
+  const tracked = new Set(pipeline.map(row => jobKey(row.platform, row.jobId)));
+  const day = chinaDate.format(now);
+  const today = time => time && chinaDate.format(new Date(time)) === day;
+  const candidates = jobs.filter(job => !tracked.has(jobKey(job.platform, job.id)) && today(job.firstSeen)
+    && prefs.platforms.includes(job.platform) && job.screen.status === 'eligible' && job.availability?.status !== 'closed');
+  const count = pred => pipeline.filter(pred).length;
+  const repair = repairQueue(jobs, pipeline, { limit: 0 });
+  const latest = {};
+  for (const entry of pipeline) {
+    if (entry.lastSyncAt && entry.lastSyncAt > (latest[entry.platform] ?? '')) latest[entry.platform] = entry.lastSyncAt;
+  }
+  const recent = setting(db, 'lastSyncs', []).map(({ platform, checkedAt, status, scope, lastCompleteAt }) =>
+    ({ platform, checkedAt, status, scope, lastCompleteAt }));
+  const unlinkedReview = listPipeline(db, null, null, [], { includeUnlinked: true })
+    .filter(row => row.messageOnly && row.needsReply).length;
+  const summary = {
+    day, generatedAt: now.toISOString(), latest, syncs: recent,
+    tracked: pipeline.length, savedJobs: jobs.length, missingDetail: repair.missingDetail, withoutLink: repair.withoutLink,
+    awaitingReview: count(t => t.needsReply), unlinkedReview, interviews: count(t => t.stage === 'interview'),
+    followupReady: count(t => t.followupReady), readFollowups: count(t => t.followupReady && t.readWithoutReply),
+    unknown: count(t => !t.stage), pending: actions.filter(row => row.status === 'pending').length,
+    newEligible: candidates.length,
+    newMatched: candidates.filter(job => !job.matchStale && ['high','medium'].includes(job.match?.level)).length,
+    followupDays: prefs.followupDays, maxFollowups: prefs.maxFollowups,
+    closed: jobs.filter(j => j.availability?.status === 'closed').length,
+    withCoordinates: jobs.filter(j => j.workplaceCoordinates?.length).length,
+  };
+
+  const sent = pipeline.filter(row => row.applied || row.resumeSent).map(row => {
+    const job = byId.get(jobKey(row.platform, row.jobId));
+    return {
+      platform: platforms[row.platform].name, salary: salaryBand(job?.monthlyMinCny),
+      area: area(job), role: (!job?.matchStale && job?.match?.role) || row.title || job?.title || '未标明',
+      outcome: row.resumeReply, interview: row.stage === 'interview',
+    };
+  });
+  const breakdown = field => report(sent.map(item => ({ ...item, label: item[field] })),
+    field === 'platform' ? Object.values(platforms).map(p => p.name) : []);
+  const variants = new Map();
+  for (const row of actions) {
+    const msg = row.body;
+    if (row.status !== 'verified' || msg.kind !== 'message' || !msg.variant) continue;
+    const key = threadKey({ ...msg, threadId: msg.target });
+    if (!variants.has(key) || row.id < variants.get(key).id) variants.set(key, row);
+  }
+  const byThread = new Map(pipeline.filter(t => t.threadId).map(t => [threadKey(t), t]));
+  const copy = report([...variants].map(([key, row]) => {
+    const entry = byThread.get(key);
+    const time = row.body.eventAt;
+    const confirmed = time && entry?.lastInboundAt > time;
+    const waiting = time && entry?.stage === 'waiting' && entry.stageCheckedAt >= time;
+    return { label: row.body.variant, outcome: confirmed ? 'replied' : waiting ? 'waiting' : 'unknown',
+      interview: entry?.stage === 'interview' };
+  }));
+  return { summary, effectiveness: { total: report(sent.map(s => ({ ...s, label: '全部' })), ['全部'])[0],
+    platform: breakdown('platform'), role: breakdown('role'), area: breakdown('area'),
+    salary: breakdown('salary'), copy } };
+}
+
+export function insights(db) {
+  return buildInsights(db, listJobs(db, null, {}, []), listPipeline(db, null, null, []), listActions(db, null, null, []));
+}

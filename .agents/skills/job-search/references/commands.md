@@ -4,7 +4,7 @@
 
 | 命令 | 用途与输入 |
 |---|---|
-| `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘和猎聘。可重复传入 `--platform` 限定范围。 |
+| `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘、猎聘和智联招聘。登录检测范围与实际搜岗、投递范围分开。可重复传入 `--platform` 限定范围。 |
 | `profile` | 从同一本地数据库读取当前简历、偏好、`applyGrants` 和 `replyGrants`。`resumes` 返回当前一份或空列表。 |
 | `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
 | `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
@@ -15,10 +15,50 @@
 | `history [--kind apply\|contact\|resume_sent] [--platform 51job] [--account 主账号]` | 查询已确认的求职记录，按发生日期倒序排列，日期未知的排在末尾。 |
 | `progress [--reply waiting\|replied\|unchecked] [--kind apply\|contact\|resume_sent] [--platform 51job] [--company 公司名]` | 按动作和回复状态查询本地进度。支持 `--account` 和 `--job`。 |
 | `progress-save` | 写入新核实的岗位或会话主状态和已读未回标记。返回本轮有变化的记录。 |
-| `pipeline [--stage waiting\|talking\|interview\|rejected]` | 查当前求职进展和已读标记。支持 `--platform`、`--account`、`--job`、`--thread` 和 `--company`。 |
+| `pipeline [--stage waiting\|talking\|interview\|rejected\|unknown]` | 查当前求职进展和已读标记。支持 `--platform`、`--account`、`--job`、`--thread` 和 `--company`。 |
 | `reserve`、`finish` | 登记一次外部动作，再写回平台结果。 |
 | `actions [--platform 51job] [--account 主账号] [--job <ID>]` | 读取动作、确认状态与凭据。 |
 | `messages-save`、`messages [--platform 51job] [--account 主账号] [--thread <会话ID>]` | 按平台、账号、会话和消息 ID 保存并读取可见消息。 |
+| `summary`、`analytics` | 本地摘要和效果分析。汇总全部平台，无需登录。 |
+| `company-save`、`match-save` | 修改单家公司偏好、保存本轮匹配依据。 |
+| `inbox`、`followups` | 待查看来信和可跟进会话。可按平台、账号、公司、会话或岗位过滤。 |
+| `thread-save`、`sync-save` | 保存跟进开关、来信处理结果或本次平台同步范围。 |
+| `repair-plan` | 列出缺少详情、地址或平台坐标的岗位。支持 `--platform` 和 `--input` 指定 `{"limit":10}`。 |
+| `backup`、`backups`、`restore` | 创建、列出和恢复本机备份。 |
+
+## 摘要和跟进
+
+摘要中 `generatedAt` 是本地统计时间，`latest` 是各平台最近一次单条进展或消息核对时间，`syncs` 另记各范围的检查结果。不能把某个会话刚核对过说成整个平台已同步。今日按北京时间。`newEligible` 是初筛数，`newMatched` 是其中已用当前简历确认的中高匹配数。历史补录不会算作新机会。
+
+`inbox` 列出末条为 HR 来信且尚未处理的会话，含尚未关联投递的 `messageOnly`。逐条核对原会话和实际意图，平台通知与无需答复的客套话可用 `thread-save` 标记。传 `platform`、`account`、`threadId` 和下列字段之一。
+
+1. `stopped: true` 暂停该会话跟进与持续自动回复，`false` 恢复。
+2. `handledId` 标记最新来信已处理，`null` 撤销。下一条来信单独判断。
+3. `needsReply` 为布尔值或 `null`，同时提供本次核对的 `checkedAt` 和 `evidence`。仅对当时末条消息生效。
+
+`pipeline --stage unknown` 查待核实进展。四种主状态不变。`lastInboundAt`、`lastOutboundAt`、`lastSyncAt` 分别是可核实的来信、发信和核对时间。`followupCount` 只统计已确认的 `follow-up:` 动作。`followupReason` 给出跳过原因。`followups --input` 可传 `{"followupDays":3,"maxFollowups":2}` 覆盖本轮间隔与次数上限，按完整 24 小时计。长期值用 `prefs-save`。跟进时把相同覆盖值传给 `reserve.override`。每次用最新我方消息 ID 生成 `follow-up:<ID>`，收到回信先处理来信。
+
+`analytics` 的简历回复率按确认发出简历的岗位或会话去重。分母只包含有后续来信或已核对未回的记录。单有投递回执、当前主状态或已读标记不足以认定有无回信。没有已核实样本时为 `null`。招呼文案按每个会话首次已确认且带 `variant` 的消息分组，缺少可信时间或回信证据时单列待核实。邀约数按当前面试状态统计。
+
+## 距离和公司
+
+距离偏好示例为 `{"maxDistanceKm":30,"preferredDistanceKm":10,"unknownDistance":"review","preferredAreas":["横沥镇"],"excludedAreas":["某镇"]}`。上限和优先距离用正数，清空用 `null`，默认均未设。未知距离可选 `keep` 保留、`exclude` 排除或默认 `review` 在有硬上限时待核实。按工作地址换算直线距离，公司办公地址仅供参考。多地点有超限或排除区域时先核实实际到岗地址。住址沿用看板。坐标换算共用看板的 gcoord 依赖，在项目下运行 `npm ci --prefix dashboard` 安装。缺依赖时无法换算的平台点保留待核实。
+
+`company-save` 示例为 `{"name":"某科技有限公司","mode":"blocked"}`。可用 `prefer`、`avoid`、`blocked`、`remove` 表示优先、降低推荐、屏蔽、清除。用公司名或已核实的工商全称精确匹配，不做模糊合并。行业和公司性质沿用 `required` 与 `preferred`，由当前模型检查。
+
+## 匹配分析
+
+用当前模型结合 JD 和已确认的简历事实，对进入候选的岗位调用 `match-save`。输入为数组，例如
+
+```json
+[{"platform":"boss","id":"岗位ID","resumeId":"当前简历ID","role":"AI 应用","level":"high","strengths":["有知识库部署经验"],"gaps":["需确认出差频率"],"reason":"岗位要求内部知识库上线，简历中有同类项目。","advice":"优先考虑"}]
+```
+
+`level` 可取 `high`、`medium`、`low`。只记录可以说明的依据，缺少优势可传空列表。简历、职责或关键偏好变化后检查 `matchStale`，过期结果不参与排序。匹配度不覆盖硬条件或用户授权范围。岗位页明确显示有效性时，在 `jobs-save` 传入 `availability`，含 `status`（`open`、`closed`、`unknown`）、`checkedAt` 与 `evidence`。详情、公司资料和坐标分别记录核对时间。
+
+## 备份与恢复
+
+运行 `node scripts/jobs.mjs backup`。数据库快照和引用的简历原件保存在本机数据目录的 `backups/<id>/`，包含个人信息和已保存的授权。用 `backups` 列出备份，不把备份放进 Git。用户确认要恢复指定时间点后，用 `restore --input` 传 `{"id":"备份ID","confirm":true}`。恢复会替换该数据目录的现有记录、偏好和授权。先校验数据库和附件，自动备份现有数据后在事务里恢复。恢复后重新读档案并说明恢复的授权范围。
 
 ## 本地看板
 

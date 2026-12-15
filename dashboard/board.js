@@ -18,6 +18,11 @@
         connected: location.protocol !== 'file:', loadError: '',
         view: 'progress', mode: 'records', filters: filters(), page: 0, pageSize: 20,
         stages, results, detailItem: null, detailMode: 'records',
+        saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12,
+        dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
+        companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '加入黑名单' },
+        matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低' },
+        availability: { open: '在招', closed: '已下架', unknown: '在招情况待核实' },
       };
     },
     async mounted() {
@@ -27,10 +32,19 @@
         if (!response.ok) throw new Error();
         this.snapshot = await response.json();
       } catch {
-        this.loadError = '读取本地库失败，先展示上次保存的看板快照。';
+        this.loadError = '无法读取本地数据，请重新启动看板后刷新。';
       }
     },
     computed: {
+      workload() {
+        const s = this.snapshot.summary;
+        return s ? [
+          ['reply', '来信待查看', s.awaitingReview], ['followup', '可跟进', s.followupReady],
+          ['unknown', '进展待核实', s.unknown], ['missing', '缺少详情', s.missingDetail],
+        ] : [];
+      },
+      breakdown() { return this.snapshot.effectiveness?.[this.dimension] ?? []; },
+      overview() { return this.snapshot.effectiveness?.total; },
       platforms() {
         const entries = Object.entries(this.snapshot.platformStats);
         return entries.length ? Object.fromEntries(entries.map(([id, item]) => [id, item.name])) : fallbackPlatforms;
@@ -81,7 +95,10 @@
           if (f.city && (row.city ?? '?') !== f.city) return false;
           if (query && ![row.company, row.title].join(' ').toLocaleLowerCase().includes(query)) return false;
           if (this.mode === 'events') return (!f.kind || row.kind === f.kind) && (!f.result || row.result === f.result);
-          if (f.stage && (f.stage === 'read' ? row.read !== true : row.stage !== f.stage)) return false;
+          const checks = { read: row.read === true, reply: row.needsReply, followup: row.followupReady,
+            missing: !row.hasDetail && row.availability !== 'closed', closed: row.availability === 'closed',
+            stopped: row.stopped, blocked: row.companyMode === 'blocked' };
+          if (f.stage && !(Object.hasOwn(checks, f.stage) ? checks[f.stage] : row.stage === f.stage)) return false;
           if (f.kind === 'sent') return hasResume(row);
           if (f.kind === 'contact_only') return contactOnly(row);
           if (f.kind === 'conversation') return !row.applied && (row.contacted || row.resumeSent);
@@ -90,6 +107,7 @@
         });
         const direction = f.order === 'recent' ? -1 : 1;
         return items.sort((a,b) => {
+          if (f.order === 'nearest') return (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity) || b.id - a.id;
           const [ad,at] = this.dates(a);
           const [bd,bt] = this.dates(b);
           if (!ad || !bd) return Number(!ad) - Number(!bd) || b.id - a.id;
@@ -112,6 +130,29 @@
     },
     watch: { pages(pages) { this.page = Math.min(this.page, pages - 1); } },
     methods: {
+      rate(value) { return value == null ? '—' : (value * 100).toFixed(1) + '%'; },
+      showWork(stage) {
+        this.mode = 'records';
+        this.filters = { ...filters(), stage: this.filters.stage === stage ? '' : stage };
+        this.page = 0;
+        this.$nextTick(() => this.$refs.records?.scrollIntoView({ block: 'start' }));
+      },
+      async changeRecord(changes) {
+        const item = this.detailRecord;
+        this.saving = true;
+        this.recordNotice = '';
+        try {
+          const res = await fetch('./api/record', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: item.key, company: item.company, ...changes }) });
+          const snapshot = await res.json();
+          if (!res.ok) throw new Error(snapshot.error);
+          this.snapshot = snapshot;
+          this.detailItem = this.detailMode === 'records' ? snapshot.records.find(row => row.key === item.key)
+            : snapshot.events.find(row => row.id === this.detailItem.id);
+          this.recordNotice = '已保存到本地，后续求职会沿用。';
+        } catch (error) { this.recordNotice = error.message || '未能保存，请稍后重试。'; }
+        finally { this.saving = false; }
+      },
       number(value) { return number.format(value); },
       pretty(value) { return value ? wall.format(new Date(value)) : '日期未记录'; },
       formatDate(date, time) { return time ? this.pretty(time) : date ?? '日期未记录'; },
@@ -126,12 +167,13 @@
       chooseMode(mode) {
         if (mode === this.mode) return;
         this.mode = mode;
-        Object.assign(this.filters, { kind: '', stage: '', result: '' });
+        Object.assign(this.filters, { kind: '', stage: '', result: '', order: 'recent' });
         this.page = 0;
       },
       showPending() { this.mode = 'events'; this.filters = { ...filters(), result: 'pending' }; this.page = 0; },
       clearFilters() { this.filters = filters(); this.page = 0; },
       async showDetail(row) {
+        this.recordNotice = '';
         this.detailItem = row;
         this.detailMode = this.mode;
         await this.$nextTick();

@@ -52,7 +52,7 @@ if (values.open && process.platform === 'win32') {
 }
 if (values.summary) {
   process.stdout.write(JSON.stringify({
-    url, generatedAt: snapshot.generatedAt, platforms: snapshot.platformStats,
+    url, generatedAt: snapshot.generatedAt, platforms: snapshot.platformStats, summary: snapshot.summary,
   }, null, 2) + '\n');
 } else {
   process.stdout.write(url + '\n');

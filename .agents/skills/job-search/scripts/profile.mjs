@@ -1,0 +1,178 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, extname, isAbsolute, join } from 'node:path';
+import { choice, companySizePreference, defaultPrefs, educationChoices, nonnegativeInteger, platformId, requiredString, saveSetting, setting, stringList, transaction } from './core.mjs';
+
+const activeResumeSetting = 'activeResumeId';
+
+export function hasResumeDocument(resume) {
+  return Boolean(resume?.content || (resume?.file && existsSync(resume.file)));
+}
+
+export function currentResumeRow(db) {
+  if (!db) return null;
+  const activeId = setting(db, activeResumeSetting, null);
+  const active = activeId ? db.prepare('SELECT id, body FROM resumes WHERE id = ?').get(activeId) : null;
+  if (active) return active;
+  const versions = db.prepare('SELECT id, body FROM resumes ORDER BY rowid DESC').all();
+  return versions.find(version => hasResumeDocument(JSON.parse(version.body))) ?? versions[0] ?? null;
+}
+
+export function readProfile(db) {
+  const row = currentResumeRow(db);
+  const resumes = [];
+  if (row) {
+    const resume = JSON.parse(row.body);
+    delete resume.online;
+    resumes.push({ ...resume, id: row.id });
+  }
+  return {
+    preferences: { ...defaultPrefs, ...setting(db, 'preferences', {}) },
+    applyGrants: setting(db, 'applyGrants', []),
+    replyGrants: setting(db, 'replyGrants', []),
+    homeConfigured: Boolean(setting(db, 'dashboardHome', null)),
+    resumes,
+  };
+}
+
+function kilometers(value) {
+  if (value === null || (Number.isFinite(value) && value > 0)) return value;
+  throw new Error('距离应为正数，单位为公里。清除时用 null');
+}
+
+export const employerKey = name => name?.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+
+function companies(input) {
+  if (!Array.isArray(input)) throw new Error('公司偏好应为列表');
+  const rules = new Map();
+  for (const item of input) {
+    const name = requiredString(item?.name, '公司名称');
+    const mode = choice(item.mode, ['blocked', 'avoid', 'prefer', 'remove'], '公司偏好');
+    if (mode === 'remove') rules.delete(employerKey(name));
+    else rules.set(employerKey(name), { name, mode });
+  }
+  return [...rules.values()];
+}
+
+export function saveCompany(db, input) {
+  return transaction(db, () => {
+    const prefs = effectivePrefs(db);
+    prefs.companies = companies([...prefs.companies, input]);
+    saveSetting(db, 'preferences', prefs);
+    return prefs.companies;
+  });
+}
+
+function normalizePrefs(prefs) {
+  if (prefs.maxDistanceKm && prefs.preferredDistanceKm > prefs.maxDistanceKm) {
+    throw new Error('优先距离不能大于最大距离');
+  }
+  return {
+    maxDistanceKm: kilometers(prefs.maxDistanceKm),
+    preferredDistanceKm: kilometers(prefs.preferredDistanceKm),
+    unknownDistance: choice(prefs.unknownDistance, ['keep', 'review', 'exclude'], '距离未知时的处理'),
+    preferredAreas: stringList(prefs.preferredAreas, '优先区域'),
+    excludedAreas: stringList(prefs.excludedAreas, '排除区域'),
+    companies: companies(prefs.companies),
+    followupDays: nonnegativeInteger(prefs.followupDays ?? 3, '跟进间隔'),
+    maxFollowups: nonnegativeInteger(prefs.maxFollowups ?? 2, '跟进次数'),
+    locations: stringList(prefs.locations, 'locations'),
+    roles: stringList(prefs.roles, 'roles'),
+    monthlyMinCny: nonnegativeInteger(prefs.monthlyMinCny, 'monthlyMinCny'),
+    doubleWeekend: choice(prefs.doubleWeekend, ['any', 'prefer', 'require'], 'doubleWeekend'),
+    platforms: stringList(prefs.platforms, 'platforms').map(platformId),
+    educationMax: prefs.educationMax == null ? null : choice(prefs.educationMax, educationChoices, '岗位学历上限'),
+    companySize: companySizePreference(prefs.companySize),
+    required: stringList(prefs.required, 'required'),
+    preferred: stringList(prefs.preferred, 'preferred'),
+  };
+}
+
+export function effectivePrefs(db, override) {
+  return normalizePrefs({ ...defaultPrefs, ...setting(db, 'preferences', {}), ...override });
+}
+
+export function savePreferences(db, changes) {
+  return transaction(db, () => {
+    const prefs = effectivePrefs(db, changes);
+    saveSetting(db, 'preferences', prefs);
+    return prefs;
+  });
+}
+
+export function saveResume(db, directory, input) {
+  const label = requiredString(input.label, '简历版本名称');
+  const facts = stringList(input.facts, '已确认的简历事实');
+  if (!facts.length) throw new Error('至少填写一条已确认的简历事实');
+
+  const resume = { label, facts };
+  if (input.content != null) resume.content = requiredString(input.content, '已确认的简历正文');
+  if (!resume.content && !input.file) throw new Error('提供用户已确认的简历正文或原件');
+  if (input.file) {
+    if (!isAbsolute(input.file) || !statSync(input.file).isFile()) throw new Error('使用简历原件的绝对文件路径');
+    const content = readFileSync(input.file);
+    const checksum = createHash('sha256').update(content).digest('hex');
+    const folder = join(directory, 'resumes');
+    mkdirSync(folder, { recursive: true });
+    const attachment = join(folder, checksum + extname(input.file));
+    if (!existsSync(attachment) || createHash('sha256').update(readFileSync(attachment)).digest('hex') !== checksum) {
+      // Publish a complete snapshot before referencing it from SQLite.
+      const temporary = attachment + '.' + randomUUID() + '.tmp';
+      try {
+        writeFileSync(temporary, content, { flag: 'wx' });
+        renameSync(temporary, attachment);
+      } finally {
+        rmSync(temporary, { force: true });
+      }
+    }
+    resume.file = attachment;
+    resume.originalName = basename(input.file);
+    resume.sha256 = checksum;
+  }
+  const body = JSON.stringify(resume);
+  const id = createHash('sha256').update(body).digest('hex').slice(0, 20);
+  return transaction(db, () => {
+    const previousId = currentResumeRow(db)?.id ?? null;
+    db.prepare('INSERT OR IGNORE INTO resumes VALUES (?, ?, ?)').run(id, body, new Date().toISOString());
+    saveSetting(db, activeResumeSetting, id);
+    db.prepare(`
+      DELETE FROM resumes WHERE id = ? AND id <> ? AND NOT EXISTS (
+        SELECT 1 FROM actions WHERE json_extract(body, '$.resumeId') = resumes.id
+      )
+    `).run(previousId, id);
+    return { id, ...resume };
+  });
+}
+
+export function saveGrant(db, input) {
+  const platform = platformId(input.platform);
+  const account = requiredString(input.account, '平台账号标识');
+  const kind = choice(input.kind ?? 'apply', ['apply', 'reply'], '授权类型');
+  if (typeof input.enabled !== 'boolean') throw new Error('enabled 应为 true 或 false');
+
+  return transaction(db, () => {
+    const key = kind === 'reply' ? 'replyGrants' : 'applyGrants';
+    const grants = setting(db, key, []);
+    const index = grants.findIndex(grant => grant.platform === platform && grant.account === account);
+    if (!input.enabled) {
+      if (index >= 0) grants.splice(index, 1);
+      saveSetting(db, key, grants);
+      return { platform, account, enabled: false };
+    }
+
+    const grant = { platform, account };
+    if (kind === 'apply') {
+      const scope = effectivePrefs(db, input.scope);
+      if (!scope.locations.length || !scope.roles.length || !scope.platforms.includes(platform)) {
+        throw new Error('先保存自动投递覆盖的地点、方向和平台');
+      }
+      const maxPerDay = nonnegativeInteger(input.maxPerDay ?? null, 'maxPerDay');
+      if (maxPerDay === 0) throw new Error('每天的投递上限应大于零');
+      Object.assign(grant, { maxPerDay, scope });
+    }
+    if (index >= 0) grants[index] = grant;
+    else grants.push(grant);
+    saveSetting(db, key, grants);
+    return grant;
+  });
+}
