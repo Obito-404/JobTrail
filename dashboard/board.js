@@ -10,7 +10,7 @@
   const wall = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
   const hasResume = record => Boolean(record.applied || record.resumeSent);
   const contactOnly = record => record.contacted && !hasResume(record);
-  const requestedView = () => ['profile','analysis','nearby','jobs'].includes(location.hash?.slice(1))
+  const requestedView = () => location.hash === '#greetings' ? 'profile' : ['profile','analysis','nearby','jobs'].includes(location.hash?.slice(1))
     ? location.hash.slice(1) : 'progress';
 
   Vue.createApp({
@@ -31,6 +31,7 @@
     mounted() {
       window.addEventListener('hashchange', this.readView);
       this.reloadDashboard();
+      if (location.hash === '#chats') this.$refs.chats?.open();
     },
     beforeUnmount() { window.removeEventListener('hashchange', this.readView); },
     computed: {
@@ -157,7 +158,14 @@
     },
     watch: { pages(pages) { this.page = Math.min(this.page, pages - 1); } },
     methods: {
-      readView() { this.view = requestedView(); },
+      readView() {
+        this.view = requestedView();
+        if (location.hash === '#chats') this.$refs.chats?.open();
+        else {
+          this.$refs.chats?.close();
+          if (location.hash === '#greetings') this.$refs.profile?.showGreetings();
+        }
+      },
       chooseView(view, scope = 'eligible') {
         this.listingNotice = '';
         if (view === 'jobs') this.jobScope = scope;
@@ -262,5 +270,6 @@
       },
     },
   }).component('nearby-panel', window.JobTrailNearby).component('profile-panel', window.JobTrailProfile)
+    .component('chat-panel', window.JobTrailChats)
     .component('job-list', window.JobTrailSelection).mount('#app');
 })();

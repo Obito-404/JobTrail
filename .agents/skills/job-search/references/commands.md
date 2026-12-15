@@ -22,6 +22,8 @@
 | `reserve`、`finish` | 登记一次外部动作，再写回平台结果。 |
 | `actions [--platform 51job] [--account 主账号] [--job <ID>]` | 读取动作、确认状态与凭据。 |
 | `messages-save`、`messages [--platform 51job] [--account 主账号] [--thread <会话ID>]` | 按平台、账号、会话和消息 ID 保存并读取可见消息。 |
+| `chat-save`、`chats [--platform boss] [--account 主账号] [--company 公司名] [--thread <会话ID>]` | 归档单个会话，查目录。带会话 ID 时返回双方消息、系统提示与已核实的发送记录。 |
+| `greeting-draft` | 按已存岗位、招呼偏好和本次提供的简历事实试写一句。只读，未填齐时返回缺项。 |
 | `summary`、`analytics` | 本地摘要和效果分析。汇总全部平台，无需登录。 |
 | `company-save`、`match-save` | 修改单家公司偏好、保存本轮匹配依据。 |
 | `inbox`、`followups` | 待查看来信和可跟进会话。可按平台、账号、公司、会话或岗位过滤。 |
@@ -122,9 +124,39 @@
 
 `jobs-save` 可用平台和岗位 ID 补录已有记录。省略的字段沿用旧记录，新增公司资料按字段合并。来源链接累积去重。新旧记录都有平台公司 ID 时按 ID 核对招聘主体，其余按公司名核对。字段未披露时显示未知。查询已保存的地址与公司资料可用 `jobs --job <ID>`。
 
+## 招呼文案
+
+读取 `profile.preferences.greeting`。长期设置用 `prefs-save`，例如 `{"greeting":{"style":"custom","template":"我做过{项目}，{成果}。想聊聊{岗位}。"}}`。也可以写纯文本。切回预设时只传 `style` 会保留自定义内容。看板的「简历与偏好 → 求职偏好 → 招呼文案」可以选类型、插入变量和预览。网页演示只用虚构资料。
+
+| 类型 | 选择依据 |
+|---|---|
+| `project` 项目成果（默认） | 有直接相关的结果，写谁受益、发生了什么变化 |
+| `problem` 解决难题 | 岗位写明难点，先点出需求，再给出做过的解决办法 |
+| `industry` 同行经验 | 做过同类业务，说明场景和结果 |
+| `portfolio` 作品引导 | 简历中有可查阅的项目或作品，指出值得打开看的部分 |
+| `custom` 自定义 | 沿用用户原文，按需替换公司、岗位、需求、场景、项目、成果这六种变量 |
+
+用当前模型从 JD 提取一个具体需求，从确认过的简历中挑一项相关成果。用 `greeting-draft --input` 传入如 `{"platform":"boss","jobId":"岗位ID","values":{"项目":"维修知识库","成果":"工程师输入故障码就能查到维修步骤"}}`。公司、岗位从已存岗位读取。仅本次换类型可在输入里加 `"greeting":{"style":"problem"}` 并补充 `values.需求`。返回 `missing` 非空时先补可靠事实或改写，不能发送占位符或演示数据。
+
+预设可润色成一两句，优先把最吸引人的成果放在第一句。确认信息和发送授权后，首次招呼的 `reserve` 传 `jobId`、实际 `text` 和草稿返回的 `greetingStyle`，自动记录对应的 `variant`。效果分析比较有凭据的回信，不能据此推断 HR 点开过简历。
+
 ## 会话
 
-每条消息包含 `platform`、`account`、`threadId`、`id`、`direction`（`incoming` 或 `outgoing`）和 `text`。网页上能确认时另存 `sentAt`（带时区的 ISO 时间）、`read`、`jobId` 及会话直达链接 `threadUrl`。使用页面提供的稳定标识，或使用可从同一条可见记录重复推导的标识。按网页从早到晚的顺序保存，缺时间的会话按首次观察顺序读取。已读字段未知时省略。发信前按完整会话核对最新来信和先前发过的内容。
+只补单条双方消息时可用 `messages-save`，每条带 `platform`、`account`、`threadId`、`id`、`direction`（`incoming` 或 `outgoing`）和 `text`。可核实时另存 `sentAt`（带时区的 ISO 时间）、`read`、`jobId` 及会话直达链接 `threadUrl`。有原始时间文字时可存 `dateLabel`，勿把核对时间当发信时间。
+
+同步双方历史优先用 `chat-save`，每个会话一次，按页面从早到晚传到当前末条。示意输入如下。
+
+```json
+{"platform":"boss","account":"主账号","threadId":"会话ID","company":"示例科技","recruiter":"张老师","title":"应用开发","coverage":"visible","messages":[
+  {"id":"m1","direction":"outgoing","text":"我做过维修知识库，工程师输入故障码就能查到维修步骤。","read":true},
+  {"id":"m2","direction":"incoming","text":"能介绍一下这个项目吗？","dateLabel":"昨天 10:20"},
+  {"id":"m3","direction":"system","text":"对方请求简历"}
+]}
+```
+
+1. 有平台稳定消息 ID 时优先使用，核实确为原生 ID 时可加 `nativeIds:true`。否则需要可重复推导的标识，不能只靠文本去重。同平台、账号和会话内重复保存同一 ID 会补充信息。已关联岗位和链接可放在会话顶层。
+2. `visible` 表示已读完页面当前可见历史。存在断档、未识别卡片或只能读取末尾时用 `partial`。只向前补更早的一页时传 `coverage:"earlier"` 和 `beforeId`（本地原最早一条的 ID）。缺少确切时间时按核实的消息顺序展示。系统提示只供查阅。
+3. 查目录用 `chats --platform boss --company 公司名`，再按 `--platform`、`--account` 和 `--thread` 读指定会话。用户只看我方消息时筛 `outgoing`。本机看板网址加 `#chats` 可搜索公司、岗位或 HR，筛选我发过、HR 来信、本地待查看、未关联和部分记录。进入会话可选「只看我发的」。仅有已核实的发信凭据时单独标注，草稿和待核实的发送不会当成已发。
 
 `messages-save` 返回 `incomingAdded`，表示本次首次入库的 HR 来信数。用网页时间判断消息何时发出。
 

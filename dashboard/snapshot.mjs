@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
+import { chatKey } from '../.agents/skills/job-search/scripts/messages.mjs';
 import { workplacePlaces } from '../.agents/skills/job-search/scripts/locations.mjs';
 import { buildInsights, selectJobs } from '../.agents/skills/job-search/scripts/insights.mjs';
 import {
@@ -95,6 +96,7 @@ function buildSnapshot(db) {
     const match = job?.match;
     const record = {
       key: recordKey(entry), hasThread: Boolean(entry.threadId),
+      chatKey: entry.threadId ? chatKey(entry) : null,
       needsReply: entry.needsReply, followupReady: entry.followupReady, followupReason: entry.followupReason,
       followupCount: entry.followupCount, stopped: entry.stopped, lastInboundAt: entry.lastInboundAt,
       lastSyncAt: entry.lastSyncAt, sentAt: entry.lastOutboundAt, hasDetail: Boolean(job?.description),

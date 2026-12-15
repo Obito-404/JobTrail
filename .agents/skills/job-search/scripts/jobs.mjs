@@ -13,13 +13,16 @@ import { saveFavorite, saveMatches } from './listings.mjs';
 import { saveThreadSettings } from './followups.mjs';
 import { repairPlan, recordSync } from './repair.mjs';
 import { insights, previewSelection } from './insights.mjs';
+import { chats, saveChat } from './chats.mjs';
+import { greetingDraft } from './greetings.mjs';
 
 const writers = new Set([
   'prefs-save', 'resume-save', 'grant-save', 'jobs-save', 'reserve', 'finish', 'history-save', 'messages-save',
-  'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore',
+  'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save',
 ]);
 const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
-  'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions']);
+  'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions',
+  'chats', 'greeting-draft']);
 
 function jsonInput(file) {
   const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -80,6 +83,13 @@ async function main() {
   try {
     switch (command) {
       case 'profile': return readProfile(db);
+      case 'greeting-draft': return greetingDraft(db,input);
+      case 'chat-save': return saveChat(db,input);
+      case 'chats': {
+        const all = chats(db,platform,values.account,values.thread);
+        return all.filter(t=>!values.company || [t.company,t.chatCompany].some(name=>name?.includes(values.company)))
+          .map(({messages,...meta})=>values.thread ? {...meta,messages} : meta);
+      }
       case 'prefs-preview': {
         const { before, after } = previewSelection(db, input);
         return { before, after };

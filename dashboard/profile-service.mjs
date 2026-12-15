@@ -8,6 +8,7 @@ import {
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { previewSelection } from '../.agents/skills/job-search/scripts/insights.mjs';
 import { jobCard } from './snapshot.mjs';
+import { greetingFields, greetingStyles } from '../.agents/skills/job-search/scripts/greetings.mjs';
 
 export class ProfileError extends Error {
   constructor(message, status = 400, conflicts = []) {
@@ -53,7 +54,7 @@ function view(db, directory) {
   const preferences = effectivePrefs(db);
   const versions = Object.fromEntries(Object.entries(preferences)
     .map(([key, value]) => [key, digest(JSON.stringify(value))]));
-  return { resume, history: resumeVersions(db), preferences, versions,
+  return { resume, history: resumeVersions(db), preferences, versions, greetingFields, greetingStyles,
     homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
 }
 
@@ -111,6 +112,7 @@ export function readDashboardProfile(directory) {
 }
 
 function validatedPreferences(db, changes) {
+  if (changes.greeting !== undefined) onlyKeys(changes.greeting, ['style','template']);
   if (changes.companies !== undefined) {
     if (!Array.isArray(changes.companies)) throw new ProfileError('请检查公司名单。');
     const names = new Set();

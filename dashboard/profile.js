@@ -13,7 +13,7 @@
     doubleWeekend: '双休', platforms: '求职平台', educationMax: '学历门槛', companySize: '公司人数',
     required: '必须条件', preferred: '优先条件', maxDistanceKm: '最大距离', preferredDistanceKm: '优先距离',
     unknownDistance: '未知距离', preferredAreas: '优先区域', excludedAreas: '排除区域', companies: '公司名单',
-    followupDays: '跟进间隔', maxFollowups: '跟进次数' };
+    followupDays: '跟进间隔', maxFollowups: '跟进次数', greeting:'招呼文案' };
   const headings = /^(?:个人信息|基本信息|个人简介|自我介绍|自我评价|个人优势|求职意向|工作经历|工作履历|工作经验|项目经历|项目经验|项目成果|专业技能|职业技能|技能特长|技术栈|教育经历|教育背景|资格证书|荣誉奖项|语言能力|培训经历|补充信息|其他信息)$/;
   const parseTags = text => text.split(/[,，、;；\n]/).map(s => s.trim()).filter(Boolean);
   const listFields = ['locations','roles','preferredAreas','excludedAreas'];
@@ -108,7 +108,17 @@
         const changes = this.preferenceChanges();
         delete changes.followupDays;
         delete changes.maxFollowups;
+        delete changes.greeting;
         return JSON.stringify(changes);
+      },
+      greetingStyle() {
+        return this.source?.greetingStyles?.find(item => item.id === this.prefs.greeting?.style);
+      },
+      greetingExample() {
+        const demo = { 公司:'示例科技', 岗位:'AI 应用工程师', 需求:'售后知识检索', 场景:'设备售后团队',
+          项目:'维修知识库', 成果:'工程师输入故障码就能找到维修步骤' };
+        const text=this.greetingStyle?.pattern ?? this.prefs.greeting.template;
+        return text.replace(/\{([^{}]+)\}/gu,(raw,key)=>Object.hasOwn(demo,key)?demo[key]:raw);
       },
       trialChanged() { return Boolean(this.screeningInput && this.screeningInput !== '{}'); },
       trialJobs() {
@@ -218,8 +228,8 @@
       },
       finishTrial() {
         this.$refs.trial.close();
-        const { followupDays, maxFollowups } = this.prefs;
-        this.fillPreferences({ ...this.source.preferences, followupDays, maxFollowups });
+        const { followupDays, maxFollowups, greeting } = this.prefs;
+        this.fillPreferences({ ...this.source.preferences, followupDays, maxFollowups, greeting });
         this.notice = '已结束本次筛选，长期偏好未变。';
       },
       versionLabel(item) {
@@ -278,9 +288,22 @@
         if (this.dirty && !window.confirm('重新读取会丢弃本页未保存的修改，确定继续吗？')) return;
         this.loading = true;
         this.error = '';
-        try { this.fill(await request()); }
+        try {
+          this.fill(await request());
+          if (location.hash === '#greetings') this.showGreetings();
+        }
         catch (error) { this.error = error.message || '读取失败，请检查本地看板是否正在运行。'; }
         finally { this.loading = false; }
+      },
+      showGreetings() {
+        this.focusPane='preferences';
+        this.$nextTick(()=>{
+          const section=this.$refs.greetings;
+          if (section) {
+            section.open=true;
+            section.scrollIntoView({block:'start'});
+          }
+        });
       },
       reset() {
         if (this.dirty && !window.confirm('要撤销这次未保存的全部修改吗？')) return;
@@ -308,6 +331,14 @@
       },
       changeSalary() {
         if (this.salaryMode === 'min' && !this.prefs.monthlyMinCny) this.prefs.monthlyMinCny = '';
+      },
+      insertGreeting(field) {
+        const box=this.$refs.greetingText;
+        const token='{'+field+'}';
+        if (box.value.length + token.length - (box.selectionEnd-box.selectionStart) > 500) return;
+        box.setRangeText(token,box.selectionStart,box.selectionEnd,'end');
+        this.prefs.greeting.template=box.value;
+        box.focus();
       },
       async importText(event) {
         const [file] = event.target.files;
@@ -354,6 +385,11 @@
           if (this.sizeMin !== '' && this.sizeMax !== '' && this.sizeMin > this.sizeMax) return ['companies','公司人数下限不能大于上限。'];
         }
         if (p.companies.some(row => !row.name.trim())) return ['companies','请填写公司名，或移除空白行。'];
+        if (!preferencesOnly && p.greeting.style==='custom' && !p.greeting.template.trim()) return ['greetings','请填写自定义招呼。'];
+        if (!preferencesOnly && /[{}]/.test(this.source.greetingFields.reduce(
+          (text,key)=>text.replaceAll('{'+key+'}',''),p.greeting.template))) {
+          return ['greetings','请在「自定义」里检查括号，只使用下方提供的变量。'];
+        }
         if ([p.maxFollowups,p.followupDays].some(n => !Number.isSafeInteger(n) || n < 0)) return ['follow','请填写非负整数作为跟进间隔和次数。'];
         return null;
       },

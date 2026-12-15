@@ -8,10 +8,12 @@
   <link rel="stylesheet" href="./board.css">
   <link rel="stylesheet" href="./profile.css">
   <link rel="stylesheet" href="./selection.css">
+  <link rel="stylesheet" href="./chats.css">
   <script defer src="./node_modules/vue/dist/vue.global.prod.js"></script>
   <script defer src="./node_modules/leaflet/dist/leaflet.js"></script>
   <script defer src="./nearby.js"></script>
   <script defer src="./selection.js"></script>
+  <script defer src="./chats.js"></script>
   <script defer src="./profile.js"></script>
   <script defer src="./board.js"></script>
 </head>
@@ -91,7 +93,7 @@
                 </tr>
               </tbody>
             </table>
-            <p v-else class="empty">{{ dimension === 'copy' ? '还没有带分类的招呼。下次发出带项目成果或业务价值标签的招呼后，这里会开始比较。' : '还没有已确认的投递记录。' }}</p>
+            <p v-else class="empty">{{ dimension === 'copy' ? '还没有带分类的招呼。在「简历与偏好」里选好招呼文案，确认发出后就能在这里比较。' : '还没有已确认的投递记录。' }}</p>
             <button v-if="breakdown.length > insightLimit" class="button more" type="button" @click="insightLimit += 20">查看更多</button>
           </section>
         </template>
@@ -100,6 +102,7 @@
       <section class="welcome" v-else-if="view === 'progress' && gettingStarted">
         <div class="page-heading">
           <div><h1>开始找工作</h1><p>收录岗位后，这里会显示新匹配、HR 来信、面试邀约和待跟进事项。</p></div>
+          <button type="button" class="button" @click="$refs.chats.open()">聊天记录</button>
         </div>
         <ol class="panel first-steps">
           <li :class="{ ready: snapshot.setup.resume }">
@@ -128,7 +131,10 @@
             <h1>今日待办</h1>
             <p>已收录 {{ number(snapshot.savedJobs) }} 个岗位，跟踪 {{ number(snapshot.records.length) }} 条进展。查最新回复请对求职助手说「查进展」。</p>
           </div>
-          <button class="button" type="button" @click="chooseView('jobs','favorites')">我的收藏 {{ snapshot.summary?.favorites || 0 }}</button>
+          <div class="agenda-actions">
+            <button v-if="connected" class="button" type="button" @click="$refs.chats.open()">聊天记录</button>
+            <button class="button" type="button" @click="chooseView('jobs','favorites')">我的收藏 {{ snapshot.summary?.favorites || 0 }}</button>
+          </div>
         </div>
         <div v-if="connected && missingSetup.length" class="home-band setup-hint">
           <p>还可以补充{{ missingSetup.join('、') }}，方便求职助手筛选岗位。</p>
@@ -153,7 +159,10 @@
             <template v-if="activeTask === 'matches'">今天暂无经简历确认的中高匹配岗位。<button type="button" class="profile-link" @click="chooseView('jobs')">查看初筛岗位</button></template>
             <template v-else>{{ { reply:'暂无关联岗位的待处理来信', interview:'暂无面试邀约', followup:'暂时没有到期的跟进' }[activeTask] }}。</template>
           </p>
-          <p v-if="snapshot.summary.unlinkedReview" class="inbox-note">另有 {{ snapshot.summary.unlinkedReview }} 个来信会话尚未关联岗位，可在求职助手选「2」核对。</p>
+          <p v-if="snapshot.summary.unlinkedReview" class="inbox-note">另有 {{ snapshot.summary.unlinkedReview }} 个来信会话尚未关联投递记录。
+            <button v-if="connected" type="button" class="profile-link" @click="$refs.chats.open(null,'unlinked')">查看这些来信</button>
+            <span v-else>可在求职助手选「2」核对。</span>
+          </p>
         </section>
         <dl class="stats-strip">
           <div v-for="metric in metrics" :key="metric.label"><dt>{{ metric.label }}</dt><dd>{{ number(metric.value) }}</dd></div>
@@ -223,6 +232,7 @@
       </template>
     </main>
 
+    <chat-panel v-if="connected" ref="chats" :platforms="platforms"></chat-panel>
     <dialog ref="detailDialog" aria-labelledby="detail-title">
       <div v-if="detailItem" class="detail">
         <div class="section-heading">
@@ -249,6 +259,7 @@
           </section>
           <p v-else-if="detailRecord.matchStale">简历或岗位要求已变化，需重新评估匹配度。</p>
           <div class="record-edit" v-if="connected">
+            <button v-if="detailRecord.chatKey" class="button" type="button" @click="$refs.chats.open(detailRecord.chatKey)">聊天记录</button>
             <button v-if="detailListing" type="button" class="button star" :aria-pressed="!!detailListing.favoriteAt"
               :disabled="saving" @click="changeListing(detailListing,'favorite')">{{ detailListing.favoriteAt ? '★ 已收藏' : '☆ 收藏岗位' }}</button>
             <label v-if="detailRecord.company">公司偏好
@@ -399,6 +410,32 @@
                 <label v-for="(name,id) in platforms" :key="id"><input type="checkbox" :value="id" v-model="prefs.platforms">{{ name }}</label>
               </fieldset>
               <p class="profile-help">仅影响找岗和筛选，不会开通自动投递或回复。</p>
+            </div>
+          </details>
+          <details ref="greetings" v-if="greetingStyle">
+            <summary>招呼文案<span>{{ greetingStyle.label }}</span></summary>
+            <div class="pref-fields">
+              <label>首次打招呼的方式
+                <select v-model="prefs.greeting.style">
+                  <option v-for="style in source.greetingStyles" :key="style.id" :value="style.id">{{ style.label }}{{ style.id==='project'?'（推荐）':'' }}</option>
+                </select>
+              </label>
+              <p class="profile-help">{{ greetingStyle.hint }}</p>
+              <template v-if="prefs.greeting.style==='custom'">
+                <label>自定义招呼
+                  <textarea ref="greetingText" rows="4" v-model="prefs.greeting.template" maxlength="500"
+                    placeholder="例如　做过{项目}，{成果}。看您在招{岗位}，想聊聊。"></textarea>
+                </label>
+                <div class="greeting-insert">
+                  <button class="button" type="button" v-for="field in source.greetingFields" :key="field" @click="insertGreeting(field)">＋ {{ field }}</button>
+                </div>
+                <small class="profile-help">点一下插入变量，发前由求职助手按岗位和简历填写。已写 {{ prefs.greeting.template.length }} 字。</small>
+              </template>
+              <div class="greeting-preview" v-if="greetingExample">
+                <small>{{ prefs.greeting.style==='custom' && !prefs.greeting.template.includes('{') ? '文案预览' : '示例预览（演示资料）' }}</small>
+                <p>{{ greetingExample }}</p>
+              </div>
+              <p class="profile-help">保存只改变首次招呼的写法。跟进会参考历史消息，避免反复发送同一段话。</p>
             </div>
           </details>
           <details ref="distance">

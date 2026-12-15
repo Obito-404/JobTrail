@@ -1,0 +1,144 @@
+(() => {
+  'use strict';
+  const clock = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'});
+  async function request(key) {
+    const path = './api/profile/chats' + (key ? '?key=' + encodeURIComponent(key) : '');
+    const response = await fetch(path,{headers:{'X-JobTrail-Profile':'1'},cache:'no-store'});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '无法读取聊天记录。');
+    return result;
+  }
+  window.JobTrailChats = {
+    props: { platforms:Object },
+    data() { return { threads:[], active:null, messages:[], query:'', platform:'', scope:'', own:false,
+      error:'', loading:false, seq:0, limit:40, fetching:false }; },
+    computed: {
+      visible() {
+        const text=this.query.trim().toLowerCase();
+        const show={
+          sent:t=>t.outgoing, hr:t=>t.incoming, pending:t=>t.needsReply, unlinked:t=>t.unlinkedReview,
+          partial:t=>t.coverage==='partial',
+        }[this.scope];
+        return this.threads.filter(t=>(!this.platform || this.platform===t.platform) && (!show || show(t)) &&
+          (!text || [t.title,t.company,t.chatCompany,t.recruiter].join(' ').toLowerCase().includes(text)));
+      },
+      bubbles() { return this.messages.filter(m=>!this.own || m.direction==='outgoing'); },
+      total() { return this.visible.reduce((n,t)=>n+t.outgoing+t.incoming,0); },
+    },
+    watch: {
+      query() { this.filter(); }, platform() { this.filter(); }, scope() { this.filter(); }, own() { this.toEnd(); },
+    },
+    methods: {
+      time(value) { return value ? clock.format(new Date(value)) : ''; },
+      async open(key,scope='') {
+        this.clear();
+        this.scope=scope;
+        this.$refs.dialog.showModal();
+        this.fetching=true;
+        const seq=++this.seq;
+        try {
+          const all=await request();
+          if (this.seq!==seq) return;
+          this.threads=all;
+          this.fetching=false;
+          if (key) {
+            const thread=all.find(item=>item.key===key);
+            if (thread) this.select(thread);
+            else this.error='该会话暂未保存消息，请在对话中让求职助手同步。';
+          }
+        } catch(error) {
+          if (this.seq===seq) { this.fetching=false; this.error=error.message; }
+        }
+      },
+      close() { this.$refs.dialog.close(); },
+      filter() {
+        this.limit=40;
+        if (this.active && !this.visible.includes(this.active)) this.back();
+      },
+      back() { this.seq++; this.active=null; this.messages=[]; this.error=''; this.loading=false; },
+      clear() {
+        this.back(); this.threads=[]; this.query=''; this.platform=''; this.scope=''; this.own=false; this.fetching=false;
+      },
+      closed() {
+        this.clear();
+        if (location.hash==='#chats') history.replaceState(null,'','./');
+      },
+      async select(thread) {
+        this.back();
+        const seq=this.seq;
+        this.active=thread;
+        this.loading=true;
+        this.own=false;
+        try {
+          const result=await request(thread.key);
+          if (seq===this.seq) { this.messages=result; this.toEnd(); }
+        } catch(error) { if (this.seq===seq) this.error=error.message; }
+        finally { if (this.seq===seq) this.loading=false; }
+      },
+      toEnd() {
+        this.$nextTick(()=>{ const box=this.$refs.bubbles; if (box) box.scrollTop=box.scrollHeight; });
+      },
+    },
+    template:`
+      <dialog class="chat-dialog" ref="dialog" aria-labelledby="chat-heading" @close="closed">
+        <div class="chat-top">
+          <div><h2 id="chat-heading">聊天记录</h2><small>本地 {{ visible.length }} 个会话，{{ total }} 条双方消息</small></div>
+          <button class="button" type="button" @click="close">关闭</button>
+        </div>
+        <div class="chat-columns" :class="{'has-thread':active}">
+          <aside>
+            <div class="chat-search">
+              <input v-model="query" type="search" placeholder="公司、岗位或 HR" aria-label="查找会话">
+              <select aria-label="聊天平台" v-model="platform"><option value="">全部平台</option>
+                <option v-for="(name,id) in platforms" :key="id" :value="id">{{ name }}</option>
+              </select>
+              <select aria-label="会话筛选" v-model="scope">
+                <option value="">全部会话</option><option value="sent">我发过消息</option>
+                <option value="hr">有 HR 来信</option><option value="pending">本地待查看</option>
+                <option value="unlinked">待查看 · 未关联</option><option value="partial">部分记录</option>
+              </select>
+            </div>
+            <p class="empty" v-if="!active && error" role="status">{{ error }}</p>
+            <div class="chat-contacts">
+              <button v-for="t in visible.slice(0,limit)" :key="t.key" type="button" class="chat-contact"
+                @click="select(t)" :aria-pressed="active?.key===t.key">
+                <span class="chat-name"><strong>{{ t.company || t.recruiter || '未关联公司' }}</strong>
+                  <small v-if="t.lastAt || t.lastDay || t.dateLabel">{{ t.lastAt ? time(t.lastAt).slice(5) : t.lastDay?.slice(5) || '原文 '+t.dateLabel }}</small>
+                </span>
+                <span>{{ t.title || '岗位待核实' }}<template v-if="t.recruiter"> · {{ t.recruiter }}</template></span>
+                <small>{{ platforms[t.platform] }} · 我发出 {{ t.outgoing }} · HR {{ t.incoming }}<b v-if="t.needsReply"> · 待查看</b></small>
+              </button>
+              <button v-if="visible.length>limit" type="button" class="button more" @click="limit+=40">加载更多会话</button>
+              <p class="empty" v-if="!visible.length">{{ fetching?'正在读取…':threads.length?'没有符合条件的会话。':'暂无本地消息。可让求职助手同步聊天记录。' }}</p>
+            </div>
+          </aside>
+          <div class="chat-transcript" v-if="active">
+            <div class="chat-meta">
+              <button class="profile-link chat-back" type="button" @click="back">‹ 返回会话</button>
+              <h3>{{ active.company || '未关联公司' }} · {{ active.recruiter || 'HR' }}</h3>
+              <small>{{ platforms[active.platform] }} · {{ active.title || '岗位待核实' }}<template v-if="active.chatCompany"> · 会话显示为「{{ active.chatCompany }}」</template></small>
+              <div><small>{{ active.coverage==='visible'?'已同步网页可见消息':'部分记录' }}<template v-if="active.observedAt"> · {{ time(active.observedAt) }} 核对</template></small>
+                <label><input type="checkbox" v-model="own">只看我发的</label>
+              </div>
+            </div>
+            <div class="chat-bubbles" ref="bubbles" aria-label="双方聊天">
+              <p class="empty" role="status" v-if="loading || error || !bubbles.length">{{ error || (loading?'正在读取…':'还没有我发出的消息。') }}</p>
+              <article v-for="(m,i) in bubbles" :key="i" :class="m.direction">
+                <small>{{ m.direction==='system'?'系统':m.direction==='incoming'?'HR':'我' }}
+                  {{ time(m.sentAt) || (m.dateLabel ? '原文 '+m.dateLabel : '') }}
+                  <template v-if="m.source==='verified'"> · 发送凭据</template>
+                  <template v-if="m.variant"> · {{ m.variant }}</template>
+                  <template v-if="m.direction==='outgoing' && m.read!=null">{{ m.read?' · 已读':' · 未读' }}</template>
+                </small>
+                <p>{{ m.text }}</p>
+              </article>
+            </div>
+          </div>
+          <div v-else class="chat-intro"><h3>选择一个会话查看往来消息</h3>
+            <p>本机记录包括已核实的发信凭据。待查看表示本地还有来信待处理，与平台的未读标记分开。</p>
+            <p>想补齐历史，可对求职助手说「同步 BOSS 已读会话，保留未读」。</p>
+          </div>
+        </div>
+      </dialog>`,
+  };
+})();

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
+import { normalizeGreeting } from './greetings.mjs';
 import { choice, companySizePreference, defaultPrefs, educationChoices, nonnegativeInteger, platformId, requiredString, saveSetting, setting, stringList, transaction } from './core.mjs';
 
 const activeResumeSetting = 'activeResumeId';
@@ -68,6 +69,7 @@ function normalizePrefs(prefs) {
     throw new Error('优先距离不能大于最大距离');
   }
   return {
+    greeting: normalizeGreeting(prefs.greeting),
     maxDistanceKm: kilometers(prefs.maxDistanceKm),
     preferredDistanceKm: kilometers(prefs.preferredDistanceKm),
     unknownDistance: choice(prefs.unknownDistance, ['keep', 'review', 'exclude'], '距离未知时的处理'),
@@ -89,7 +91,12 @@ function normalizePrefs(prefs) {
 }
 
 export function effectivePrefs(db, override) {
-  return normalizePrefs({ ...defaultPrefs, ...setting(db, 'preferences', {}), ...override });
+  const saved = { ...defaultPrefs, ...setting(db, 'preferences', {}) };
+  const prefs = { ...saved, ...override };
+  if (override?.greeting && typeof override.greeting === 'object' && !Array.isArray(override.greeting)) {
+    prefs.greeting = { ...saved.greeting, ...override.greeting };
+  }
+  return normalizePrefs(prefs);
 }
 
 export function savePreferences(db, changes) {

@@ -28,6 +28,7 @@ export async function renderView(snapshot, view, overrides = {}) {
   const document = { getElementById: () => ({ textContent: JSON.stringify(snapshot) }) };
   const Vue = { createApp(app) { component = app; return { component() { return this; }, mount() {} }; } };
   const context = { window, document, Vue, location:{protocol:'http:'} };
+  runInNewContext(read('chats.js'), context);
   runInNewContext(read('selection.js'), context);
   runInNewContext(read('nearby.js'), context);
   runInNewContext(read('profile.js'), context);
@@ -36,6 +37,7 @@ export async function renderView(snapshot, view, overrides = {}) {
   app.component('nearby-panel', { ...window.JobTrailNearby, template:map });
   app.component('profile-panel', { ...window.JobTrailProfile, template:profile });
   app.component('job-list', window.JobTrailSelection);
+  app.component('chat-panel', window.JobTrailChats);
   return renderToString(app);
 }
 

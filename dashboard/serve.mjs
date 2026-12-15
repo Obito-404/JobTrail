@@ -10,6 +10,7 @@ import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followu
 import { saveCompany } from '../.agents/skills/job-search/scripts/profile.mjs';
 import { dashboardTemplate, dataDirectory, readSnapshot, recordKey } from './snapshot.mjs';
 import { createMapService, MapError } from './map-service.mjs';
+import { readChatDirectory } from './chat-service.mjs';
 import {
   currentAttachment, previewPreferences, ProfileError, readDashboardProfile, readVersion, restoreVersion, saveDashboardProfile,
 } from './profile-service.mjs';
@@ -26,6 +27,8 @@ const assets = {
   '/profile.css': ['profile.css', 'text/css'],
   '/selection.js': ['selection.js', 'text/javascript'],
   '/selection.css': ['selection.css', 'text/css'],
+  '/chats.js': ['chats.js','text/javascript'],
+  '/chats.css': ['chats.css','text/css'],
   '/nearby.js': ['nearby.js', 'text/javascript'],
   '/node_modules/vue/dist/vue.global.prod.js': ['node_modules/vue/dist/vue.global.prod.js', 'text/javascript'],
   '/node_modules/leaflet/dist/leaflet.js': ['node_modules/leaflet/dist/leaflet.js', 'text/javascript'],
@@ -138,6 +141,9 @@ export function createDashboardServer(directory) {
           return json(res, { error: '请从本机看板打开档案。' }, 403);
         }
         if (req.method === 'GET' && path === '/api/profile') return json(res, readDashboardProfile(directory));
+        if (req.method === 'GET' && path === '/api/profile/chats') {
+          return json(res, readChatDirectory(directory,url.searchParams.get('key')));
+        }
         if (req.method === 'GET' && path === '/api/profile/version') {
           return json(res, readVersion(directory, url.searchParams.get('id')));
         }

@@ -7,6 +7,7 @@ export const defaultPrefs = {
   educationMax: null, companySize: null, required: [], preferred: [],
   maxDistanceKm: null, preferredDistanceKm: null, unknownDistance: 'review',
   preferredAreas: [], excludedAreas: [], companies: [], followupDays: 3, maxFollowups: 2,
+  greeting: { style: 'project', template: '' },
 };
 export const educationLabels = {
   middle_school: '初中', high_school: '高中或同等学历', associate: '大专',

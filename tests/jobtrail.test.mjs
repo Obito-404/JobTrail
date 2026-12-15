@@ -7,7 +7,10 @@ import { tmpdir } from 'node:os';
 import {
   openStore, listPipeline, listJobs, saveJobs, saveResume, saveCompany, readProfile, savePreferences, saveGrant,
   saveMatches, reserveAction, finishAction, saveMessages, saveJobProgress, syncHistory, listHistory, saveSetting, saveFavorite,
+  chats, saveChat, listMessages,
 } from '../.agents/skills/job-search/scripts/store.mjs';
+import { bossImporter, bossTime } from '../.agents/skills/job-search/scripts/boss-archive.mjs';
+import { collectBossChats } from '../.agents/skills/job-search/scripts/boss-chat.mjs';
 import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
 import { insights } from '../.agents/skills/job-search/scripts/insights.mjs';
 import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
@@ -45,6 +48,113 @@ const saved = { ...thread, checkedAt: ago(5), stage: 'waiting', readWithoutReply
 const out = { ...thread, id: 'sent', direction: 'outgoing', sentAt: ago(6), text: '项目已上线' };
 const message = { ...thread, kind: 'message', operation: 'follow-up:sent', authorization: 'selected', text: '补充说明' };
 const resume = { label: '简历 A', facts: ['真实项目'], content: '已确认的经历' };
+
+test('会话按原顺序和标识归档，保留已处理锚点，系统提示不产生待回复，补更早消息不改变末条',t=>{
+  const {db}=fixture(t);
+  const hr={id:'old',direction:'incoming',text:'方便聊聊吗？'};
+  saveMessages(db,[{...thread,...hr,observedAt:ago(3)}]);
+  saveThreadSettings(db,{...thread,handledId:hr.id});
+  const messages=[
+    {id:'11',direction:'outgoing',text:'我做过类似项目。',read:true,dateLabel:'昨天'},
+    {...hr,id:'12'},{id:'13',direction:'system',text:'对方请求简历'},
+  ];
+  const item={...thread,observedAt:ago(2),nativeIds:true,coverage:'visible',company:'甲公司',messages};
+  const saved=saveChat(db,item);
+  assert.equal(saved.added,2);
+  assert.equal(saved.systemAdded,1);
+  assert.equal(saved.incomingAdded,0);
+  assert.equal(saveChat(db,item).added,0);
+  assert.equal(saveChat(db,{...item,observedAt:ago(4)}).stale,true);
+  const page={...thread,coverage:'earlier',messages:[{...hr,id:'10'},messages[0]]};
+  assert.throws(()=>saveChat(db,{...page,beforeId:'12'}),/最早/);
+  assert.equal(saveChat(db,{...page,beforeId:'11'}).added,1);
+  const [row]=chats(db);
+  assert.equal(row.coverage,'visible');
+  assert.deepEqual(row.messages.map(m=>m.id),['10','11','old','13']);
+  assert.equal(row.messages[2].sourceId,'12');
+  assert.equal(row.messages[1].read,true);
+  assert.equal(row.needsReply,false);
+  assert.equal(listMessages(db).at(-1).id,'old');
+  assert.throws(()=>saveChat(db,{...thread,messages:[messages[0],messages[0]]}),/重复/);
+  assert.throws(()=>saveChat(db,{...thread,messages:[{...hr,id:'14'},{...hr,id:'11'}]}),/方向/);
+  assert.equal(chats(db)[0].count,4);
+  saveMessages(db,[{...thread,...hr,id:'12'},{...thread,...hr,id:'14'}]);
+  assert.equal(chats(db)[0].count,5);
+  assert.equal(chats(db)[0].needsReply,true);
+});
+
+test('BOSS 可见消息按账号匹配原生 ID，旧会话不按同名 HR 混合，时间标签不强行补齐',t=>{
+  const {db}=fixture(t);
+  const observedAt='2026-01-02T05:00:00Z';
+  assert.equal(bossTime('12-31 20:32',observedAt),'2025-12-31T12:32:00.000Z');
+  assert.equal(bossTime('昨天 14:18',observedAt),'2026-01-01T06:18:00.000Z');
+  for(const label of ['10:00','今天 19:00','12-32 10:00','02-01 12:00']) assert.equal(bossTime(label,observedAt),null);
+  const id='11111111111111';
+  const one={id,direction:'outgoing',text:'您好'};
+  saveMessages(db,[{...thread,...one,observedAt}]);
+  const archive={company:'甲公司',recruiter:'李女士',title:'研发',observedAt,partial:true,
+    messages:[one,{id:'22222222222222',direction:'incoming',dateLabel:'10:00',text:'你好'}]};
+  const save=bossImporter(db,'A');
+  assert.equal(save(archive).incomingAdded,1);
+  assert.equal(save(archive).skip,'duplicate-thread');
+  assert.equal(bossImporter(db,'A')(archive).added,0);
+  const [row]=chats(db);
+  assert.equal(row.threadId,thread.threadId);
+  assert.equal(row.messages.at(-1).sentAt,null);
+  assert.equal(row.coverage,'partial');
+  assert.equal(row.recruiter,archive.recruiter);
+  assert.equal(save({...archive,messages:[{...one,id:'33333333333333'}]}).added,1);
+  assert.equal(chats(db).length,2);
+  assert.equal(bossImporter(db,'B')(archive).added,2);
+  assert.equal(chats(db).length,3);
+});
+
+test('未核实未读列表或出现新未读时，BOSS 采集器不会打开联系人',async ()=>{
+  let calls=0;
+  const page={evaluate(){calls++;return {stop:'unread'}}};
+  await assert.rejects(collectBossChats(page,{},assert.fail),/未读/);
+  assert.equal(calls,0);
+  const result=await collectBossChats(page,{unreadChecked:true},assert.fail);
+  assert.equal(result.stop,'unread');
+  assert.equal(result.saved,0);
+  assert.equal(calls,1);
+});
+
+test('按列表真实日期排列，补录的时间不替代发信时间，跨年时保持日期正确',t=>{
+  const {db}=fixture(t);
+  const save=bossImporter(db,'A');
+  for(const [id,dateLabel,observedAt] of [
+    ['10000000001','昨天','2026-01-03T01:00:00Z'],
+    ['10000000002','12月23日','2026-01-03T02:00:00Z'],
+    ['10000000003','01月01日','2026-01-03T03:00:00Z'],
+  ]) save({company:'示例公司',recruiter:'李女士',dateLabel,observedAt,
+    messages:[{id,direction:'outgoing',text:'我做过类似的项目'}]});
+  assert.deepEqual(chats(db).map(t=>t.lastDay),['2026-01-02','2026-01-01','2025-12-23']);
+  assert.ok(listMessages(db).every(m=>m.sentAt===null));
+});
+
+test('招呼分类只用于首次联系，归档只显示已确认发送，重叠凭据只匹配一条同文气泡',t=>{
+  const {db}=fixture(t);
+  saveJobs(db,[listing]);
+  const opening={...message,operation:'first',greetingStyle:'problem'};
+  assert.throws(()=>reserveAction(db,{...opening,text:'我做过{项目}'}),/占位符/);
+  assert.throws(()=>reserveAction(db,{...opening,operation:'reply:msg'}),/首次/);
+  const pending=reserveAction(db,opening);
+  assert.equal(chats(db).length,0);
+  finishAction(db,{id:pending.id,status:'verified',evidence:'发送成功',eventAt:ago(2)});
+  assert.equal(chats(db)[0].messages[0].source,'verified');
+  assert.equal(chats(db)[0].messages[0].variant,'解决难题');
+  const second=reserveAction(db,{...message,operation:'second'});
+  finishAction(db,{id:second.id,status:'verified',evidence:'发送成功',eventAt:ago(1)});
+  const bubble={id:'x',direction:'outgoing',text:message.text};
+  saveChat(db,{...thread,messages:[bubble]});
+  assert.equal(chats(db)[0].outgoing,2);
+  saveChat(db,{...thread,messages:[bubble,{...bubble,id:'y'}]});
+  const [row]=chats(db);
+  assert.equal(row.outgoing,2);
+  assert.equal(row.messages[0].variant,'解决难题');
+  assert.ok(row.messages.every(m=>!m.source));
+});
 
 test('四个平台的详情链接保留岗位 ID，剔除参数、跨域与错配', () => {
   for (const [p,id,url] of [

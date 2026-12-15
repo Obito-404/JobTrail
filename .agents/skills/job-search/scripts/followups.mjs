@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { choice, platformId, requiredString, saveSetting, setting, timestamp, transaction } from './core.mjs';
-import { listMessages } from './messages.mjs';
+import { chatMetadata, listMessages } from './messages.mjs';
 import { listActions } from './history.mjs';
 import { effectivePrefs } from './profile.mjs';
 import { companyMode } from './listings.mjs';
@@ -118,8 +118,10 @@ export function enrichPipeline(db, rows, threads, override = {}) {
     const key = threadKey(entry);
     const saved = entry.jobId && lookup.get(entry.platform, entry.jobId);
     const job = saved ? JSON.parse(saved.body) : null;
-    entry.title ??= job?.title ?? null;
-    entry.company ??= job?.company ?? null;
+    const meta = chatMetadata(db,entry);
+    entry.title ??= job?.title ?? meta.title ?? null;
+    entry.company ??= job?.company ?? meta.company ?? null;
+    entry.recruiter ??= meta.recruiter ?? null;
     entry.jobUrl ??= job?.url ?? null;
     Object.assign(entry, threadFacts(db, threads.get(key), entry, job, prefs, time));
     if (entry.threadId && seen.has(key)) {

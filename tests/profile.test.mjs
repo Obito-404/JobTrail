@@ -9,7 +9,7 @@ import { readSnapshot } from '../dashboard/snapshot.mjs';
 import { readDashboardProfile, saveDashboardProfile } from '../dashboard/profile-service.mjs';
 import {
   openStore, saveResume, readProfile, savePreferences, saveSetting, saveJobs, reserveAction,
-  finishAction, listJobs, saveMatches, saveCompany, syncHistory,
+  finishAction, listJobs, saveMatches, saveCompany, syncHistory, saveChat, greetingDraft,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 
 const draft = { id: null, label: '测试简历', content: '工作经历\n负责知识库试点', facts: ['支持内部检索'] };
@@ -228,6 +228,64 @@ test('档案接口限同源访问，隔离文件路径、私钥和持续授权�
     assert.ok(!html.includes('负责知识库试点') && !html.includes('模拟住址'));
   }
   assert.ok(!JSON.stringify(readSnapshot(directory)).includes('支持内部检索'));
+});
+
+test('聊天目录仅同源读取，选中会话才取正文，标识、原链接和正文不会写进看板快照',async t=>{
+  const {db,directory}=fixture(t);
+  const secret='这段对话只应出现在该会话里';
+  const meta={platform:'boss',account:'private-account',threadId:'private-thread',
+    company:'测试公司',threadUrl:'https://example.com/private-link'};
+  saveChat(db,{...meta,messages:[{id:'hidden-mid',direction:'outgoing',text:secret}]});
+  saveChat(db,{...meta,account:'private-other',messages:[{id:'hidden-mid',direction:'incoming',text:'其他账号的内容'}]});
+  const {get,origin}=await http(t,directory);
+  const path='/api/profile/chats';
+  assert.equal((await fetch(origin+path)).status,403);
+  assert.equal((await get(path,{Origin:'https://example.com'})).status,403);
+  const response=await get(path);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const summaries=await response.json();
+  assert.equal(summaries.length,2);
+  assert.equal(summaries.filter(s=>s.unlinkedReview).length,1);
+  const thread=summaries.find(s=>s.outgoing===1);
+  assert.equal(thread.company,meta.company);
+  const hidden=/private-|hidden-mid/;
+  for(const text of [JSON.stringify(summaries),JSON.stringify(readSnapshot(directory)),await (await get('/')).text()]){
+    assert.doesNotMatch(text,hidden);
+    assert.ok(!text.includes(secret));
+  }
+  assert.equal((await get(path+'?key=invalid')).status,404);
+  const detail=await get(path+'?key='+thread.key);
+  const messages=await detail.json();
+  assert.deepEqual(messages.map(m=>m.text),[secret]);
+  assert.doesNotMatch(JSON.stringify(messages),hidden);
+});
+
+test('招呼设置在网页和 Skill 间共享，切换类型后保留自定义模板，单次试写不改变偏好',async t=>{
+  const {db,directory}=fixture(t);
+  saveJobs(db,[listing]);
+  const {get,post}=await http(t,directory);
+  const {versions,greetingStyles,preferences}=await (await get()).json();
+  assert.equal(preferences.greeting.style,'project');
+  assert.deepEqual(greetingStyles.map(g=>g.id),['project','problem','industry','portfolio','custom']);
+  const input={platform:'boss',jobId:'1',values:{项目:'知识库',成果:'能直接查询故障码'}};
+  assert.match(greetingDraft(db,input).text,/知识库.*查询故障码/);
+  const save=greeting=>post({versions,preferences:{greeting}});
+  for (const greeting of [{style:'other'},{style:'custom',template:''},{style:'custom',template:'{昵称}'},
+    {style:'custom',template:'x'.repeat(501)},{style:'custom',template:'x',send:true}]) {
+    assert.equal((await save(greeting)).status,400);
+  }
+  const template='{公司}的{岗位}需要{需求}。我做过{项目}，{成果}。';
+  assert.equal((await save({style:'custom',template})).status,200);
+  assert.equal((await save({style:'portfolio'})).status,409);
+  assert.deepEqual(greetingDraft(db,input).missing,['需求']);
+  assert.equal(greetingDraft(db,input).text,null);
+  const values={...input.values,公司:'冒名',需求:'现场检索'};
+  assert.equal(greetingDraft(db,{...input,values}).text,'测试公司的开发需要现场检索。我做过知识库，能直接查询故障码。');
+  assert.equal(greetingDraft(db,{...input,values,greeting:{style:'problem'}}).variant,'解决难题');
+  assert.equal(readProfile(db).preferences.greeting.style,'custom');
+  savePreferences(db,{greeting:{style:'industry'}});
+  assert.deepEqual((await (await get()).json()).preferences.greeting,{style:'industry',template});
+  assert.ok(!JSON.stringify(readSnapshot(directory)).includes(template));
 });
 
 test('网页改正文保留历史投递引用和附件，阻止误投旧附件并使匹配结果过期', t=>{

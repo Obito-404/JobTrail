@@ -8,6 +8,7 @@ import { threadSettings } from './followups.mjs';
 import { listMessages } from './messages.mjs';
 import { upsertJobProgress, listPipeline } from './progress.mjs';
 import { listProgress } from './history.mjs';
+import { greetingVariant } from './greetings.mjs';
 
 // An initial chat can be the platform's only application entry point.
 function checkTarget(db, job, override) {
@@ -88,7 +89,11 @@ export function reserveAction(db, input) {
           throw new Error(item.followupReason || '请核实会话最新发信');
         }
       }
-      if (input.variant != null) action.variant = requiredString(input.variant, '招呼文案类型');
+      if (input.greetingStyle != null) {
+        if (followup || action.operation.startsWith('reply:')) throw new Error('招呼类型只用于首次打招呼');
+        action.variant = greetingVariant(input.greetingStyle);
+        if (/[{}]/.test(input.text)) throw new Error('请先补全招呼里的占位符');
+      } else if (input.variant != null) action.variant = requiredString(input.variant, '招呼文案类型');
       if (action.authorization === 'standing') {
         const grant = setting(db, 'replyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
         if (!grant) throw new Error('这个平台账号缺少自动回复授权');
