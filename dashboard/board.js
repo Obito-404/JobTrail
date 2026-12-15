@@ -10,13 +10,15 @@
   const wall = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
   const hasResume = record => Boolean(record.applied || record.resumeSent);
   const contactOnly = record => record.contacted && !hasResume(record);
+  const requestedView = () => ['profile','analysis','nearby'].includes(location.hash?.slice(1))
+    ? location.hash.slice(1) : 'progress';
 
   Vue.createApp({
     data() {
       return {
         snapshot: { ...defaults, ...JSON.parse(document.getElementById('jobtrail-data').textContent) },
         connected: location.protocol !== 'file:', loadError: '',
-        view: 'progress', mode: 'records', filters: filters(), page: 0, pageSize: 20,
+        view: requestedView(), draftOpen: false, mode: 'records', filters: filters(), page: 0, pageSize: 20,
         stages, results, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12,
         dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
@@ -25,16 +27,11 @@
         availability: { open: '在招', closed: '已下架', unknown: '在招情况待核实' },
       };
     },
-    async mounted() {
-      if (!this.connected) return;
-      try {
-        const response = await fetch('./api/dashboard');
-        if (!response.ok) throw new Error();
-        this.snapshot = await response.json();
-      } catch {
-        this.loadError = '无法读取本地数据，请重新启动看板后刷新。';
-      }
+    mounted() {
+      window.addEventListener('hashchange', this.readView);
+      this.reloadDashboard();
     },
+    beforeUnmount() { window.removeEventListener('hashchange', this.readView); },
     computed: {
       workload() {
         const s = this.snapshot.summary;
@@ -130,6 +127,23 @@
     },
     watch: { pages(pages) { this.page = Math.min(this.page, pages - 1); } },
     methods: {
+      readView() { this.view = requestedView(); },
+      chooseView(view) {
+        this.view = view;
+        if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
+        window.scrollTo(0, 0);
+      },
+      async reloadDashboard() {
+        if (!this.connected) return;
+        try {
+          const response = await fetch('./api/dashboard');
+          if (!response.ok) throw new Error();
+          this.snapshot = await response.json();
+          this.loadError = '';
+        } catch {
+          this.loadError = '无法刷新看板数据，请重新启动看板后刷新。';
+        }
+      },
       rate(value) { return value == null ? '—' : (value * 100).toFixed(1) + '%'; },
       showWork(stage) {
         this.mode = 'records';
@@ -180,5 +194,5 @@
         this.$refs.detailDialog.showModal();
       },
     },
-  }).component('nearby-panel', window.JobTrailNearby).mount('#app');
+  }).component('nearby-panel', window.JobTrailNearby).component('profile-panel', window.JobTrailProfile).mount('#app');
 })();

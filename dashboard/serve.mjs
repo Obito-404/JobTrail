@@ -10,6 +10,7 @@ import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followu
 import { saveCompany } from '../.agents/skills/job-search/scripts/profile.mjs';
 import { dashboardTemplate, dataDirectory, readSnapshot, recordKey } from './snapshot.mjs';
 import { createMapService, MapError } from './map-service.mjs';
+import { currentAttachment, ProfileError, readDashboardProfile, saveDashboardProfile } from './profile-service.mjs';
 
 export const dashboardPort = 47680;
 export const databaseIdentity = directory => createHash('sha256').update(directory).digest('hex').slice(0, 20);
@@ -19,13 +20,15 @@ const assets = {
   '/index.html': ['index.html', 'text/html'],
   '/board.css': ['board.css', 'text/css'],
   '/board.js': ['board.js', 'text/javascript'],
+  '/profile.js': ['profile.js', 'text/javascript'],
+  '/profile.css': ['profile.css', 'text/css'],
   '/nearby.js': ['nearby.js', 'text/javascript'],
   '/node_modules/vue/dist/vue.global.prod.js': ['node_modules/vue/dist/vue.global.prod.js', 'text/javascript'],
   '/node_modules/leaflet/dist/leaflet.js': ['node_modules/leaflet/dist/leaflet.js', 'text/javascript'],
   '/node_modules/leaflet/dist/leaflet.css': ['node_modules/leaflet/dist/leaflet.css', 'text/css'],
 };
 
-async function jsonBody(req) {
+async function jsonBody(req, limit = 16_384) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
     throw new MapError('需要 JSON 数据。', 415);
   }
@@ -33,7 +36,7 @@ async function jsonBody(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 16_384) throw new MapError('提交的数据过长。', 413);
+    if (size > limit) throw new MapError('提交的数据过长。', 413);
     chunks.push(chunk);
   }
   try {
@@ -101,7 +104,25 @@ export function createDashboardServer(directory) {
       const host = '127.0.0.1:' + server.address().port;
       const origin = 'http://' + host;
       if (req.headers.host !== host) return json(res, { error: '请从本机看板地址打开。' }, 403);
-      const path = new URL(req.url, origin).pathname;
+      const url = new URL(req.url, origin);
+      const path = url.pathname;
+      if (path === '/api/profile' || path === '/api/profile/attachment') {
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        if (req.headers['x-jobtrail-profile'] !== '1' || (req.headers.origin && req.headers.origin !== origin)
+          || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+          return json(res, { error: '请从本机看板打开档案。' }, 403);
+        }
+        if (req.method === 'GET' && path === '/api/profile') return json(res, readDashboardProfile(directory));
+        if (req.method === 'GET') {
+          const bytes = currentAttachment(directory, url.searchParams.get('id'));
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment' });
+          return res.end(bytes);
+        }
+        if (req.method === 'POST' && path === '/api/profile' && req.headers.origin === origin) {
+          return json(res, saveDashboardProfile(directory, await jsonBody(req, 512 * 1024)));
+        }
+        return json(res, { error: '请从本机看板修改档案。' }, 403);
+      }
 
       if (req.method === 'GET') {
         if (path === '/api/health') return json(res, { app: 'jobtrail-dashboard', database: databaseIdentity(directory) });
@@ -129,6 +150,7 @@ export function createDashboardServer(directory) {
       }
       return json(res, { error: '页面或数据入口不存在。' }, 404);
     } catch (error) {
+      if (error instanceof ProfileError) return json(res, { error: error.message, conflicts: error.conflicts }, error.status);
       if (error instanceof MapError) return json(res, { error: error.message }, error.status);
       return json(res, { error: '本地看板暂时无法读取数据，请重新打开。' }, 500);
     }

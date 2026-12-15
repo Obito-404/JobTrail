@@ -1,0 +1,290 @@
+(() => {
+  'use strict';
+
+  const clone = data => JSON.parse(JSON.stringify(data));
+  const different = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
+  const emptyResume = () => ({ id: null, label: '', content: '', facts: [] });
+  const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium' });
+  const degrees = { any: '不限', middle_school: '初中及以下', high_school: '高中及以下', associate: '大专及以下',
+    bachelor: '本科及以下', master: '硕士及以下', doctorate: '博士及以下' };
+  const companyModes = { prefer: '优先推荐', avoid: '降低推荐', blocked: '黑名单' };
+  const titles = { resume: '简历', locations: '工作地点', roles: '岗位方向', monthlyMinCny: '最低月薪',
+    doubleWeekend: '双休', platforms: '求职平台', educationMax: '学历门槛', companySize: '公司人数',
+    required: '必须条件', preferred: '优先条件', maxDistanceKm: '最大距离', preferredDistanceKm: '优先距离',
+    unknownDistance: '未知距离', preferredAreas: '优先区域', excludedAreas: '排除区域', companies: '公司名单',
+    followupDays: '跟进间隔', maxFollowups: '跟进次数' };
+  const headings = /^(?:个人信息|基本信息|个人简介|自我介绍|自我评价|个人优势|求职意向|工作经历|工作履历|工作经验|项目经历|项目经验|项目成果|专业技能|职业技能|技能特长|技术栈|教育经历|教育背景|资格证书|荣誉奖项|语言能力|培训经历|补充信息|其他信息)$/;
+  const parseTags = text => text.split(/[,，、;；\n]/).map(s => s.trim()).filter(Boolean);
+  const listFields = ['locations','roles','preferredAreas','excludedAreas'];
+  const fields = ['label','content','facts'];
+
+  async function request(data, attachmentId) {
+    const headers = { 'X-JobTrail-Profile': '1' };
+    const options = { headers, cache: 'no-store' };
+    if (data) {
+      headers['Content-Type'] = 'application/json';
+      options.method = 'POST';
+      options.body = JSON.stringify(data);
+    }
+    const path = attachmentId ? '/attachment?id=' + encodeURIComponent(attachmentId) : '';
+    const response = await fetch('./api/profile' + path, options);
+    if (response.ok && attachmentId) return response.blob();
+    const payload = await response.json();
+    if (!response.ok) {
+      const error = new Error(payload.error || '无法读取本地档案。');
+      error.conflicts = payload.conflicts;
+      throw error;
+    }
+    return payload;
+  }
+
+  function download(blob, name) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+
+  const TagField = {
+    props: ['label', 'items', 'pending', 'placeholder'],
+    emits: ['type','commit','remove'],
+    template: `
+      <div class="tag-field">
+        <label><span>{{ label }}</span>
+          <span class="tag-entry">
+            <span v-for="(item,i) in items" :key="item" class="profile-tag">{{ item }}
+              <button type="button" :aria-label="'移除' + item" @click.prevent="$emit('remove',i)">×</button>
+            </span>
+            <input :value="pending" :placeholder="placeholder" :aria-label="label" autocomplete="off"
+              @input="$emit('type',$event.target.value)" @blur="$emit('commit')"
+              @keydown.enter.prevent="!$event.isComposing && $emit('commit')">
+          </span>
+        </label>
+      </div>`,
+  };
+
+  window.JobTrailProfile = {
+    template: '#profile-panel',
+    components: { 'tag-field': TagField },
+    props: { active: Boolean, connected: Boolean, platforms: Object },
+    emits: ['saved', 'draft', 'map'],
+    data() {
+      return {
+        source: null, resume: emptyResume(), prefs: {}, pending: {}, salaryMode: 'unset',
+        sizeMode: 'unset', sizeMin: '', sizeMax: '', editing: false, focusPane: 'resume',
+        loading: false, saving: false, error: '', notice: '', conflicts: [],
+        degrees, companyModes, titles,
+      };
+    },
+    computed: {
+      resumeChanged() {
+        if (!this.source) return false;
+        const original = this.source.resume || emptyResume();
+        return fields.some(k => different(this.resume[k], original[k]));
+      },
+      edits() {
+        if (!this.source) return {};
+        const changes = {};
+        const prefs = { ...this.prefs };
+        for (const key of listFields) prefs[key] = this.tagValues(key);
+        if (this.salaryMode === 'unset') prefs.monthlyMinCny = null;
+        if (this.salaryMode === 'any') prefs.monthlyMinCny = 0;
+        for (const key of ['maxDistanceKm','preferredDistanceKm']) if (prefs[key] === '') prefs[key] = null;
+        prefs.companySize = this.sizeMode === 'unset' ? null : this.sizeMode === 'any' ? { mode:'any' }
+          : { mode: this.sizeMode, minEmployees: this.sizeMin === '' ? null : this.sizeMin,
+            maxEmployees: this.sizeMax === '' ? null : this.sizeMax };
+        for (const [key, value] of Object.entries(prefs)) {
+          if (different(value, this.source.preferences[key])) changes[key] = value;
+        }
+        return changes;
+      },
+      dirty() { return this.resumeChanged || Object.keys(this.edits).length > 0; },
+      updateCount() { return Number(this.resumeChanged) + Object.keys(this.edits).length; },
+      resumeDate() { return this.resume.createdAt ? date.format(new Date(this.resume.createdAt)) : ''; },
+      bodyLines() {
+        return this.resume.content.split(/\r?\n/).map(line => {
+          const heading = line.trim().replace(/^#{1,5}\s+|^【|[】：:]$/g, '');
+          return { text: line, heading: headings.test(heading) || /^#{1,5}\s+/.test(line) };
+        });
+      },
+      distanceSummary() {
+        const p = this.prefs;
+        return [p.preferredDistanceKm && p.preferredDistanceKm + ' 公里优先',
+          p.maxDistanceKm && '最远 ' + p.maxDistanceKm + ' 公里'].filter(Boolean).join(' · ') || '距离不限';
+      },
+      companySummary() {
+        const sizes = { prefer:'人数优先', require:'限制人数', any:'人数不限', unset:'人数未设置' };
+        return sizes[this.sizeMode] + ' · ' + this.prefs.companies.length + ' 家公司';
+      },
+      outdated() {
+        return this.resume.fileOutdated || (this.resume.attachment && this.resume.content.trim() !== this.source.resume?.content);
+      },
+    },
+    watch: {
+      async active(visible) {
+        if (visible && this.dirty && this.source) {
+          // A map edit may have happened while a draft was open.
+          try { this.source.homeLabel = (await request()).homeLabel; } catch { this.error = '住址暂时无法刷新，修改仍在本页。'; }
+        }
+      },
+      dirty(value) { this.$emit('draft', value); },
+      updateCount() { if (this.dirty) this.notice = ''; },
+    },
+    mounted() {
+      window.addEventListener('beforeunload', this.guard);
+      window.addEventListener('keydown', this.shortcut);
+      if (this.connected) this.load();
+    },
+    beforeUnmount() {
+      window.removeEventListener('beforeunload', this.guard);
+      window.removeEventListener('keydown', this.shortcut);
+    },
+    methods: {
+      guard(event) {
+        if (this.dirty) { event.preventDefault(); event.returnValue = ''; }
+      },
+      shortcut(event) {
+        if (!this.active || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+        event.preventDefault();
+        if (this.dirty && !this.saving && !this.$refs.confirm?.open) this.review();
+      },
+      fill(profile) {
+        this.source = profile;
+        this.resume = clone(profile.resume || emptyResume());
+        this.prefs = clone(profile.preferences);
+        this.salaryMode = this.prefs.monthlyMinCny == null ? 'unset' : this.prefs.monthlyMinCny === 0 ? 'any' : 'min';
+        this.sizeMode = this.prefs.companySize?.mode ?? 'unset';
+        this.sizeMin = this.prefs.companySize?.minEmployees ?? '';
+        this.sizeMax = this.prefs.companySize?.maxEmployees ?? '';
+        this.editing = !profile.resume;
+        this.pending = {};
+        this.error = '';
+        this.notice = '';
+        this.conflicts = [];
+      },
+      async load() {
+        if (this.dirty && !window.confirm('重新读取会丢弃本页未保存的修改，确定继续吗？')) return;
+        this.loading = true;
+        this.error = '';
+        try { this.fill(await request()); }
+        catch (error) { this.error = error.message || '读取失败，请检查本地看板是否正在运行。'; }
+        finally { this.loading = false; }
+      },
+      reset() {
+        if (this.dirty && !window.confirm('要撤销这次未保存的全部修改吗？')) return;
+        this.fill(this.source);
+      },
+      tagValues(key) {
+        const added = parseTags(this.pending[key] ?? '');
+        const values = [...new Set([...this.prefs[key], ...added])];
+        if (added.length && ['locations','roles'].includes(key) && values.includes('不限')) {
+          return added.at(-1) === '不限' ? ['不限'] : values.filter(v => v !== '不限');
+        }
+        return values;
+      },
+      commitTag(key) {
+        this.prefs[key] = this.tagValues(key);
+        this.pending[key] = '';
+      },
+      moveFact(i, step) {
+        this.resume.facts.splice(i + step, 0, this.resume.facts.splice(i, 1)[0]);
+      },
+      async addLine(items, key, value = '') {
+        items.push(value);
+        await this.$nextTick();
+        this.$refs[key]?.at(-1)?.focus();
+      },
+      changeSalary() {
+        if (this.salaryMode === 'min' && !this.prefs.monthlyMinCny) this.prefs.monthlyMinCny = '';
+      },
+      async importText(event) {
+        const [file] = event.target.files;
+        event.target.value = '';
+        if (!file) return;
+        this.error = '';
+        if (!/\.(txt|md)$/i.test(file.name) || file.size > 400 * 1024) {
+          this.error = '请选择 400 KB 以内的 UTF-8 文本或 Markdown 文件。';
+          return;
+        }
+        try {
+          const content = new TextDecoder('utf-8', { fatal:true }).decode(await file.arrayBuffer()).trim();
+          if (!content || content.includes('\u0000')) throw new Error();
+          if (this.resume.content && !window.confirm('用文件内容替换编辑区里的简历正文？保存前仍可撤销。')) return;
+          if (!this.resume.label) this.resume.label = file.name.replace(/\.[^.]+$/, '');
+          this.resume.content = content;
+          this.notice = '已读入正文，请一并核对简历要点。';
+        } catch { this.error = '未能读出正文，请使用 UTF-8 文本或直接粘贴。'; }
+      },
+      downloadText() {
+        download(new Blob([this.resume.content], {type:'text/plain;charset=utf-8'}), (this.resume.label || '简历') + '.txt');
+      },
+      async downloadAttachment() {
+        try { download(await request(null, this.resume.id), this.resume.attachment); }
+        catch (error) { this.error = error.message; }
+      },
+      invalid() {
+        const p = this.prefs;
+        if (this.resumeChanged) {
+          if (!this.resume.label.trim()) return ['resume','请填写简历名称。'];
+          if (!this.resume.content.trim() && (!this.resume.attachment || this.source.resume?.content)) return ['resume','请填写简历正文。'];
+          if (!this.resume.facts.some(s => s.trim())) return ['resume','请添加至少一条简历要点。'];
+        }
+        if (this.salaryMode === 'min' && !(Number.isSafeInteger(p.monthlyMinCny) && p.monthlyMinCny > 0)) {
+          return ['basics','请填写正整数月薪，或选择待定或不限。'];
+        }
+        for (const n of [p.maxDistanceKm,p.preferredDistanceKm]) {
+          if (n !== '' && n != null && !(Number.isFinite(n) && n > 0)) return ['distance','距离应大于 0，留空可清除。'];
+        }
+        if (p.maxDistanceKm && p.preferredDistanceKm > p.maxDistanceKm) return ['distance','优先距离不能大于最大距离。'];
+        if (['prefer','require'].includes(this.sizeMode)) {
+          if (this.sizeMin === '' && this.sizeMax === '') return ['companies','请至少填写一个公司人数界限。'];
+          if ([this.sizeMin,this.sizeMax].some(n => n !== '' && (!Number.isSafeInteger(n) || n < 0))) return ['companies','人数请填写非负整数。'];
+          if (this.sizeMin !== '' && this.sizeMax !== '' && this.sizeMin > this.sizeMax) return ['companies','公司人数下限不能大于上限。'];
+        }
+        if (p.companies.some(row => !row.name.trim())) return ['companies','请填写公司名，或移除空白行。'];
+        if ([p.maxFollowups,p.followupDays].some(n => !Number.isSafeInteger(n) || n < 0)) return ['follow','请填写非负整数作为跟进间隔和次数。'];
+        return null;
+      },
+      review() {
+        for (const key of listFields) this.commitTag(key);
+        this.error = '';
+        this.notice = '';
+        const problem = this.invalid();
+        if (problem) {
+          const [key, text] = problem;
+          if (key === 'resume') this.editing = true;
+          else this.$refs[key].open = true;
+          this.focusPane = key === 'resume' ? key : 'preferences';
+          this.error = text;
+          this.$nextTick(() => this.$refs[key]?.scrollIntoView({block:'center'}));
+          return;
+        }
+        if (!this.dirty) return;
+        if (!this.resumeChanged) return this.save();
+        this.$refs.confirm.showModal();
+        this.$refs.confirm.scrollTop = 0;
+      },
+      async save() {
+        if (this.saving) return;
+        this.$refs.confirm?.close();
+        const changes = clone(this.edits);
+        for (const key of ['required','preferred']) if (changes[key]) changes[key] = changes[key].filter(s => s.trim());
+        const payload = { preferences: changes, versions: this.source.versions };
+        if (this.resumeChanged) {
+          const { id, label, content, facts } = this.resume;
+          payload.resume = { id, label, content, facts: facts.filter(s => s.trim()) };
+        }
+        this.saving = true;
+        try {
+          this.fill(await request(payload));
+          this.notice = '已保存，新的求职对话会使用这份档案。';
+          this.$emit('saved');
+        } catch (error) {
+          this.conflicts = error.conflicts || [];
+          this.error = error.message || '未保存，请检查本地看板连接。';
+        } finally { this.saving = false; }
+      },
+    },
+  };
+})();

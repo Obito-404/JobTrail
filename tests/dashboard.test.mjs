@@ -15,7 +15,9 @@ const { createSSRApp } = require('vue');
 const { renderToString } = require('vue/server-renderer');
 const { compile } = require('@vue/compiler-dom');
 const source = read('index.template.html');
-const root = source.slice(source.indexOf('<div id="app"'),source.indexOf('<template id="nearby-panel">'));
+const root = source.slice(source.indexOf('<div id="app"'),source.indexOf('<template id="profile-panel">'));
+const profile = source.split('<template id="profile-panel">')[1].split('<template id="nearby-panel">')[0]
+  .trim().replace(/<\/template>$/, '');
 const map = source.split('<template id="nearby-panel">')[1].split('<script type="application/json"')[0].trim()
   .replace(/<\/template>$/, '');
 const emptyDir = join(tmpdir(),randomUUID());
@@ -27,9 +29,11 @@ export async function renderView(snapshot, view, overrides = {}) {
   const Vue = { createApp(app) { component = app; return { component() { return this; }, mount() {} }; } };
   const context = { window, document, Vue, location:{protocol:'http:'} };
   runInNewContext(read('nearby.js'), context);
+  runInNewContext(read('profile.js'), context);
   runInNewContext(read('board.js'), context);
   const app = createSSRApp({ ...component, template:root, data:()=>({...component.data(),view,...overrides}) });
   app.component('nearby-panel', { ...window.JobTrailNearby, template:map });
+  app.component('profile-panel', { ...window.JobTrailProfile, template:profile });
   return renderToString(app);
 }
 
@@ -44,6 +48,7 @@ test('全新安装时不写数据库，doctor 本机模式列出四个平台', a
 test('Vue 模板可编译，空库的三个视图可渲染', async () => {
   compile(root);
   compile(map);
+  compile(profile);
   const snapshot = readSnapshot(emptyDir);
   assert.match(await renderView(snapshot,'progress'),/当前筛选没有记录/);
   assert.match(await renderView(snapshot,'analysis'),/已核实样本回复率/);

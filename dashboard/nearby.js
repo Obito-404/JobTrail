@@ -26,6 +26,7 @@
   window.JobTrailNearby = {
     template: '#nearby-panel',
     props: { jobs: { type: Array, required: true }, platforms: { type: Object, required: true }, connected: Boolean },
+    emits: ['location-change'],
     data() {
       return {
         home: null, points: {}, keyConfigured: false, key: '', settingsOpen: false,
@@ -199,6 +200,7 @@
         this.saving = true;
         try {
           this.home = await request('home', { ...this.homeDraft, address: this.address || this.homeDraft.label });
+          this.$emit('location-change');
           this.cancelPick();
           this.notice = '住址已保存，已定位的工作地点已按距离排序。';
           this.drawMarkers();
@@ -214,6 +216,7 @@
           const id = this.pick.id;
           const { point } = await request('pin', { ...this.pinDraft, id });
           this.points[id] = point;
+          this.$emit('location-change');
           this.clearPick();
           this.notice = '工作地点已保存。';
         } catch (error) { this.error = error.message; }
@@ -233,6 +236,7 @@
             this.batch.found += 1;
           }
           const waited = this.batch.done - this.batch.found;
+          if (this.batch.found) this.$emit('location-change');
           this.notice = '已定位 ' + this.batch.found + ' 处工作地点' + (waited ? '，另有 ' + waited + ' 处可手动标记。' : '。');
         } catch (error) {
           this.error = error.message + (this.batch.found ? ' 已定位的地点已保存。' : '');

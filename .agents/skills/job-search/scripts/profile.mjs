@@ -100,13 +100,18 @@ export function savePreferences(db, changes) {
   });
 }
 
-export function saveResume(db, directory, input) {
+export function resumeText(input) {
   const label = requiredString(input.label, '简历版本名称');
   const facts = stringList(input.facts, '已确认的简历事实');
   if (!facts.length) throw new Error('至少填写一条已确认的简历事实');
 
   const resume = { label, facts };
   if (input.content != null) resume.content = requiredString(input.content, '已确认的简历正文');
+  return resume;
+}
+
+export function saveResume(db, directory, input) {
+  const resume = resumeText(input);
   if (!resume.content && !input.file) throw new Error('提供用户已确认的简历正文或原件');
   if (input.file) {
     if (!isAbsolute(input.file) || !statSync(input.file).isFile()) throw new Error('使用简历原件的绝对文件路径');
@@ -129,19 +134,22 @@ export function saveResume(db, directory, input) {
     resume.originalName = basename(input.file);
     resume.sha256 = checksum;
   }
+  return transaction(db, () => activateResume(db, resume));
+}
+
+// Caller owns the transaction so a web edit can commit the resume and preferences together.
+export function activateResume(db, resume) {
   const body = JSON.stringify(resume);
   const id = createHash('sha256').update(body).digest('hex').slice(0, 20);
-  return transaction(db, () => {
-    const previousId = currentResumeRow(db)?.id ?? null;
-    db.prepare('INSERT OR IGNORE INTO resumes VALUES (?, ?, ?)').run(id, body, new Date().toISOString());
-    saveSetting(db, activeResumeSetting, id);
-    db.prepare(`
-      DELETE FROM resumes WHERE id = ? AND id <> ? AND NOT EXISTS (
-        SELECT 1 FROM actions WHERE json_extract(body, '$.resumeId') = resumes.id
-      )
-    `).run(previousId, id);
-    return { id, ...resume };
-  });
+  const previousId = currentResumeRow(db)?.id ?? null;
+  db.prepare('INSERT OR IGNORE INTO resumes VALUES (?, ?, ?)').run(id, body, new Date().toISOString());
+  saveSetting(db, activeResumeSetting, id);
+  db.prepare(`
+    DELETE FROM resumes WHERE id = ? AND id <> ? AND NOT EXISTS (
+      SELECT 1 FROM actions WHERE json_extract(body, '$.resumeId') = resumes.id
+    )
+  `).run(previousId, id);
+  return { id, ...resume };
 }
 
 export function saveGrant(db, input) {

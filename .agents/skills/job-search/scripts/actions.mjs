@@ -110,7 +110,7 @@ export function reserveAction(db, input) {
       const resumeRow = db.prepare('SELECT body FROM resumes WHERE id = ?').get(action.resumeId);
       if (!resumeRow) throw new Error('先归档实际使用的简历版本');
       const resume = JSON.parse(resumeRow.body);
-      const hasFile = resume.file && existsSync(resume.file)
+      const hasFile = resume.file && !resume.fileOutdated && existsSync(resume.file)
         && (!resume.sha256 || createHash('sha256').update(readFileSync(resume.file)).digest('hex') === resume.sha256);
       let onlineVersion = input.onlineResumeVersion;
       if (onlineVersion == null && resume.online?.platform === action.platform && resume.online.account === action.account) {
@@ -118,6 +118,7 @@ export function reserveAction(db, input) {
       }
       if (onlineVersion != null) onlineVersion = requiredString(onlineVersion, '已核对的当前平台简历版本');
       const methods = [...(hasFile ? ['file'] : []), ...(onlineVersion ? ['online'] : [])];
+      if (!methods.length && resume.fileOutdated) throw new Error('简历正文已修改，请先更新附件或核对在线简历版本');
       if (!methods.length) throw new Error('提供可用的本地简历文件或已核对的当前平台简历版本');
       action.resumeMethod = choice(input.resumeMethod ?? (methods.length === 1 ? methods[0] : null), methods, 'resumeMethod');
       if (action.resumeMethod === 'online') action.onlineResumeVersion = onlineVersion;
