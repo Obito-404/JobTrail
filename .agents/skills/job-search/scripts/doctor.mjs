@@ -1,0 +1,190 @@
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { platforms } from './platforms.mjs';
+import { databaseName, defaultPrefs, educationLabels, hasResumeDocument, openStore, readProfile } from './store.mjs';
+
+const platformLabels = {
+  signed_in: '已确认登录',
+  needs_login: '需要在 ego-browser 登录',
+  blocked: '网页需要手动验证或暂时限制访问',
+  unavailable: '本次无法访问平台网页',
+  unknown: '网页未提供足够信息确认登录状态',
+  not_checked: '本次未检查登录状态',
+};
+
+function runEgo(args, timeout) {
+  return spawnSync('ego-browser', args, { encoding: 'utf8', timeout, windowsHide: true });
+}
+
+function egoOutput(result) {
+  return [result.stdout, result.stderr].filter(Boolean).join('\n');
+}
+
+function browserLine(output, prefix) {
+  return output?.split(/\r?\n/).findLast(line => line.startsWith(prefix))?.slice(prefix.length);
+}
+
+function checkLogins(ids) {
+  const module = JSON.stringify(new URL('./platforms.mjs', import.meta.url).href);
+  const probe = runEgo(['nodejs', '-e', `await (await import(${module})).probeLogins(${JSON.stringify(ids)})`],
+    6000 + 16000 * ids.length);
+  const output = egoOutput(probe);
+  const id = browserLine(output, 'JOBTRAIL_SPACE ');
+  const userControlsBrowser = output.includes('JOBTRAIL_USER_CONTROL');
+  let cleanup;
+  if (id && /^\d+$/.test(id) && !userControlsBrowser) {
+    const close = runEgo(['nodejs', '-e', `await (await import(${module})).closeProbe(${id})`], 10000);
+    if (close.error || close.status !== 0) cleanup = '浏览器未能自动收起检查页面';
+  }
+  const json = browserLine(output, 'JOBTRAIL_LOGIN ');
+  if (!json) {
+    return {
+      status: 'unavailable',
+      message: '未取得浏览器检测结果，请检查 ego-browser 是否可连接',
+      cleanup,
+      logins: {},
+    };
+  }
+  return {
+    status: userControlsBrowser ? 'paused' : 'ready',
+    message: userControlsBrowser ? '浏览器已转由用户操作' : '已连接 ego-browser',
+    cleanup,
+    logins: JSON.parse(json),
+  };
+}
+
+function checkDataDirectory(directory) {
+  try {
+    let parent = directory;
+    while (!existsSync(parent)) {
+      const next = dirname(parent);
+      if (parent === next) throw new Error();
+      parent = next;
+    }
+    if (!statSync(parent).isDirectory()) throw new Error();
+    accessSync(parent, constants.R_OK | constants.W_OK);
+    return { status: 'ready', message: existsSync(directory) ? '数据目录可访问' : '首次保存时会建立数据目录' };
+  } catch {
+    return { status: 'unavailable', message: '请使用可读写的数据目录' };
+  }
+}
+
+function inspectStore(DatabaseSync, directory) {
+  const emptyProfile = { preferences: defaultPrefs, applyGrants: [], resumes: [] };
+  if (!DatabaseSync) return { status: 'not_checked', profile: emptyProfile };
+  let db;
+  try {
+    db = openStore(DatabaseSync, directory);
+    if (!db) return { status: 'missing', profile: emptyProfile };
+    return { status: 'ready', profile: readProfile(db) };
+  } catch {
+    return { status: 'unavailable', profile: emptyProfile };
+  } finally {
+    db?.close();
+  }
+}
+
+function formatCompanySize(size) {
+  if (!size) return '未设置';
+  if (size.mode === 'any') return '不限';
+
+  const { minEmployees, maxEmployees } = size;
+  let range;
+  if (minEmployees === null) range = `${maxEmployees} 人以内`;
+  else if (maxEmployees === null) range = `${minEmployees} 人及以上`;
+  else if (minEmployees === maxEmployees) range = `${minEmployees} 人`;
+  else range = `${minEmployees}–${maxEmployees} 人`;
+  return size.mode === 'require' ? `只看 ${range}` : `${range}优先`;
+}
+
+export async function doctor(directory, requestedPlatforms, localOnly) {
+  let DatabaseSync;
+  let sqlite;
+  try {
+    const driver = await import('node:sqlite');
+    const test = new driver.DatabaseSync(':memory:');
+    try {
+      test.exec('CREATE TABLE probe (value INTEGER); INSERT INTO probe VALUES (1)');
+      const row = test.prepare('SELECT value, sqlite_version() AS version FROM probe').get();
+      if (row.value !== 1) throw new Error();
+      DatabaseSync = driver.DatabaseSync;
+      sqlite = { status: 'ready', version: row.version, message: 'SQLite 读写通过' };
+    } finally {
+      test.close();
+    }
+  } catch {
+    sqlite = { status: 'missing', message: '当前 Node 无法使用 node:sqlite，请使用带该模块的 Node.js 22 或更新版本' };
+  }
+
+  const saved = inspectStore(DatabaseSync, directory);
+  const ego = runEgo(['--version'], 5000);
+  const cliReady = ego.status === 0 && !ego.error;
+  const cli = cliReady
+    ? { status: 'ready', version: egoOutput(ego).match(/^ego-browser\s+\S+/m)?.[0] }
+    : { status: ego.error?.code === 'ENOENT' ? 'missing' : 'unavailable',
+      message: ego.error?.code === 'ENOENT' ? '未找到 ego-browser 命令，请安装或检查 PATH' : 'ego-browser 命令无法运行' };
+  const { preferences, applyGrants, resumes } = saved.profile;
+  const ids = requestedPlatforms.length ? requestedPlatforms : ['51job', 'boss', 'liepin'];
+  const browser = localOnly || !cliReady || !ids.length
+    ? { status: 'not_checked', message: '本次未连接浏览器', logins: {} }
+    : checkLogins(ids);
+  const unknownLocalData = saved.status === 'unavailable' || saved.status === 'not_checked';
+  const { monthlyMinCny, educationMax } = preferences;
+  const missingPrefs = [
+    ...(preferences.locations.length ? [] : ['工作地点']),
+    ...(preferences.roles.length ? [] : ['求职方向']),
+    ...(monthlyMinCny === null ? ['薪资要求'] : []),
+  ];
+  let salaryRequirement = '未设置';
+  if (unknownLocalData) salaryRequirement = '未检查';
+  else if (monthlyMinCny === 0) salaryRequirement = '不限';
+  else if (monthlyMinCny > 0) salaryRequirement = `${monthlyMinCny} 元/月起`;
+  let educationRequirement = '未设置';
+  if (unknownLocalData) educationRequirement = '未检查';
+  else if (educationMax === 'any') educationRequirement = '不限';
+  else if (educationMax) educationRequirement = `${educationLabels[educationMax]}及以下`;
+  const [resume] = resumes;
+  const resumeReady = hasResumeDocument(resume);
+  return {
+    node: { status: 'ready', version: process.version },
+    sqlite,
+    dataDirectory: { path: directory, ...checkDataDirectory(directory) },
+    database: {
+      status: saved.status,
+      path: join(directory, databaseName),
+      message: { ready: '可读取本地档案', missing: '尚无本地求职档案', unavailable: '本地数据库无法读取',
+        not_checked: 'SQLite 不可用，未检查本地档案' }[saved.status],
+    },
+    egoBrowser: cli,
+    browser: { status: browser.status, message: browser.message, cleanup: browser.cleanup },
+    preferences: {
+      ...preferences,
+      status: unknownLocalData ? 'not_checked' : missingPrefs.length ? 'missing' : 'ready',
+      missing: unknownLocalData ? [] : missingPrefs,
+      salaryRequirement,
+      educationRequirement,
+      companySizeRequirement: unknownLocalData ? '未检查' : formatCompanySize(preferences.companySize),
+    },
+    resume: {
+      status: unknownLocalData ? 'not_checked' : resumeReady ? 'ready' : resume ? 'needs_file' : 'missing',
+      label: resume?.label ?? null,
+      versions: resumes.length,
+      usableVersions: Number(resumeReady),
+      message: unknownLocalData ? '未检查简历档案' : resumeReady ? '已有当前简历'
+        : resume ? '已有简历要点，可补充简历正文或原件' : '请上传简历或从已登录的平台读取',
+    },
+    platforms: ids.map(id => {
+      const status = browser.logins[id] || (browser.status === 'unavailable' ? 'unavailable' : 'not_checked');
+      const grants = applyGrants.filter(grant => grant.platform === id);
+      return {
+        id,
+        name: platforms[id].name,
+        login: status,
+        message: platformLabels[status],
+        autoApply: unknownLocalData ? 'not_checked' : grants.length ? 'configured' : 'not_authorized',
+        limits: grants.map(grant => grant.maxPerDay),
+      };
+    }),
+  };
+}

@@ -1,0 +1,105 @@
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { doctor } from './doctor.mjs';
+import {
+  choice, finishAction, historyKinds, listActions, listHistory, listJobs, listMessages, listPipeline, listProgress,
+  openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, reserveAction, saveGrant,
+  saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
+} from './store.mjs';
+
+const writers = new Set([
+  'prefs-save', 'resume-save', 'grant-save', 'jobs-save', 'reserve', 'finish', 'history-save', 'messages-save',
+  'progress-save',
+]);
+const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages']);
+
+function jsonInput(file) {
+  const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
+  return JSON.parse(contents.replace(/^\uFEFF/, ''));
+}
+
+async function main() {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: {
+      'data-dir': { type: 'string' },
+      platform: { type: 'string', multiple: true },
+      account: { type: 'string' },
+      kind: { type: 'string' },
+      reply: { type: 'string' },
+      stage: { type: 'string' },
+      company: { type: 'string' },
+      thread: { type: 'string' },
+      job: { type: 'string', multiple: true },
+      input: { type: 'string' },
+      local: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+
+  const [command] = positionals;
+  if (values.help || !command) {
+    return {
+      usage: 'node scripts/jobs.mjs <command> [--platform 51job] [--input file.json] [--data-dir path]',
+      doctor: 'doctor [--platform 51job|boss|liepin|zhaopin] [--local]',
+      read: [...readers],
+      write: [...writers],
+    };
+  }
+  if (positionals.length !== 1) throw new Error('每次执行一个命令');
+
+  const selected = [...new Set((values.platform ?? []).map(platformId))];
+  const directory = resolve(values['data-dir'] ?? (process.env.LOCALAPPDATA
+    ? join(process.env.LOCALAPPDATA, 'JobTrail') : join(homedir(), '.jobtrail')));
+  if (command === 'doctor') return doctor(directory, selected, values.local ?? false);
+  if (!writers.has(command) && !readers.has(command)) throw new Error(`未知命令 ${command}`);
+  if (selected.length > 1) throw new Error('该命令一次使用一个平台');
+
+  const writing = writers.has(command);
+  if (writing && !values.input) throw new Error('写入命令需要 --input 指定 UTF-8 JSON 文件');
+  const input = values.input ? jsonInput(values.input) : {};
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = openStore(DatabaseSync, directory, writing);
+  const [platform] = selected;
+  try {
+    switch (command) {
+      case 'profile': return readProfile(db);
+      case 'prefs-save': return savePreferences(db, input);
+      case 'resume-save': return saveResume(db, directory, input);
+      case 'grant-save': return saveGrant(db, input);
+      case 'jobs-save': return saveJobs(db, input);
+      case 'jobs': return listJobs(db, platform, input, values.job ?? []);
+      case 'reserve': return reserveAction(db, input);
+      case 'finish': return finishAction(db, input);
+      case 'history-save': return syncHistory(db, input);
+      case 'progress-save': return saveJobProgress(db, input);
+      case 'history': return listHistory(db, platform, values.account, values.job ?? [],
+        values.kind === undefined ? undefined : choice(values.kind, historyKinds, '历史动作类型'));
+      case 'progress': return listProgress(db, platform, values.account, values.job ?? [], {
+        kind: values.kind === undefined ? undefined : choice(values.kind, historyKinds, '历史动作类型'),
+        replyStatus: values.reply === undefined ? undefined : choice(values.reply, replyStatuses, '回复状态'),
+        company: values.company === undefined ? undefined : requiredString(values.company, '公司名称'),
+      });
+      case 'pipeline': return listPipeline(db, platform, values.account, values.job ?? [], {
+        stage: values.stage === undefined ? undefined : choice(values.stage, progressStages, '进展状态'),
+        company: values.company === undefined ? undefined : requiredString(values.company, '公司名称'),
+        thread: values.thread,
+      });
+      case 'actions': return listActions(db, platform, values.account, values.job ?? []);
+      case 'messages-save': return saveMessages(db, input);
+      case 'messages': return listMessages(db, platform, values.account, values.thread);
+    }
+  } finally {
+    db?.close();
+  }
+}
+
+try {
+  const result = await main();
+  process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+} catch (error) {
+  process.stdout.write(JSON.stringify({ error: error.message }) + '\n');
+  process.exitCode = 1;
+}

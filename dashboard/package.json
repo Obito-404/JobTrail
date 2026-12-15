@@ -1,0 +1,12 @@
+{
+  "name": "jobtrail-dashboard",
+  "private": true,
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning start.mjs"
+  },
+  "dependencies": {
+    "gcoord": "1.0.8",
+    "leaflet": "1.9.4",
+    "vue": "3.5.47"
+  }
+}

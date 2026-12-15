@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JobTrail 求职看板</title>
+  <link rel="stylesheet" href="./node_modules/leaflet/dist/leaflet.css">
+  <link rel="stylesheet" href="./board.css">
+  <script defer src="./node_modules/vue/dist/vue.global.prod.js"></script>
+  <script defer src="./node_modules/leaflet/dist/leaflet.js"></script>
+  <script defer src="./nearby.js"></script>
+  <script defer src="./board.js"></script>
+</head>
+<body>
+  <div id="app" v-cloak>
+    <header class="site-header">
+      <div class="shell header-content">
+        <a class="brand" href="./" aria-label="JobTrail 看板"><span class="brand-mark" aria-hidden="true"></span>JobTrail</a>
+        <nav aria-label="看板视图" class="main-tabs">
+          <button type="button" :aria-pressed="view === 'progress'" @click="view = 'progress'">投递进展</button>
+          <button type="button" :aria-pressed="view === 'nearby'" @click="view = 'nearby'">离家最近</button>
+        </nav>
+        <span class="stamp" v-if="snapshot.generatedAt">本地快照 {{ pretty(snapshot.generatedAt) }}</span>
+      </div>
+    </header>
+
+    <main class="shell">
+      <p v-if="loadError" class="status-line" role="status">{{ loadError }}</p>
+      <nearby-panel v-if="view === 'nearby'" :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected"></nearby-panel>
+
+      <template v-else>
+        <div class="page-heading">
+          <div>
+            <h1>求职投递</h1>
+            <p>本地收录 {{ number(snapshot.savedJobs) }} 个岗位，跟踪 {{ number(snapshot.records.length) }} 条进展</p>
+          </div>
+          <button v-if="pendingCount" type="button" class="button quiet-action" @click="showPending">{{ pendingCount }} 笔操作待核实</button>
+        </div>
+
+        <dl class="stats-strip">
+          <div v-for="metric in metrics" :key="metric.label"><dt>{{ metric.label }}</dt><dd>{{ number(metric.value) }}</dd></div>
+        </dl>
+        <section class="panel platforms-panel" aria-labelledby="platform-heading">
+          <div class="section-heading">
+            <h2 id="platform-heading">平台分布</h2>
+            <p class="legend"><span v-for="(label, stage) in stages" :key="stage"><i :class="stage" aria-hidden="true"></i>{{ label }}</span></p>
+          </div>
+          <button v-for="group in groups" :key="group.id" type="button" class="platform-row"
+            :aria-pressed="filters.platform === group.id" @click="togglePlatform(group.id)">
+            <strong>{{ group.name }}</strong>
+            <span class="bar-wrap">
+              <span class="progress-bar" :aria-label="group.description" role="img">
+                <i v-for="segment in group.segments" :key="segment.stage" :class="segment.stage" :style="{ width: segment.width + '%' }"></i>
+              </span>
+              <span class="bar-caption">{{ group.description }}</span>
+            </span>
+            <span>{{ group.sent }} 已发简历</span>
+            <span>{{ group.saved }} 已收录</span>
+            <span class="platform-date">{{ group.checked ? '最近核对 ' + pretty(group.checked).slice(5) : '暂无核对时间' }}</span>
+          </button>
+        </section>
+
+        <section class="panel records-panel" aria-label="求职明细">
+          <div class="table-tabs" aria-label="明细类型">
+            <button type="button" :aria-pressed="mode === 'records'" @click="chooseMode('records')">岗位明细</button>
+            <button type="button" :aria-pressed="mode === 'events'" @click="chooseMode('events')">操作历史</button>
+          </div>
+          <div class="filters" @input="page = 0" @change="page = 0">
+            <label class="search-field">搜索<input type="search" v-model="filters.query" placeholder="公司或岗位名称"></label>
+            <label>平台<select v-model="filters.platform"><option value="">全部平台</option><option v-for="(name,id) in platforms" :key="id" :value="id">{{ name }}</option></select></label>
+            <label>城市<select v-model="filters.city"><option value="">全部城市</option><option v-for="city in cities" :key="city">{{ city }}</option><option value="?">城市未标注</option></select></label>
+            <label v-if="mode === 'records'">进展<select v-model="filters.stage"><option value="">全部进展</option><option v-for="(name,id) in stages" :key="id" :value="id">{{ name }}</option><option value="read">已读未回</option></select></label>
+            <label>动作<select v-model="filters.kind"><option value="">全部动作</option><option v-for="([id, name]) in kindOptions" :key="id" :value="id">{{ name }}</option></select></label>
+            <label v-if="mode === 'events'">结果<select v-model="filters.result"><option value="">全部结果</option><option v-for="(name,id) in results" :key="id" :value="id">{{ name }}</option></select></label>
+            <label>排序<select v-model="filters.order"><option value="recent">最新在前</option><option value="oldest">最早在前</option></select></label>
+            <button type="button" class="button" @click="clearFilters">清除筛选</button>
+          </div>
+          <p class="result-count" aria-live="polite">{{ number(rows.length) }} 条{{ mode === 'records' ? '进展' : '操作记录' }}</p>
+          <table v-if="rows.length" :aria-label="mode === 'records' ? '岗位明细' : '操作历史'">
+            <thead><tr><th scope="col">岗位和公司</th><th scope="col">平台与城市</th><th scope="col">动作</th><th scope="col">状态</th><th scope="col">时间</th></tr></thead>
+            <tbody>
+              <tr v-for="row in pageRows" :key="row.id">
+                <td><button class="job-link" type="button" @click="showDetail(row)">{{ row.title || '岗位名称未记录' }}</button><small>{{ row.company || '公司未记录' }}</small></td>
+                <td data-label="平台">{{ platforms[row.platform] || row.platform }}<small>{{ row.city || '城市未标注' }}</small></td>
+                <td data-label="动作">{{ mode === 'records' ? contact(row) : eventKind(row) }}</td>
+                <td data-label="状态"><span class="pill" :class="mode === 'records' ? row.stage : row.result">{{ mode === 'records' ? stages[row.stage] : results[row.result] }}</span><small v-if="mode === 'records' && row.read === true" class="read-mark">已读未回</small></td>
+                <td data-label="时间" class="num">{{ when(row) }}<small v-if="mode === 'events' && !row.date && row.loggedAt">登记于 {{ pretty(row.loggedAt) }}</small></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="empty">当前筛选没有记录。</p>
+          <div v-if="rows.length" class="pagination">
+            <span>{{ page + 1 }} / {{ pages }} 页</span>
+            <div><button class="button" type="button" :disabled="page === 0" @click="changePage(-1)">上一页</button><button class="button" type="button" :disabled="page + 1 >= pages" @click="changePage(1)">下一页</button></div>
+          </div>
+        </section>
+      </template>
+    </main>
+
+    <dialog ref="detailDialog" aria-labelledby="detail-title">
+      <div v-if="detailItem" class="detail">
+        <div class="section-heading">
+          <h2 id="detail-title">{{ detailItem.title || '岗位名称未记录' }}</h2>
+          <button class="button" type="button" autofocus @click="$refs.detailDialog.close()">关闭</button>
+        </div>
+        <p class="muted">{{ detailItem.company || '公司未记录' }} · {{ platforms[detailItem.platform] || detailItem.platform }}<template v-if="detailRecord?.recruiter"> · {{ detailRecord.recruiter }}</template></p>
+        <p v-if="detailItem.url"><a :href="detailItem.url" target="_blank" rel="noopener noreferrer">打开岗位原文</a></p>
+        <div v-if="detailRecord" class="detail-stage">
+          <span class="pill" :class="detailRecord.stage">{{ stages[detailRecord.stage] }}</span>
+          <span v-if="detailRecord.read === true" class="read-mark">已读未回</span>
+          <p v-if="detailRecord.stageAt" class="muted">进展核对于 {{ pretty(detailRecord.stageAt) }}<template v-if="detailRecord.read === true && detailRecord.readAt">，已读核对于 {{ pretty(detailRecord.readAt) }}</template></p>
+          <p v-if="detailRecord.stageProof">{{ detailRecord.stageProof }}</p>
+        </div>
+        <h3 v-if="detailEvents.length">操作记录</h3>
+        <div class="event-line" v-for="event in detailEvents" :key="event.id">
+          <time>{{ formatDate(event.date, event.at) }}</time>
+          <div><strong>{{ eventKind(event) }}</strong> <span class="pill" :class="event.result">{{ results[event.result] }}</span><p v-if="event.proof">{{ event.proof }}</p></div>
+        </div>
+      </div>
+    </dialog>
+  </div>
+
+  <template id="nearby-panel">
+    <section class="nearby-panel">
+      <div class="page-heading">
+        <div><h1>离家最近</h1><p>从住址到实际工作地点的直线距离</p></div>
+        <button v-if="connected" type="button" class="button" @click="settingsOpen = !settingsOpen">地址定位设置</button>
+      </div>
+
+      <p v-if="!connected" class="status-line">双击项目里的「打开投递看板」启动本地服务，即可保存住址和工作地点。</p>
+      <div v-if="settingsOpen && connected" class="panel location-settings">
+        <div><h2>高德地址定位</h2><p class="muted">输入 Web 服务 Key 后，可按地址定位。点击查找或批量定位时会向高德发送相应的地址。</p></div>
+        <label>Web 服务 Key<input v-model.trim="key" type="password" autocomplete="off" placeholder="在高德开放平台申请"></label>
+        <button type="button" class="button primary" :disabled="!key || saving" @click="saveServiceKey">保存 Key</button>
+        <a href="https://lbs.amap.com/api/webservice/summary/" target="_blank" rel="noopener noreferrer">申请说明</a>
+      </div>
+
+      <div class="home-band">
+        <div><span class="location-tag">家</span><strong>{{ home?.address || '尚未设置家的位置' }}</strong></div>
+        <button v-if="connected && !editingHome" type="button" class="button primary" @click="editHome">{{ home ? '修改住址' : '添加住址' }}</button>
+      </div>
+      <div v-if="editingHome" class="panel home-editor">
+        <label>住址<input v-model.trim="address" autocomplete="off" placeholder="例如：东莞市南城街道某小区" @input="resetAddressMatch"></label>
+        <button type="button" class="button" :disabled="searching || !address || !keyConfigured" @click="searchHome">{{ searching ? '查找中' : '查找地址' }}</button>
+        <button type="button" class="button" @click="pickHome">地图选点</button>
+        <button type="button" class="button primary" :disabled="!homeDraft || saving" @click="saveHome">保存住址</button>
+        <button type="button" class="button" @click="cancelPick">取消</button>
+        <p v-if="!keyConfigured" class="muted editor-note">可以直接在地图上标记住址。文字查找需要高德 Web 服务 Key。</p>
+        <div class="address-results" v-if="addressMatches.length">
+          <button type="button" class="button" v-for="match in addressMatches" :key="match.lat + ',' + match.lng" @click="selectHomeMatch(match)">{{ match.label }}</button>
+        </div>
+      </div>
+
+      <p v-if="error || notice" class="status-line" :class="{ error }" role="status">{{ error || notice }}</p>
+      <div class="nearby-layout">
+        <section class="panel map-panel" aria-label="工作地点地图">
+          <div class="map-header"><h2>工作地点</h2><button type="button" class="button" @click="fitLocations">查看全部地点</button></div>
+          <div v-if="pick" class="pin-banner">
+            <span>{{ pick.type === 'home' ? '点击地图设置家的位置' : '点击地图标记这处工作地点' }}</span>
+            <button v-if="pick.type === 'workplace'" type="button" class="button primary" :disabled="!pinDraft || saving" @click="saveWorkplace">保存标记</button>
+            <button type="button" class="button" @click="cancelPick">取消选点</button>
+          </div>
+          <div ref="mapContainer" class="map" aria-label="住址与公司位置" @keydown.enter.self.prevent="markMapCenter"></div>
+          <p v-if="tileError" class="map-note" role="status">地图底图暂时不可用，已保存的地点和距离仍可查看。</p>
+        </section>
+
+        <section class="panel distance-panel" aria-labelledby="nearby-heading">
+          <div class="distance-title"><h2 id="nearby-heading">按离家距离</h2><span>{{ locatedCount }} / {{ locations.length }} 处已定位</span></div>
+          <div class="near-filters">
+            <label class="search-field">搜索<input v-model="query" type="search" placeholder="公司或岗位"></label>
+            <label>平台<select v-model="platform"><option value="">全部平台</option><option v-for="(label, id) in platforms" :key="id" :value="id">{{ label }}</option></select></label>
+            <label>城市<select v-model="city"><option value="">全部城市</option><option v-for="name in cities" :key="name">{{ name }}</option></select></label>
+          </div>
+          <div v-if="connected && pendingPlaces.length" class="locate-actions">
+            <button v-if="batch" type="button" class="button" @click="batch.stop = true">停止定位</button>
+            <button v-else type="button" class="button" :disabled="!keyConfigured" @click="locateCompanies">定位公司地址</button>
+            <small v-if="batch">{{ batch.done }} / {{ batch.total }}</small>
+            <small v-else-if="!keyConfigured">有平台坐标的岗位可直接排序。其余地点可在地图标记。</small>
+          </div>
+          <p class="empty" v-if="!locations.length">当前筛选没有工作地点。</p>
+          <ol v-else class="distance-list">
+            <li v-for="item in locations.slice(0, limit)" :key="item.key" :class="{ selected: selected === item.key }">
+              <div class="distance-row">
+                <button type="button" class="job-link" :disabled="!item.point" @click="focusLocation(item)">{{ item.company }}</button>
+                <b v-if="item.km !== null" class="num">{{ kilometers(item.km) }} <small>公里</small></b>
+                <small v-else>{{ item.point ? '待设住址' : '待定位' }}</small>
+              </div>
+              <p>{{ item.place.address || item.place.city || '地址未收录' }}<span v-if="item.place.kind === 'office'" class="muted"> · 公司办公地址</span><span v-if="item.point?.source === 'platform'" class="muted"> · 平台坐标</span></p>
+              <ul class="roles">
+                <li v-for="job in item.jobs" :key="job.platform + job.id">
+                  <a v-if="job.url" :href="job.url" target="_blank" rel="noopener noreferrer">{{ job.title }}</a><span v-else>{{ job.title }}</span>
+                  <small>{{ platforms[job.platform] || job.platform }}</small>
+                </li>
+              </ul>
+              <button v-if="connected && !item.point" class="text-button" type="button" @click="pickWorkplace(item)">在地图标记</button>
+            </li>
+          </ol>
+          <button v-if="locations.length > limit" type="button" class="button more" @click="limit += 20">查看更多</button>
+        </section>
+      </div>
+    </section>
+  </template>
+  <script type="application/json" id="jobtrail-data">{}</script>
+</body>
+</html>

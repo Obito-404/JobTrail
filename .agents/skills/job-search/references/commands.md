@@ -1,0 +1,107 @@
+# 本地命令
+
+从 Skill 目录运行 `node scripts/jobs.mjs <命令>`，或使用脚本的绝对路径。写入命令带 `--input <UTF-8 JSON 文件>`，支持 `--input -` 从标准输入读取。结果是 JSON。使用独立的 `--data-dir <路径>` 做模拟和验证，Windows 默认数据目录为 `%LOCALAPPDATA%/JobTrail`。
+
+| 命令 | 用途与输入 |
+|---|---|
+| `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘和猎聘。可重复传入 `--platform` 限定范围。 |
+| `profile` | 从同一本地数据库读取当前简历、偏好、`applyGrants` 和 `replyGrants`。`resumes` 返回当前一份或空列表。 |
+| `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
+| `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
+| `grant-save` | 默认保存持续代投范围。`kind: "reply"` 保存用户明确授权的账号自动回复范围。暂停用相同授权类型、平台和账号，传 `enabled: false`。 |
+| `jobs-save` | 写入本轮观察到的岗位数组，并返回新增或变更的岗位 ID。 |
+| `jobs [--platform 51job]` | 含硬条件结果的岗位记录。可用 `--input` 传本轮偏好覆盖值，适用 `--job <ID>` 只读这轮岗位。 |
+| `history-save` | 合并平台确认的投递、主动开聊和发简历记录，也可核实本地待核实投递。 |
+| `history [--kind apply\|contact\|resume_sent] [--platform 51job] [--account 主账号]` | 查询已确认的求职记录，按发生日期倒序排列，日期未知的排在末尾。 |
+| `progress [--reply waiting\|replied\|unchecked] [--kind apply\|contact\|resume_sent] [--platform 51job] [--company 公司名]` | 按动作和回复状态查询本地进度。支持 `--account` 和 `--job`。 |
+| `progress-save` | 写入新核实的岗位或会话主状态和已读未回标记。返回本轮有变化的记录。 |
+| `pipeline [--stage waiting\|talking\|interview\|rejected]` | 查当前求职进展和已读标记。支持 `--platform`、`--account`、`--job`、`--thread` 和 `--company`。 |
+| `reserve`、`finish` | 登记一次外部动作，再写回平台结果。 |
+| `actions [--platform 51job] [--account 主账号] [--job <ID>]` | 读取动作、确认状态与凭据。 |
+| `messages-save`、`messages [--platform 51job] [--account 主账号] [--thread <会话ID>]` | 按平台、账号、会话和消息 ID 保存并读取可见消息。 |
+
+## 本地看板
+
+从 Skill 目录运行 `node ../../../dashboard/start.mjs --summary`。命令读取本地数据库，输出看板网址和按平台统计的 JSON。Windows 可直接双击项目根目录下的「打开投递看板.cmd」。`node ../../../dashboard/update.mjs --summary` 可刷新本地静态快照 `dashboard/index.html`，页面源码保存在 `dashboard/index.template.html`。需要指定数据目录时追加 `--data-dir`。
+
+`savedJobs` 是该平台收录的岗位数。`resumesSent` 计入已确认正式投递或在会话里实际发出简历的岗位。同一条本地进展同时有两种已确认动作时只计一次。`contactOnly` 统计只开聊的记录。`stages` 汇总所有跟踪岗位或会话的四个主状态及进展待核实。`readWithoutReply` 是独立标记，可与主状态重叠。`pendingApplications` 单列结果待核实的正式投递，`lastCheckedAt` 是平台下最近一次已记录的状态核对时间，使用北京时间展示。
+
+回复时优先给各平台的简表和刷新后的看板链接。看板可按平台、城市、状态和动作筛选，岗位明细可查看原链接和操作凭据。用户在聊天中指定平台或单项状态时，可用 `pipeline` 查询明细。查最新平台进展时使用第 2 项。
+
+在「离家最近」里，可以直接在地图上选好住址，按直线公里数查看带平台坐标的岗位。页面标明坐标来源并在底图上显示地点。住址、岗位坐标和位置缓存均存于本机数据库。地点优先使用已确认的手动标记，其次使用招聘平台给出的坐标，再使用地址定位缓存。需要按地址查找住址或批量定位剩余岗位时，可在「地址定位设置」保存高德 Web 服务 Key。缺坐标的地点可手动标记。
+
+## 偏好与档案
+
+示例偏好为 `{"locations":["东莞"],"roles":["AI 应用实施","运维"],"monthlyMinCny":10000,"doubleWeekend":"prefer","platforms":["51job"],"required":[],"preferred":["月薪 12–18K 优先"]}`。地点写统一城市名，也可明确填写「远程」或「不限」。双休取 `any`、`prefer` 或 `require`。其他必须和优先条件放 `required` 和 `preferred`，由当前模型核对。
+
+`monthlyMinCny` 记录人民币最低月薪。正整数表示筛选下限，`0` 表示明确不限，`null` 表示未设置。用 `prefs-save` 持久化，单轮条件通过 `jobs --input` 和投递的 `override` 传入。有明确下限时，用岗位公布区间的下限对照，未知或面议薪资进入待核实。期望薪资区间放 `preferred`。
+
+`educationMax` 保存用户允许的最高岗位学历门槛。`{"educationMax":"bachelor"}` 表示接受最低要求为本科及以下的岗位，包含「本科及以上」。从低到高用 `middle_school`（初中）、`high_school`（高中或同等学历）、`associate`（大专）、`bachelor`（本科）、`master`（硕士）、`doctorate`（博士）。`any` 表示明确不限，`null` 表示未设置。长期设置用 `prefs-save`，本轮条件可用 `jobs --input` 和投递的 `override`。
+
+`companySize` 可用 `{"mode":"prefer","minEmployees":100,"maxEmployees":500}` 表达「100–500 人优先」。`mode` 取 `prefer`、`require` 或 `any`，对应优先、必须和明确不限。只设一侧时省略另一侧，未设置用 `null`。硬筛要求平台标注区间完整落在所选范围内。区间部分重叠或人数未披露时标记待核实。行业、公司性质和是否接受外包等可用现有的 `required` 与 `preferred`。
+
+简历示例为 `{"label":"AI 应用实施 v1","content":"项目经历\n负责内部知识库的 Linux 部署与上线试用。","facts":["负责内部知识库的 Linux 部署"]}`。`content` 保存用户确认的简历正文，`facts` 保存用于匹配和写文案的已确认事实。上传文件时可同时传 `file`，原件会归档到 `resumes/`。保存须有正文或原件，两种读取方式共用同一档案结构，名称按求职方向或版本填写。联系方式保留于原件或平台资料，登录凭据留在浏览器。
+
+`resume-save` 成功后，新聊天也用刚确认的当前简历。已有多份档案且尚未选定当前简历时，默认读最近保存的完整简历。历史投递保留原先所用的简历 ID。
+
+## 岗位和公司资料
+
+每条岗位包含 `platform`、平台原生 `id`、`title`、`company`、`url`（职位原文链接）、`description`、`location`（同偏好城市命名）、`monthlyMinCny`、`doubleWeekend`（`yes`、`no` 或 `unknown`）。`address` 是岗位实际工作地址列表，按网页标注保存，多个地点逐项填入。单条地址文本写入时也会转成列表。其他字段以岗位实际工作地点和保底月薪为准，岗位原文随记录保存。
+
+`workplaceCoordinates` 记录招聘平台给出的工作地点坐标。传入列表，每项包含 `address`（对应 `address` 里的工作地址）、数值 `lat` 和 `lng`、原始 `crs`（`gcj02`、`bd09` 或 `wgs84`）和 `sourceUrl`（核对过的职位详情，省略时使用 `url`）。只有一个明确工作地址或岗位只披露地图点时，坐标项中的 `address` 可以省略。补录旧岗位可只传 `platform`、`id` 与坐标；原工作地址或城市变更时，已不适用的旧点随之清理。看板统一转换成底图使用的 WGS84。
+
+可在 `education` 里同时保存最低学历和原文，例如 `{"minimum":"bachelor","label":"本科及以上"}`。读取「大专或本科」时用最低允许的 `associate`。页面明确不限，或仅写「本科优先」且没有硬性最低要求时，`minimum` 用 `any`，并保留原文。学历未标注时用 `null`，有原文但门槛不清时保留 `label` 并将 `minimum` 置为 `null`。设了上限后，学历超过上限的岗位会被排除，未知学历列为待核实。
+
+公司资料可另存 `companySize`、`industry` 和 `companyType`。岗位的 `companySize` 只填网页标注的范围，例如 `{"minEmployees":50,"maxEmployees":149}`。明确「500 人及以上」时只填下限，未披露填 `null`。筛选结果的 `companySizeFit` 为匹配 `match`、范围外 `outside`、部分重叠 `partial`、未知 `unknown` 或未启用规则 `null`。
+
+其余公司字段放在 `companyProfile`，与岗位一起保存在本地数据库。
+
+| 内容 | 字段 |
+|---|---|
+| 公司身份与公开页面 | `id` 为平台公司 ID，`legalName` 为页面标明的公司全称，`url` 为平台公司主页，`website` 为公司官网 |
+| 公司地址 | `officeAddress` 为公司页面标注的办公地址，`registeredAddress` 为明确标注的注册地址 |
+| 经营和工商资料 | `foundedOn`、`registeredOn`、`registeredCapital`、`fundingStage`、`businessScope`、`description` |
+| 可核对来源 | `sourceUrls` 为实际读取过并提供了资料的页面链接 |
+
+`jobs-save` 可用平台和岗位 ID 补录已有记录。省略的字段沿用旧记录，新增公司资料按字段合并。来源链接累积去重。新旧记录都有平台公司 ID 时按 ID 核对招聘主体，其余按公司名核对。字段未披露时显示未知。查询已保存的地址与公司资料可用 `jobs --job <ID>`。
+
+## 会话
+
+每条消息包含 `platform`、`account`、`threadId`、`id`、`direction`（`incoming` 或 `outgoing`）和 `text`。网页上能确认时另存 `sentAt`（带时区的 ISO 时间）、`read`、`jobId` 及会话直达链接 `threadUrl`。使用页面提供的稳定标识，或使用可从同一条可见记录重复推导的标识。按网页从早到晚的顺序保存，缺时间的会话按首次观察顺序读取。已读字段未知时省略。发信前按完整会话核对最新来信和先前发过的内容。
+
+`messages-save` 返回 `incomingAdded`，表示本次首次入库的 HR 来信数。用网页时间判断消息何时发出。
+
+## 求职历史
+
+`history-save` 输入为记录数组。正式投递使用 `kind: "apply"`（可省略）和 `jobId`，能关联会话时补 `threadId`。主动开聊使用 `kind: "contact"`、`threadId` 和经页面核实的 `initiatedByUser: true`。会话中确实发出了简历时，用 `kind: "resume_sent"` 和 `threadId` 保存该会话最近一次有凭据的发送动作。每条都带 `platform`、`account` 和动作 `evidence`。可选字段有 `company`、`title` 和招聘方的显示名 `recruiter`。会话动作能对应岗位时另填 `jobId`。
+
+用 `jobUrl`、`companyUrl`、`threadUrl` 保存岗位原文、公司主页、原会话的 HTTP 或 HTTPS 直达链接。用 `sourceUrl` 保存核对该记录的页面，例如「我的投递」。仅填实际观察到的链接。`history` 也会从对应岗位快照、同一岗位记录或同一会话已存消息中读取已关联的链接。
+
+`eventDate` 是动作实际发生的北京时间日期，格式为 `YYYY-MM-DD`，未知时省略或填 `null`。有确切时间时填带时区的 ISO 时间 `eventAt`，程序由此计算北京时间日期。平台显示的日期时间原样存进 `dateLabel`。查询结果里的 `recordedAt` 是首次入库时间。按平台和账号，同一岗位的投递以及同一会话内的同类动作重复同步时合并，保留已有的确切日期与关联简历版本。
+
+核实对应动作后的回信时，可保存 `replyCheck`，包括结果 `status`（确认为等待回复时填 `waiting`，确认有回复时填 `replied`）、带时区的核对时间 `checkedAt` 和核对凭据 `evidence`。已回且有准确回复时间时可填 `replyAt`。有新发送动作时使用其实际发生时间并重新核对。
+
+`progress` 按会话或已关联的岗位计算每个动作的状态。确认后续收到招聘方消息为已回复（`replied`），有核对凭据且当时尚无回复为待回复（`waiting`），其余为待核实（`unchecked`）。只有日期且两件事发生在同一天时，由会话顺序或平台证据核实。结果还提供可核实的最近一次我方发送时间 `lastOutboundAt`，用于用户选定的后续时间筛选。
+
+## 当前求职进展
+
+`progress-save` 输入记录数组，每条带 `platform`、`account`、`jobId` 或 `threadId`、带时区的 `checkedAt` 和实际 `evidence`。已核实两者关联时一并传入 `jobId` 和 `threadId`。可补 `company`、`title`、`recruiter` 和已观察到的原链接。
+
+| 字段 | 各值的含义 |
+|---|---|
+| `stage` | `waiting` 为待 HR 回复，`talking` 为沟通中，`interview` 为面试邀约，`rejected` 为明确拒绝 |
+| `readWithoutReply` | `true` 为核实已读且无后续回复，`false` 为已知未读或已有后续回复，`null` 为当前读况未知 |
+
+每次可写一个或两个字段。省略的字段沿用已存值。主状态和已读标记分别保存最新核对时间与证据。例如同一会话可同时为 `stage: "interview"` 和 `readWithoutReply: true`。初次确认正式投递时会建立待 HR 回复状态，已有明确进展时沿用当前进展。`pipeline` 将同平台账号下关联到同一岗位的动作和会话合并展示，包含实际已投、已发简历和已开聊标志。旧记录可从已有回信凭据推得待回或沟通中。`stage: null` 显示待核实，待核实的提交另用 `actions` 查询。
+
+## 动作登记
+
+投递登记例为 `{"kind":"apply","platform":"51job","account":"主账号","jobId":"平台岗位 ID","resumeId":"resume-save 返回的 ID","authorization":"selected"}`。提交已归档原件时，传 `resumeMethod: "file"`。平台使用在线简历时，传 `resumeMethod: "online"` 和当前账号中实际选用的 `onlineResumeVersion`。在线版本随投递动作保存。持续代投用 `standing`，另传 `matchedRole`（已授权的方向原文）和 `matchEvidence`（关键职责和对应的简历事实）。本轮有临时条件时，在 `override` 传入与 `jobs --input` 相同的覆盖值。该岗位在本轮匹配的方向名称与授权方向不同时，另填 `currentRole`。当前条件与已授权范围都要满足，其他语义条件由模型检查。上限以中国当地日期计算该账号的持续代投次数。
+
+持续代投授权示例为 `{"platform":"51job","account":"主账号","enabled":true,"maxPerDay":3}`。用户只授权部分岗位时另传实际获准的 `scope`。
+
+发信登记例为 `{"kind":"message","platform":"51job","account":"主账号","threadId":"会话 ID","operation":"follow-up:上次发信 ID","authorization":"selected","text":"获准发送的具体内容"}`。有会话直达链接时另填 `threadUrl`。同一回复或跟进在重试时使用原操作标识。例如回复以对应来信 ID 为锚，已读跟进以上一条发信 ID 为锚。
+
+账号自动回复授权示例为 `{"kind":"reply","platform":"boss","account":"主账号","enabled":true}`。用户唤起查进展时，可对已覆盖账号的最新未回复来信用 `authorization: "standing"`。先同步可见消息，再以 `reply:<来信 ID>` 登记。回复与持续代投各自授权。仅授权本轮或指定会话时用 `selected`。
+
+拿到 `proceed: true` 后执行一次。随后用 `finish` 写 `id`、`status`、`evidence`。平台确认使用 `verified`，平台明确拒绝或已确知未提交使用 `failed`，结果仍不明确使用 `pending`。确认投递后，有可核实日期或时间时可写 `eventDate`、`eventAt` 和 `dateLabel`。核实时用原动作 ID，历史同步可证实原投递并保留原简历版本。
