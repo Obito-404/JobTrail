@@ -1,6 +1,23 @@
 (() => {
   'use strict';
 
+  // A classic script also loads when the saved snapshot is opened via file://.
+  let mapScript;
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve();
+    return mapScript ??= new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = './node_modules/leaflet/dist/leaflet.js';
+      script.onload = resolve;
+      script.onerror = () => {
+        mapScript = null;
+        script.remove();
+        reject(new Error('本地地图组件加载失败'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+
   const pointPriority = { manual: 3, platform: 2, amap: 1 };
 
   function distance(home, place) {
@@ -24,7 +41,6 @@
   }
 
   window.JobTrailNearby = {
-    template: '#nearby-panel',
     props: { jobs: { type: Array, required: true }, platforms: { type: Object, required: true }, connected: Boolean,
       busy: Boolean, listingNotice: String },
     emits: ['location-change','change'],
@@ -80,14 +96,13 @@
       },
     },
     async mounted() {
-      const region = this.cities.some(city => /东莞|广州|深圳|佛山|惠州/.test(city));
-      const map = L.map(this.$refs.mapContainer, { zoomAnimation: false, fadeAnimation: false })
-        .setView(region ? [23.0225, 113.747] : [34.3, 106.2], region ? 9 : 4);
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-      }).on('tileerror', () => { this.tileError = true; }).on('tileload', () => { this.tileError = false; }).addTo(map);
-      this.mapKit = Vue.markRaw({ map, layers: L.layerGroup().addTo(map), preview: L.layerGroup().addTo(map), markers: new Map() });
-      map.on('click', event => this.handleMapClick(event.latlng));
+      try {
+        await loadLeaflet();
+        if (!this.$refs.mapContainer?.isConnected) return;
+        this.createMap();
+      } catch {
+        this.tileError = true;
+      }
       if (this.connected) {
         try {
           const data = await request();
@@ -113,6 +128,16 @@
       scope() { this.limit = 20; this.$nextTick(this.fitLocations); },
     },
     methods: {
+      createMap() {
+        const region = this.cities.some(city => /东莞|广州|深圳|佛山|惠州/.test(city));
+        const map = L.map(this.$refs.mapContainer, { zoomAnimation: false, fadeAnimation: false })
+          .setView(region ? [23.0225, 113.747] : [34.3, 106.2], region ? 9 : 4);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+        }).on('tileerror', () => { this.tileError = true; }).on('tileload', () => { this.tileError = false; }).addTo(map);
+        this.mapKit = Vue.markRaw({ map, layers: L.layerGroup().addTo(map), preview: L.layerGroup().addTo(map), markers: new Map() });
+        map.on('click', event => this.handleMapClick(event.latlng));
+      },
       kilometers(km) { return km < 0.1 ? km.toFixed(2) : km.toFixed(1); },
       editHome() {
         this.resetStatus();
@@ -294,5 +319,90 @@
         this.mapKit.markers.get(item.key)?.openTooltip();
       },
     },
+    template: `
+      <section class="nearby-panel">
+        <div class="page-heading">
+          <div><h1>离家最近</h1><p>从住址到实际工作地点的直线距离</p></div>
+          <button v-if="connected" type="button" class="button" @click="settingsOpen = !settingsOpen">地址定位设置</button>
+        </div>
+
+        <p v-if="!connected" class="status-line">双击项目里的「打开投递看板」启动本地服务，即可保存住址和工作地点。</p>
+        <div v-if="settingsOpen && connected" class="panel location-settings">
+          <div><h2>高德地址定位</h2><p class="muted">输入 Web 服务 Key 后，可按地址定位。点击查找或批量定位时会向高德发送相应的地址。</p></div>
+          <label>Web 服务 Key<input v-model.trim="key" type="password" autocomplete="off" placeholder="在高德开放平台申请"></label>
+          <button type="button" class="button primary" :disabled="!key || saving" @click="saveServiceKey">保存 Key</button>
+          <a href="https://lbs.amap.com/api/webservice/summary/" target="_blank" rel="noopener noreferrer">申请说明</a>
+        </div>
+
+        <div class="home-band">
+          <div><span class="location-tag">家</span><strong>{{ home?.address || '尚未设置家的位置' }}</strong></div>
+          <button v-if="connected && !editingHome" type="button" class="button primary" @click="editHome">{{ home ? '修改住址' : '添加住址' }}</button>
+        </div>
+        <div v-if="editingHome" class="panel home-editor">
+          <label>住址<input v-model.trim="address" autocomplete="off" placeholder="例如：东莞市南城街道某小区" @input="resetAddressMatch"></label>
+          <button type="button" class="button" :disabled="searching || !address || !keyConfigured" @click="searchHome">{{ searching ? '查找中' : '查找地址' }}</button>
+          <button type="button" class="button" @click="pickHome">地图选点</button>
+          <button type="button" class="button primary" :disabled="!homeDraft || saving" @click="saveHome">保存住址</button>
+          <button type="button" class="button" @click="cancelPick">取消</button>
+          <p v-if="!keyConfigured" class="muted editor-note">可以直接在地图上标记住址。文字查找需要高德 Web 服务 Key。</p>
+          <div class="address-results" v-if="addressMatches.length">
+            <button type="button" class="button" v-for="match in addressMatches" :key="match.lat + ',' + match.lng" @click="selectHomeMatch(match)">{{ match.label }}</button>
+          </div>
+        </div>
+
+        <p v-if="error || notice" class="status-line" :class="{ error }" role="status">{{ error || notice }}</p>
+        <div class="nearby-layout">
+          <section class="panel map-panel" aria-label="工作地点地图">
+            <div class="map-header"><h2>工作地点</h2><button type="button" class="button" @click="fitLocations">查看全部地点</button></div>
+            <div v-if="pick" class="pin-banner">
+              <span>{{ pick.type === 'home' ? '点击地图设置家的位置' : '点击地图标记这处工作地点' }}</span>
+              <button v-if="pick.type === 'workplace'" type="button" class="button primary" :disabled="!pinDraft || saving" @click="saveWorkplace">保存标记</button>
+              <button type="button" class="button" @click="cancelPick">取消选点</button>
+            </div>
+            <div ref="mapContainer" class="map" aria-label="住址与公司位置" @keydown.enter.self.prevent="markMapCenter"></div>
+            <p v-if="tileError" class="map-note" role="status">地图底图暂时不可用，已保存的地点和距离仍可查看。</p>
+          </section>
+
+          <section class="panel distance-panel" aria-labelledby="nearby-heading">
+            <div class="distance-title"><h2 id="nearby-heading">按离家距离</h2><span>{{ locatedCount }} / {{ locations.length }} 处已定位</span></div>
+            <div class="near-filters">
+              <label class="search-field">搜索<input v-model="query" type="search" placeholder="公司或岗位"></label>
+              <label>平台<select v-model="platform"><option value="">全部平台</option><option v-for="(label, id) in platforms" :key="id" :value="id">{{ label }}</option></select></label>
+              <label>城市<select v-model="city"><option value="">全部城市</option><option v-for="name in cities" :key="name">{{ name }}</option></select></label>
+              <label>离家距离<select v-model="radius" :disabled="!home"><option value="">不限</option><option v-for="n in [5,10,15,20,30,50]" :key="n" :value="n">{{ n }} 公里内</option></select></label>
+              <label>岗位范围<select v-model="scope"><option value="all">全部岗位</option><option value="active">隐藏已下架</option><option value="eligible">通过初筛</option><option value="favorites">我的收藏</option></select></label>
+            </div>
+            <p class="result-count" v-if="listingNotice" role="status">{{ listingNotice }}</p>
+            <div v-if="connected && pendingPlaces.length" class="locate-actions">
+              <button v-if="batch" type="button" class="button" @click="batch.stop = true">停止定位</button>
+              <button v-else type="button" class="button" :disabled="!keyConfigured" @click="locateCompanies">定位公司地址</button>
+              <small v-if="batch">{{ batch.done }} / {{ batch.total }}</small>
+              <small v-else-if="!keyConfigured">有平台坐标的岗位可直接排序。其余地点可在地图标记。</small>
+            </div>
+            <p class="empty" v-if="!locations.length">当前筛选没有工作地点。</p>
+            <ol v-else class="distance-list">
+              <li v-for="item in locations.slice(0, limit)" :key="item.key" :class="{ selected: selected === item.key }">
+                <div class="distance-row">
+                  <button type="button" class="job-link" :disabled="!item.point" @click="focusLocation(item)">{{ item.company }}</button>
+                  <b v-if="item.km !== null" class="num">{{ kilometers(item.km) }} <small>公里</small></b>
+                  <small v-else>{{ item.point ? '待设住址' : '待定位' }}</small>
+                </div>
+                <p>{{ item.place.address || item.place.city || '地址未收录' }}<span v-if="item.place.kind === 'office'" class="muted"> · 公司办公地址</span><span v-if="item.point?.source === 'platform'" class="muted"> · 平台坐标</span></p>
+                <ul class="roles">
+                  <li v-for="job in item.jobs" :key="job.platform + job.id">
+                    <a v-if="job.url" :href="job.url" target="_blank" rel="noopener noreferrer">{{ job.title }}</a><span v-else>{{ job.title }}</span>
+                    <button type="button" v-if="connected" class="profile-link map-star" :aria-pressed="!!job.favoriteAt" :disabled="busy"
+                      @click="$emit('change',job,'favorite')">{{ job.favoriteAt ? '★ 已收藏' : '☆ 收藏' }}</button>
+                    <small>{{ platforms[job.platform] || job.platform }}<template v-if="job.salary"> · {{ job.salary }}</template><template v-if="job.availability === 'closed'"> · 已下架</template></small>
+                  </li>
+                </ul>
+                <button v-if="connected && !item.point" class="text-button" type="button" @click="pickWorkplace(item)">在地图标记</button>
+              </li>
+            </ol>
+            <button v-if="locations.length > limit" type="button" class="button more" @click="limit += 20">查看更多</button>
+          </section>
+        </div>
+      </section>
+    `,
   };
 })();

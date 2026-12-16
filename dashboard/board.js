@@ -10,14 +10,52 @@
   const wall = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
   const hasResume = record => Boolean(record.applied || record.resumeSent);
   const contactOnly = record => record.contacted && !hasResume(record);
-  const requestedView = () => location.hash === '#greetings' ? 'profile' : ['profile','analysis','nearby','jobs'].includes(location.hash?.slice(1))
+  const requestedView = () => location.hash === '#greetings' ? 'profile' : ['profile','analysis','nearby','jobs','records'].includes(location.hash?.slice(1))
     ? location.hash.slice(1) : 'progress';
+
+  const navigation = {
+    progress: ['总览', 'layout-dashboard'], records: ['投递明细', 'list-filter'], jobs: ['选岗位', 'briefcase-business'],
+    nearby: ['离家最近', 'map-pin'], analysis: ['效果分析', 'chart-no-axes-combined'], profile: ['简历与偏好', 'user-round'],
+  };
+  // Daily totals use the platform action day in China. Import time can be months later.
+  function activity(snapshot, days) {
+    const today = snapshot.summary?.day || wall.format(new Date(snapshot.generatedAt || Date.now())).slice(0, 10);
+    const end = Date.parse(today);
+    const counts = new Map();
+    for (const event of snapshot.events) {
+      if (!event.date || event.result !== 'verified' || !['apply','resume_sent'].includes(event.kind)) continue;
+      counts.set(event.date, (counts.get(event.date) || 0) + 1);
+    }
+    const points = Array.from({ length: days }, (_, index) => {
+      const date = new Date(end - (days - index - 1) * 86400000).toISOString().slice(0, 10);
+      return { date, count: counts.get(date) || 0, label: date.slice(5).replace('-', '/'), x: index * 100 / (days - 1) };
+    });
+    const maximum = Math.max(1, ...points.map(point => point.count));
+    const scale = 10 ** Math.floor(Math.log10(maximum / 4));
+    const step = Math.max(1, Math.ceil(maximum / 4 / scale) * scale);
+    const ticks = [4, 3, 2, 1, 0].map(n => n * step);
+    // Horizontal tangents keep the curve between adjacent samples, including zero days.
+    let path = '';
+    for (const [i, point] of points.entries()) {
+      point.y = 100 - point.count * 100 / ticks[0];
+      if (!i) path = 'M0,' + point.y;
+      else {
+        const previous = points[i - 1];
+        const control = (point.x - previous.x) * .4;
+        path += ' C' + (previous.x + control) + ',' + previous.y + ' ' + (point.x - control) + ',' + point.y
+          + ' ' + point.x + ',' + point.y;
+      }
+    }
+    const labels = Array.from({length: 7}, (_, i) => points[Math.round(i * (days - 1) / 6)]);
+    return { points, labels, path, ticks, total: points.reduce((n, point) => n + point.count, 0) };
+  }
 
   Vue.createApp({
     data() {
       return {
         snapshot: { ...defaults, ...JSON.parse(document.getElementById('jobtrail-data').textContent) },
-        connected: location.protocol !== 'file:', loadError: '',
+        connected: location.protocol !== 'file:', loadError: '', refreshing: false, menuOpen: false, mobilePane: 'agenda',
+        navigation, period: 14, pointIndex: null, spotlightPlatform: '',
         view: requestedView(), draftOpen: false, mode: 'records', filters: filters(), page: 0, pageSize: 20,
         stages, results, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
@@ -35,6 +73,11 @@
     },
     beforeUnmount() { window.removeEventListener('hashchange', this.readView); },
     computed: {
+      trend() { return activity(this.snapshot, this.period); },
+      point() { return this.trend.points[this.pointIndex] || this.trend.points.at(-1); },
+      localStamp() { return this.snapshot.generatedAt ? this.pretty(this.snapshot.generatedAt) : ''; },
+      ringFocus() { return this.groups.find(group => group.id === this.spotlightPlatform); },
+      loading() { return this.connected && !this.snapshot.generatedAt && !this.loadError; },
       tasks() {
         const s = this.snapshot.summary;
         return s ? [
@@ -75,10 +118,10 @@
       metrics() {
         const records = this.snapshot.records;
         return [
-          { label: '已发简历', value: records.filter(hasResume).length },
-          { label: '只开聊', value: records.filter(contactOnly).length },
-          { label: '待 HR 回复', value: records.filter(row => row.stage === 'waiting').length },
-          { label: '面试邀约', value: records.filter(row => row.stage === 'interview').length },
+          { label: '已发简历', icon: 'send', kind: 'sent', value: records.filter(hasResume).length },
+          { label: '只开聊', icon: 'message-circle', kind: 'contact_only', value: records.filter(contactOnly).length },
+          { label: '待 HR 回复', icon: 'clock-3', stage: 'waiting', value: records.filter(row => row.stage === 'waiting').length },
+          { label: '面试邀约', icon: 'calendar-check', stage: 'interview', value: records.filter(row => row.stage === 'interview').length },
         ];
       },
       pendingCount() { return this.snapshot.events.filter(row => row.result === 'pending').length; },
@@ -86,16 +129,20 @@
         const groups = Object.entries(this.platforms).map(([id, name]) => ({
           id, name, records: this.snapshot.records.filter(row => row.platform === id),
         }));
-        const largest = Math.max(1, ...groups.map(group => group.records.length));
-        return groups.map(group => {
+        const total = Math.max(1, this.snapshot.records.length);
+        let offset = 0;
+        return groups.sort((a,b) => b.records.length - a.records.length).map(group => {
+          const portion = group.records.length * 100 / total;
+          const start = offset;
+          offset += portion;
           const stats = this.snapshot.platformStats[group.id];
           const counts = stats?.stages ?? Object.fromEntries(Object.keys(stages).map(stage =>
             [stage, group.records.filter(row => row.stage === stage).length]));
           return {
-            ...group, sent: stats?.resumesSent ?? group.records.filter(hasResume).length,
+            ...group, start, portion, arc: portion === 100 ? 100 : Math.max(portion - .85, portion * .6),
+            sent: stats?.resumesSent ?? group.records.filter(hasResume).length,
             saved: stats?.savedJobs ?? '—', checked: this.snapshot.latest[group.id],
             description: Object.entries(counts).filter(([,count]) => count).map(([stage,count]) => stages[stage] + ' ' + count).join(' · ') || '暂无进展',
-            segments: Object.entries(counts).filter(([,count]) => count).map(([stage,count]) => ({ stage, width: count * 100 / largest })),
           };
         });
       },
@@ -158,7 +205,49 @@
     },
     watch: { pages(pages) { this.page = Math.min(this.page, pages - 1); } },
     methods: {
+      inspectDate(event) {
+        if (event.pointerType !== 'mouse') return;
+        const fraction = Math.max(0, Math.min(1, event.offsetX / event.target.clientWidth));
+        this.pointIndex = Math.round(fraction * (this.period - 1));
+      },
+      leaveChart(event) {
+        if (event.pointerType === 'mouse' && !event.target.matches(':focus-visible')) this.pointIndex = null;
+      },
+      async initMotion() {
+        if (!this.connected) return;
+        const root = this.$refs.hero;
+        try {
+          const motion = await import('./assets/motion/motion.js');
+          if (!root?.isConnected) return;
+          if (!root.classList.contains('is-entered') && !root.classList.contains('is-entering')) motion.refresh();
+          const moments = await import('./assets/moments/moments.js');
+          if (root.isConnected) await moments.mountAll(root);
+        } catch {
+          document.documentElement.classList.add('m-enter-done', 'mo-safe');
+        }
+      },
+      async releaseMotion() {
+        const root = this.$refs.hero;
+        if (this.connected && root) {
+          const moments = await import('./assets/moments/moments.js').catch(() => null);
+          moments?.unmountAll(root);
+        }
+      },
+      async toggleMenu() {
+        this.menuOpen = !this.menuOpen;
+        if (this.menuOpen) {
+          await this.$nextTick();
+          document.querySelector('#navigation button')?.focus();
+        }
+      },
+      closeMenu() {
+        if (!this.menuOpen) return;
+        this.menuOpen = false;
+        this.$refs.menuToggle?.focus();
+      },
       readView() {
+        this.menuOpen = false;
+        if (location.hash === '#top') return;
         this.view = requestedView();
         if (location.hash === '#chats') this.$refs.chats?.open();
         else {
@@ -167,6 +256,7 @@
         }
       },
       chooseView(view, scope = 'eligible') {
+        this.closeMenu();
         this.listingNotice = '';
         if (view === 'jobs') this.jobScope = scope;
         if (view === 'profile') {
@@ -174,11 +264,13 @@
           if (this.$refs.profile) this.$refs.profile.focusPane = this.initialPane;
         }
         this.view = view;
+        this.spotlightPlatform = '';
         if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
         window.scrollTo(0, 0);
       },
       async reloadDashboard() {
-        if (!this.connected) return;
+        if (!this.connected || this.refreshing) return;
+        this.refreshing = true;
         try {
           const response = await fetch('./api/dashboard');
           if (!response.ok) throw new Error();
@@ -186,7 +278,7 @@
           this.loadError = '';
         } catch {
           this.loadError = '无法刷新看板数据，请重新启动看板后刷新。';
-        }
+        } finally { this.refreshing = false; }
       },
       rate(value) { return value == null ? '—' : (value * 100).toFixed(1) + '%'; },
       openTask(row) {
@@ -199,11 +291,13 @@
         if (this.activeTask === 'interview') return '核对时间 ' + this.pretty(row.stageAt);
         return (row.recruiter || 'HR') + ' 来信 ' + this.pretty(row.lastInboundAt);
       },
-      showWork(stage) {
+      showWork(stage = '', kind = '', platform = '') {
+        this.filters = this.view === 'records' && this.mode === 'records'
+          ? { ...this.filters, stage: this.filters.stage === stage ? '' : stage }
+          : { ...filters(), stage, kind, platform };
         this.mode = 'records';
-        this.filters = { ...filters(), stage };
         this.page = 0;
-        this.$nextTick(() => this.$refs.records?.scrollIntoView({ block: 'start' }));
+        this.chooseView('records');
       },
       async changeListing(job, action) {
         if (this.saving || !job) return;
@@ -258,7 +352,7 @@
         Object.assign(this.filters, { kind: '', stage: '', result: '', order: 'recent' });
         this.page = 0;
       },
-      showPending() { this.mode = 'events'; this.filters = { ...filters(), result: 'pending' }; this.page = 0; },
+      showPending() { this.chooseView('records'); this.mode = 'events'; this.filters = { ...filters(), result: 'pending' }; this.page = 0; },
       clearFilters() { this.filters = filters(); this.page = 0; },
       async showDetail(row, mode = this.mode) {
         this.recordNotice = '';

@@ -6,6 +6,8 @@
     "test": "node --disable-warning=ExperimentalWarning --test ../tests/*.test.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/geist-mono": "5.3.1",
+    "@fontsource-variable/mona-sans": "5.3.1",
     "gcoord": "1.0.8",
     "leaflet": "1.9.4",
     "vue": "3.5.47"

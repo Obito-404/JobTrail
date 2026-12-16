@@ -65,7 +65,6 @@
   };
 
   window.JobTrailProfile = {
-    template: '#profile-panel',
     components: { 'tag-field': TagField },
     props: { active: Boolean, connected: Boolean, platforms: Object, initialPane: String, jobs: Array,
       busy: Boolean, listingNotice: String },
@@ -432,5 +431,283 @@
         } finally { this.saving = false; }
       },
     },
+    template: `
+      <section class="profile-page" aria-label="简历与偏好">
+        <div class="profile-top">
+          <div class="page-heading">
+            <div><h1>简历与偏好</h1><p>与求职助手共用本机档案，保存后生效。</p></div>
+            <div v-if="connected" class="profile-actions">
+              <span class="change-count" v-if="dirty">已改 {{ updateCount }} 项</span>
+              <button type="button" class="button" v-if="dirty" :disabled="saving || loading" @click="reset">撤销修改</button>
+              <button type="button" class="button" v-if="!dirty || conflicts.length" :disabled="saving || loading" @click="load">重新读取</button>
+              <button type="button" class="button primary" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : trialChanged && !resumeChanged ? '保存为长期偏好' : '保存修改' }}</button>
+            </div>
+          </div>
+          <p class="status-line" v-if="!connected">请运行「打开投递看板」后再查看或编辑档案。离线快照不包含简历。</p>
+          <p class="status-line" v-else-if="loading" role="status">正在读取本地档案…</p>
+          <p class="status-line error" v-else-if="error" role="alert">{{ error }}
+            <template v-if="conflicts.length">发生冲突的项目为{{ conflicts.map(k => titles[k]).join('、') }}。请保留需要的草稿，再重新读取。</template>
+          </p>
+          <p class="profile-saved" role="status" v-else-if="notice">{{ notice }}</p>
+          <div class="pane-switch" v-if="source">
+            <button type="button" v-for="(title,id) in {resume:'我的简历',preferences:'求职偏好'}" :key="id"
+              :aria-pressed="focusPane === id" @click="focusPane = id">{{ title }}</button>
+          </div>
+          <div class="trial-strip" :class="{ 'on-resume': focusPane === 'resume' }" v-if="source">
+            <div aria-live="polite">
+              <span v-if="previewError">{{ previewError }}</span>
+              <span v-else-if="previewing || !preview">正在试算本地岗位…</span>
+              <span v-else-if="!prefs.platforms.length">请先选择求职平台。</span>
+              <span v-else-if="!jobs.length">在对话中让求职助手找岗位后，这里会实时显示筛选结果。</span>
+              <template v-else>
+                <span>本地 {{ preview.after.total }} 个</span>
+                <strong>通过初筛 <template v-if="trialChanged && preview.before.eligible !== preview.after.eligible">{{ preview.before.eligible }} → </template>{{ preview.after.eligible }}</strong>
+                <span>其中未跟踪 {{ preview.after.untracked }}</span>
+                <span>待核实 {{ preview.after.review }}</span>
+                <span>已排除 {{ preview.after.excluded }}</span>
+              </template>
+            </div>
+            <button class="profile-link" v-if="jobs.length" type="button" :disabled="previewing || !preview || !!previewError || !prefs.platforms.length || saving"
+              @click="$refs.trial.showModal()">{{ trialChanged ? '仅本次筛选' : '查看岗位' }}</button>
+          </div>
+        </div>
+
+        <fieldset class="profile-layout" v-if="source" :disabled="saving || loading">
+          <article ref="resume" class="panel profile-paper" :class="{ 'pane-active': focusPane === 'resume' }">
+            <div class="paper-head">
+              <div class="paper-title">
+                <span class="sheet-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h5"/></svg></span>
+                <div><h2>{{ source.resume ? '当前简历' : '添加简历' }}</h2>
+                  <small v-if="resumeDate">{{ resumeDate }} 保存的版本</small><small v-else>粘贴简历或导入文本</small>
+                </div>
+              </div>
+              <div class="profile-actions">
+                <button class="profile-link" type="button" v-if="source.history?.length" @click="showHistory">历史版本</button>
+                <button class="button" type="button" @click="editing = !editing">{{ editing ? '预览简历' : '编辑简历' }}</button>
+              </div>
+            </div>
+            <div class="paper-content">
+              <template v-if="editing">
+                <label>简历名称<input v-model="resume.label" type="text" placeholder="例如  AI 应用开发"></label>
+                <div class="profile-subhead"><h3>简历要点</h3>
+                  <button type="button" class="profile-link" @click="addLine(resume.facts,'facts')">＋ 添加要点</button>
+                </div>
+                <p class="profile-help">写一项做过的项目或成果，供匹配岗位和写招呼时使用。至少保留一条。</p>
+                <div v-for="(fact,i) in resume.facts" :key="i" class="fact-line">
+                  <textarea rows="2" ref="facts" :aria-label="'简历要点 ' + (i + 1)" v-model="resume.facts[i]" placeholder="你做了什么，带来了哪些结果"></textarea>
+                  <div class="fact-tools">
+                    <button class="icon-action" type="button" :disabled="!i" @click="moveFact(i,-1)" :aria-label="'上移要点 ' + (i + 1)">↑</button>
+                    <button class="icon-action" type="button" :disabled="i === resume.facts.length - 1" @click="moveFact(i,1)" :aria-label="'下移要点 ' + (i + 1)">↓</button>
+                    <button class="icon-action remove" type="button" @click="resume.facts.splice(i,1)" :aria-label="'移除要点 ' + (i + 1)">×</button>
+                  </div>
+                </div>
+                <div class="profile-subhead">
+                  <h3>简历正文</h3>
+                  <button class="profile-link" type="button" @click="$refs.file.click()">导入 TXT / MD</button>
+                  <input type="file" hidden ref="file" accept=".txt,.md" @change="importText">
+                </div>
+                <textarea class="resume-input" rows="20" aria-label="简历正文" v-model="resume.content" placeholder="粘贴简历正文，可按工作经历、项目经历、教育经历分段"></textarea>
+                <div class="text-foot"><small>{{ resume.content.length.toLocaleString('zh-CN') }} 字符</small>
+                  <button type="button" class="profile-link" @click="editing = false">查看排版</button>
+                </div>
+              </template>
+              <template v-else>
+                <div class="resume-name">{{ resume.label || '未命名简历' }}</div>
+                <div class="resume-facts" v-if="resume.facts.some(f => f.trim())">
+                  <h3>简历要点</h3>
+                  <ul><li v-for="(fact,i) in resume.facts.filter(f => f.trim())" :key="i">{{ fact }}</li></ul>
+                </div>
+                <div class="profile-subhead"><h3>简历正文</h3>
+                  <button v-if="resume.content" type="button" class="profile-link" @click="downloadText">下载文本</button>
+                </div>
+                <div class="resume-text" v-if="resume.content">
+                  <template v-for="(line,i) in bodyLines" :key="i">
+                    <h4 v-if="line.heading">{{ line.text }}</h4>
+                    <p v-else>{{ line.text }}</p>
+                  </template>
+                </div>
+                <p v-else class="profile-help">还没有简历正文，点击「编辑简历」补充。</p>
+              </template>
+              <div class="attachment" v-if="resume.attachment">
+                <button type="button" class="profile-link" @click="downloadAttachment">下载原件 · {{ resume.attachment }}</button>
+                <p v-if="outdated" class="profile-help">修改后的正文不会改写原件。通过求职助手更新附件后，才会用附件投递。</p>
+              </div>
+            </div>
+          </article>
+
+          <aside class="panel preferences" :class="{ 'pane-active': focusPane === 'preferences' }">
+            <div class="paper-head"><h2>求职偏好</h2><span class="profile-help">可按项修改</span></div>
+            <details open ref="basics">
+              <summary>职位与待遇<span>{{ salaryMode === 'min' && prefs.monthlyMinCny ? prefs.monthlyMinCny.toLocaleString('zh-CN') + ' 元起' : salaryMode === 'any' ? '薪资不限' : '薪资待定' }}</span></summary>
+              <div class="pref-fields">
+                <tag-field v-for="key in ['locations','roles']" :key="key" :label="titles[key]" :items="prefs[key]"
+                  :pending="pending[key]" :placeholder="key === 'locations' ? '添加城市、远程或不限' : '添加岗位方向'"
+                  @type="pending[key] = $event" @commit="commitTag(key)" @remove="prefs[key].splice($event,1)"></tag-field>
+                <p class="profile-help">输入后按回车添加，多个值可用逗号分隔。</p>
+                <div class="pref-pair salary">
+                  <label>最低月薪<select v-model="salaryMode" @change="changeSalary">
+                    <option value="unset">待定</option><option value="any">不限</option><option value="min">指定下限</option>
+                  </select></label>
+                  <label v-if="salaryMode === 'min'">金额（元 / 月）<input type="number" min="1" step="500" v-model.number="prefs.monthlyMinCny" placeholder="例如 10000"></label>
+                </div>
+                <div class="pref-pair">
+                  <label>可投岗位学历<select v-model="prefs.educationMax">
+                    <option :value="null">未设置</option><option v-for="(name,id) in degrees" :key="id" :value="id">{{ name }}</option>
+                  </select></label>
+                  <label>双休要求<select v-model="prefs.doubleWeekend"><option value="any">不限</option><option value="prefer">双休优先</option><option value="require">必须双休</option></select></label>
+                </div>
+                <fieldset class="platform-picks">
+                  <legend>求职平台</legend>
+                  <label v-for="(name,id) in platforms" :key="id"><input type="checkbox" :value="id" v-model="prefs.platforms">{{ name }}</label>
+                </fieldset>
+                <p class="profile-help">仅影响找岗和筛选，不会开通自动投递或回复。</p>
+              </div>
+            </details>
+            <details ref="greetings" v-if="greetingStyle">
+              <summary>招呼文案<span>{{ greetingStyle.label }}</span></summary>
+              <div class="pref-fields">
+                <label>首次打招呼的方式
+                  <select v-model="prefs.greeting.style">
+                    <option v-for="style in source.greetingStyles" :key="style.id" :value="style.id">{{ style.label }}{{ style.id==='project'?'（推荐）':'' }}</option>
+                  </select>
+                </label>
+                <p class="profile-help">{{ greetingStyle.hint }}</p>
+                <template v-if="prefs.greeting.style==='custom'">
+                  <label>自定义招呼
+                    <textarea ref="greetingText" rows="4" v-model="prefs.greeting.template" maxlength="500"
+                      placeholder="例如　做过{项目}，{成果}。看您在招{岗位}，想聊聊。"></textarea>
+                  </label>
+                  <div class="greeting-insert">
+                    <button class="button" type="button" v-for="field in source.greetingFields" :key="field" @click="insertGreeting(field)">＋ {{ field }}</button>
+                  </div>
+                  <small class="profile-help">点一下插入变量，发前由求职助手按岗位和简历填写。已写 {{ prefs.greeting.template.length }} 字。</small>
+                </template>
+                <div class="greeting-preview" v-if="greetingExample">
+                  <small>{{ prefs.greeting.style==='custom' && !prefs.greeting.template.includes('{') ? '文案预览' : '示例预览（演示资料）' }}</small>
+                  <p>{{ greetingExample }}</p>
+                </div>
+                <p class="profile-help">保存只改变首次招呼的写法。跟进会参考历史消息，避免反复发送同一段话。</p>
+              </div>
+            </details>
+            <details ref="distance">
+              <summary>距离与区域<span>{{ distanceSummary }}</span></summary>
+              <div class="pref-fields">
+                <div class="pref-home"><span>{{ source.homeLabel || '尚未设置住址' }}</span><button class="profile-link" type="button" @click="$emit('map')">{{ source.homeLabel ? '在地图修改' : '去地图设置' }}</button></div>
+                <div class="pref-pair">
+                  <label>优先距离（公里）<input type="number" step="any" min="0" v-model.number="prefs.preferredDistanceKm" placeholder="不限"></label>
+                  <label>最大距离（公里）<input type="number" step="any" min="0" v-model.number="prefs.maxDistanceKm" placeholder="不限"></label>
+                </div>
+                <label>无法确认距离时<select v-model="prefs.unknownDistance"><option value="review">设了距离上限时待核实</option><option value="keep">保留候选</option><option value="exclude">排除岗位</option></select></label>
+                <p class="profile-help">按住址到实际工作地点的直线距离计算。清空两个距离即可取消限制。</p>
+                <tag-field v-for="key in ['preferredAreas','excludedAreas']" :key="key" :label="titles[key]" :items="prefs[key]"
+                  :pending="pending[key]" placeholder="输入区、镇或街道" @type="pending[key] = $event" @commit="commitTag(key)" @remove="prefs[key].splice($event,1)"></tag-field>
+              </div>
+            </details>
+            <details ref="companies">
+              <summary>公司规模与名单<span>{{ companySummary }}</span></summary>
+              <div class="pref-fields">
+                <label>公司人数<select v-model="sizeMode"><option value="unset">未设置</option><option value="any">不限</option><option value="prefer">优先考虑指定规模</option><option value="require">只看指定规模</option></select></label>
+                <div class="pref-pair" v-if="sizeMode === 'prefer' || sizeMode === 'require'">
+                  <label>最少人数<input type="number" min="0" v-model.number="sizeMin" placeholder="不限"></label>
+                  <label>最多人数<input type="number" min="0" v-model.number="sizeMax" placeholder="不限"></label>
+                </div>
+                <div class="profile-subhead"><h3>公司名单</h3><button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加公司</button></div>
+                <div class="company-line" v-for="(company,i) in prefs.companies" :key="i">
+                  <input ref="companyRows" :aria-label="'公司名称 ' + (i+1)" type="text" placeholder="公司名称" v-model="company.name">
+                  <select :aria-label="'公司偏好 ' + (i+1)" v-model="company.mode">
+                    <option v-for="(name,id) in companyModes" :key="id" :value="id">{{ name }}</option>
+                  </select>
+                  <button class="icon-action remove" :aria-label="'移除公司 ' + (i+1)" type="button" @click="prefs.companies.splice(i,1)">×</button>
+                </div>
+                <p class="profile-help">按公司名称或已核实的全称匹配。黑名单内的公司会被跳过。</p>
+              </div>
+            </details>
+            <details ref="conditions">
+              <summary>其他筛选条件<span>{{ prefs.required.length }} 项必须 · {{ prefs.preferred.length }} 项优先</span></summary>
+              <div class="pref-fields">
+                <template v-for="key in ['required','preferred']" :key="key">
+                  <div class="profile-subhead"><h3>{{ titles[key] }}</h3>
+                    <button class="profile-link" type="button" @click="addLine(prefs[key],key)">＋ 添加{{ titles[key] }}</button>
+                  </div>
+                  <div v-for="(value,i) in prefs[key]" :key="i" class="fact-line">
+                    <textarea :ref="key" rows="2" :aria-label="titles[key] + ' ' + (i + 1)" v-model="prefs[key][i]" :placeholder="key === 'required' ? '例如 不接受外包' : '例如 自研产品优先'"></textarea>
+                    <button type="button" class="icon-action remove" :aria-label="'移除' + titles[key] + (i + 1)" @click="prefs[key].splice(i,1)">×</button>
+                  </div>
+                </template>
+              </div>
+            </details>
+            <details ref="follow">
+              <summary>HR 跟进<span>{{ prefs.maxFollowups === 0 ? '已暂停' : '间隔 ' + prefs.followupDays + ' 天 · 最多 ' + prefs.maxFollowups + ' 次' }}</span></summary>
+              <div class="pref-fields">
+                <div class="pref-pair">
+                  <label>最少间隔（天）<input type="number" min="0" v-model.number="prefs.followupDays"></label>
+                  <label>每个会话最多跟进（次）<input type="number" min="0" v-model.number="prefs.maxFollowups"></label>
+                </div>
+                <p class="profile-help">按最近一次发信时间筛选。次数设为 0 可暂停跟进。</p>
+              </div>
+            </details>
+          </aside>
+        </fieldset>
+
+        <dialog ref="trial" class="resume-confirm trial-dialog" aria-labelledby="trial-title" v-if="source">
+          <div class="confirm-heading">
+            <h2 id="trial-title">{{ trialChanged ? '本次筛选' : '本地岗位' }}</h2>
+            <p>只查看本地结果，不会改动长期偏好或投递简历。点击收藏会单独保存。</p>
+            <p v-if="listingNotice" role="status">{{ listingNotice }}</p>
+          </div>
+          <div class="confirm-body">
+            <job-list temporary :jobs="trialJobs" :platforms="platforms" :connected="connected" :busy="busy"
+              @change="(job,action) => $emit('change',job,action)"></job-list>
+          </div>
+          <div class="confirm-actions">
+            <button type="button" class="button" @click="$refs.trial.close()">返回调整</button>
+            <button type="button" v-if="trialChanged" class="button primary" @click="finishTrial">结束并撤销试算</button>
+          </div>
+        </dialog>
+        <dialog ref="history" v-if="source" class="resume-confirm history-dialog" aria-labelledby="history-title"
+          @close="historySeq++; historical = null">
+          <div class="confirm-heading">
+            <h2 id="history-title">简历历史版本</h2>
+            <p>{{ source.history?.length === 1 ? '目前只有一个版本。下次保存修改后，可以在这里恢复旧版。' : '选择版本预览。恢复后仅切换本地当前简历，已投递的记录会保留。' }}</p>
+            <select aria-label="选择简历版本" v-model="historyId" :disabled="saving" @change="loadVersion">
+              <option v-for="item in source.history" :key="item.id" :value="item.id">{{ versionLabel(item) }}</option>
+            </select>
+            <p v-if="historyError" class="status-line error" role="alert">{{ historyError }}</p>
+          </div>
+          <div class="confirm-body" v-if="historical" :key="historical.id">
+            <p class="profile-help" v-if="versionChanges.length">和当前版本有差异的部分为{{ versionChanges.join('、') }}。</p>
+            <h3>{{ historical.label }}</h3>
+            <ul><li v-for="(fact,i) in historical.facts" :key="i">{{ fact }}</li></ul>
+            <button class="profile-link" type="button" v-if="historical.attachment" @click="downloadVersion">下载原件 · {{ historical.attachment }}{{ historical.fileOutdated ? '（需要更新）' : '' }}</button>
+            <p class="resume-text" v-if="historical.content">{{ historical.content }}</p>
+            <p class="profile-help" v-else-if="historical.attachment">这个版本没有保存正文，恢复前可以先下载原件核对。</p>
+            <p class="profile-help" v-else>这个版本仅保留了要点。你可以把要点加入当前简历的草稿，原有内容会保留。</p>
+          </div>
+          <div class="confirm-body" v-else>{{ historyError ? '' : '正在读取简历…' }}</div>
+          <div class="confirm-actions">
+            <small v-if="resumeChanged && (historical?.content || historical?.attachment)">切换版本前，请先保存或撤销简历修改。</small>
+            <button type="button" class="button" :disabled="saving" @click="$refs.history.close()">关闭</button>
+            <button type="button" class="button primary" v-if="historical && !historical.content && !historical.attachment && historyId !== resume.id"
+              :disabled="saving || !historical.facts.length" @click="appendFacts">将要点加入草稿</button>
+            <button type="button" class="button primary" v-else-if="historyId !== resume.id" :disabled="saving || !historical || resumeChanged" @click="restore">确认恢复此版本</button>
+          </div>
+        </dialog>
+        <dialog ref="confirm" class="resume-confirm" aria-labelledby="profile-confirm-title" v-if="source">
+          <div class="confirm-heading"><h2 id="profile-confirm-title">确认当前简历</h2>
+            <p>保存后求职助手将使用这份简历，历史投递保留原版本。招聘网站的简历不会自动修改。</p>
+          </div>
+          <div class="confirm-body">
+            <h3>{{ resume.label }}</h3>
+            <ul><li v-for="(fact,i) in resume.facts.filter(f => f.trim())" :key="i">{{ fact }}</li></ul>
+            <p class="resume-text">{{ resume.content }}</p>
+          </div>
+          <div class="confirm-actions">
+            <small v-if="Object.keys(edits).length">同时保存 {{ Object.keys(edits).length }} 项偏好</small>
+            <button type="button" class="button" @click="$refs.confirm.close()">返回编辑</button>
+            <button type="button" class="button primary" @click="save">确认保存</button>
+          </div>
+        </dialog>
+      </section>
+    `,
   };
 })();

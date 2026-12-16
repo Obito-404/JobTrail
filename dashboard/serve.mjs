@@ -21,6 +21,15 @@ export const databaseIdentity = directory => createHash('sha256').update(directo
 const assets = {
   '/': ['index.html', 'text/html'],
   '/index.html': ['index.html', 'text/html'],
+  '/assets/jobtrail.svg': ['assets/jobtrail.svg', 'image/svg+xml'],
+  '/assets/enter.js': ['assets/enter.js', 'text/javascript'],
+  '/assets/motion/motion.js': ['assets/motion/motion.js', 'text/javascript'],
+  '/assets/motion/motion.css': ['assets/motion/motion.css', 'text/css'],
+  '/assets/moments/moments.js': ['assets/moments/moments.js', 'text/javascript'],
+  '/assets/moments/lib.js': ['assets/moments/lib.js', 'text/javascript'],
+  '/assets/moments/cursor-spotlight/moment.js': ['assets/moments/cursor-spotlight/moment.js', 'text/javascript'],
+  '/assets/moments/cursor-spotlight/moment.css': ['assets/moments/cursor-spotlight/moment.css', 'text/css'],
+  '/overview.css': ['overview.css', 'text/css'],
   '/board.css': ['board.css', 'text/css'],
   '/board.js': ['board.js', 'text/javascript'],
   '/profile.js': ['profile.js', 'text/javascript'],
@@ -34,6 +43,11 @@ const assets = {
   '/node_modules/leaflet/dist/leaflet.js': ['node_modules/leaflet/dist/leaflet.js', 'text/javascript'],
   '/node_modules/leaflet/dist/leaflet.css': ['node_modules/leaflet/dist/leaflet.css', 'text/css'],
 };
+
+for (const face of ['mona-sans', 'geist-mono']) {
+  const path = 'node_modules/@fontsource-variable/' + face + '/files/' + face + '-latin-wght-normal.woff2';
+  assets['/' + path] = [path, 'font/woff2'];
+}
 
 async function jsonBody(req, limit = 16_384) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
@@ -170,7 +184,7 @@ export function createDashboardServer(directory) {
           const [name, type] = asset;
           // The generated offline snapshot may belong to another --data-dir.
           const body = await readFile(name === 'index.html' ? dashboardTemplate : new URL('./' + name, import.meta.url));
-          res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+          res.writeHead(200, { 'Content-Type': type.startsWith('text/') ? type + '; charset=utf-8' : type });
           return res.end(body);
         }
       }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { createDashboardServer } from '../dashboard/serve.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
 import { doctor } from '../.agents/skills/job-search/scripts/doctor.mjs';
 import { join } from 'node:path';
@@ -15,27 +16,30 @@ const { createSSRApp } = require('vue');
 const { renderToString } = require('vue/server-renderer');
 const { compile } = require('@vue/compiler-dom');
 const source = read('index.template.html');
-const root = source.slice(source.indexOf('<div id="app"'),source.indexOf('<template id="profile-panel">'));
-const profile = source.split('<template id="profile-panel">')[1].split('<template id="nearby-panel">')[0]
-  .trim().replace(/<\/template>$/, '');
-const map = source.split('<template id="nearby-panel">')[1].split('<script type="application/json"')[0].trim()
-  .replace(/<\/template>$/, '');
+const root = source.slice(source.indexOf('<div id="app"'),source.indexOf('<script type="application/json"'));
 const emptyDir = join(tmpdir(),randomUUID());
 
-export async function renderView(snapshot, view, overrides = {}) {
+function loadBoard(snapshot, hash = '') {
   let component;
-  const window = {};
+  const window = { scrollTo() {} };
   const document = { getElementById: () => ({ textContent: JSON.stringify(snapshot) }) };
   const Vue = { createApp(app) { component = app; return { component() { return this; }, mount() {} }; } };
-  const context = { window, document, Vue, location:{protocol:'http:'} };
+  const location = { protocol:'http:', hash };
+  const history = { replaceState(_state,_title,url) { location.hash = url.startsWith('#') ? url : ''; } };
+  const context = { window, document, Vue, location, history };
   runInNewContext(read('chats.js'), context);
   runInNewContext(read('selection.js'), context);
   runInNewContext(read('nearby.js'), context);
   runInNewContext(read('profile.js'), context);
   runInNewContext(read('board.js'), context);
+  return { component, window, location };
+}
+
+export async function renderView(snapshot, view, overrides = {}) {
+  const { component, window } = loadBoard(snapshot);
   const app = createSSRApp({ ...component, template:root, data:()=>({...component.data(),view,...overrides}) });
-  app.component('nearby-panel', { ...window.JobTrailNearby, template:map });
-  app.component('profile-panel', { ...window.JobTrailProfile, template:profile });
+  app.component('nearby-panel', window.JobTrailNearby);
+  app.component('profile-panel', window.JobTrailProfile);
   app.component('job-list', window.JobTrailSelection);
   app.component('chat-panel', window.JobTrailChats);
   return renderToString(app);
@@ -49,15 +53,19 @@ test('全新安装时不写数据库，doctor 本机模式列出四个平台', a
   assert.equal((await doctor(emptyDir,['zhaopin'],true)).platforms.length,1);
 });
 
-test('Vue 模板可编译，空库的五个视图可渲染', async () => {
+test('Vue 模板可编译，空库的六个视图可渲染', async () => {
   compile(root);
-  compile(map);
-  compile(profile);
+  const window = {};
+  for (const script of ['nearby.js', 'profile.js', 'chats.js', 'selection.js']) runInNewContext(read(script), { window });
+  for (const panel of [window.JobTrailNearby, window.JobTrailProfile, window.JobTrailChats, window.JobTrailSelection]) {
+    compile(panel.template);
+  }
   const snapshot = readSnapshot(emptyDir);
   const welcome = await renderView(snapshot,'progress');
   assert.ok(welcome.includes('添加简历') && welcome.includes('设置偏好') && welcome.includes('回到对话找岗位'));
   assert.doesNotMatch(welcome,/暂无进展/);
-  assert.match(await renderView(snapshot,'progress',{connected:false}),/当前筛选没有记录/);
+  assert.match(await renderView(snapshot,'progress',{connected:false}),/离线快照/);
+  assert.match(await renderView(snapshot,'records',{connected:false}),/当前筛选没有记录/);
   assert.match(await renderView(snapshot,'jobs'),/还没有收录岗位/);
   assert.match(await renderView(snapshot,'profile'),/简历与偏好/);
   assert.match(await renderView(snapshot,'analysis'),/已核实样本回复率/);
@@ -99,4 +107,89 @@ test('岗位详情、分析和地图保留智联链接，展示跟进及公司�
     const html=await renderView(snapshot,'analysis',{dimension});
     assert.ok(html.includes('100.0%') && html.includes('测试组'));
   }
+});
+
+test('投递趋势跨月按北京时间统计已确认动作，排除待核实、开聊、补录时间和窗口以外的日期', async () => {
+  const snapshot = readSnapshot(emptyDir);
+  snapshot.summary.day = '2026-01-02';
+  const sent = { date: '2026-01-02', result: 'verified', kind: 'apply' };
+  snapshot.events = [
+    sent, { ...sent, kind:'resume_sent' }, { ...sent, date:'2025-12-27' },
+    { ...sent, date:'2025-12-26' }, { ...sent, date:'2025-12-05' },
+    { ...sent, result:'pending' }, { ...sent, result:'failed' }, { ...sent, kind:'contact' },
+    { ...sent, kind:'message' }, { ...sent, date:null, loggedAt:'2026-01-02T12:30:00Z' },
+    { ...sent, date:'2026-01-03' },
+  ];
+  for (const [period,total] of [[7,3],[14,4],[30,5]]) {
+    const html = await renderView(snapshot,'progress',{ period });
+    assert.ok(html.includes('已确认投递 <b>' + total + '</b>'));
+    assert.ok(html.includes('2026-01-02 已投递 2 次'));
+    assert.ok(!html.includes('NaN'));
+  }
+  const first = await renderView(snapshot,'progress',{ period:7, pointIndex:0 });
+  assert.ok(first.includes('2025-12-27 已投递 1 次'));
+});
+
+test('按平台和动作打开投递明细，保留只开聊、已读未回与操作历史的区别', async () => {
+  const snapshot = readSnapshot(emptyDir);
+  snapshot.records = [
+    { id:1, platform:'boss', stage:'waiting', contacted:true, read:true, title:'智能产品经理' },
+    { id:2, platform:'boss', stage:'talking', contacted:true, resumeSent:true, title:'数据产品经理' },
+    { id:3, platform:'liepin', stage:'waiting', contacted:true, title:'平台产品经理' },
+  ];
+  const filters = { query:'', platform:'boss', kind:'contact_only', order:'recent' };
+  const rows = await renderView(snapshot,'records',{ filters });
+  assert.ok(rows.includes('智能产品经理') && rows.includes('class="read-mark"'));
+  assert.doesNotMatch(rows,/数据产品经理|平台产品经理/);
+  snapshot.events = [{ platform:'boss', kind:'contact', title:'操作记录岗位', result:'verified' }];
+  const history = await renderView(snapshot,'records',{ mode:'events' });
+  assert.match(history,/操作记录岗位/);
+  assert.doesNotMatch(history,/智能产品经理/);
+});
+
+test('看板静态资源仅从本机白名单加载，包含离线字体及交互动效', async t => {
+  const server = createDashboardServer(emptyDir);
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port + '/';
+  const home = await (await fetch(origin)).text();
+  const local = [...home.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map(match => match[1]);
+  assert.ok(!local.includes('node_modules/leaflet/dist/leaflet.js'));
+  for (const name of new Set([...local, 'node_modules/leaflet/dist/leaflet.js', 'assets/motion/motion.js', 'assets/moments/moments.js',
+    'assets/moments/lib.js', 'assets/moments/cursor-spotlight/moment.css', 'assets/moments/cursor-spotlight/moment.js'])) {
+    const response = await fetch(origin + name);
+    assert.equal(response.status, 200, name);
+    if (name.endsWith('.woff2')) assert.equal(response.headers.get('content-type'), 'font/woff2');
+    await response.arrayBuffer();
+  }
+  assert.equal((await fetch(origin + 'assets/private.json')).status, 404);
+});
+
+test('总览快捷入口从旧筛选和操作历史切换到正确的明细列表', () => {
+  const { component, location } = loadBoard(readSnapshot(emptyDir), '#records');
+  const board = { ...component.data(), ...component.methods };
+  assert.equal(board.view, 'records');
+  board.chooseMode('events');
+  board.filters.query = '旧搜索';
+  board.page = 2;
+  board.chooseView('progress');
+  board.showWork('', '', 'boss');
+  assert.equal(location.hash, '#records');
+  assert.equal(board.mode, 'records');
+  assert.equal(board.page, 0);
+  assert.equal(board.filters.query, '');
+  assert.equal(board.filters.platform, 'boss');
+  board.showWork('unknown');
+  assert.equal(board.filters.platform, 'boss');
+  assert.equal(board.filters.stage, 'unknown');
+  board.showWork('unknown');
+  assert.equal(board.filters.stage, '');
+  board.chooseView('progress');
+  board.showWork(undefined,'sent');
+  assert.equal(board.filters.kind,'sent');
+  assert.equal(board.filters.platform,'');
+  board.chooseView('progress');
+  board.showWork('reply');
+  assert.equal(board.filters.stage,'reply');
+  assert.equal(board.filters.kind,'');
 });
