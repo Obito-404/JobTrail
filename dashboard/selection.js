@@ -82,7 +82,7 @@
               <small>{{ job.company }}</small>
             </div>
             <div><b>{{ job.salary || '薪资待核实' }}</b>
-              <small>{{ platforms[job.platform] }} · {{ job.city || '地点待核实' }}<template v-if="job.distanceKm != null"> · {{ job.distanceKm.toFixed(1) }} km</template></small>
+              <small>{{ platforms[job.platform] }} · {{ job.city || '地点待核实' }}<template v-if="job.distanceKm != null"> · {{ job.distanceKm.toFixed(1) }} km</template><template v-if="job.workSchedule"> · {{ job.workSchedule }}</template></small>
             </div>
             <div class="selection-fit">
               <span class="pill" :class="{ talking: job.eligible && job.inScope }">{{ job.blocked ? '已屏蔽' : job.availability === 'closed' ? '已下架' : !job.inScope ? '未选平台' : results[job.status] }}</span>

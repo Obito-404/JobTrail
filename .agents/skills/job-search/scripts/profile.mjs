@@ -4,6 +4,8 @@ import { basename, extname, isAbsolute, join } from 'node:path';
 import { normalizeGreeting } from './greetings.mjs';
 import { choice, companySizePreference, defaultPrefs, educationChoices, nonnegativeInteger, platformId, requiredString, saveSetting, setting, stringList, transaction } from './core.mjs';
 
+import { legacyWeekendMode, normalizeWorkSchedule } from './work-schedule.mjs';
+
 const activeResumeSetting = 'activeResumeId';
 
 export function hasResumeDocument(resume) {
@@ -28,7 +30,7 @@ export function readProfile(db) {
     resumes.push({ ...resume, id: row.id });
   }
   return {
-    preferences: { ...defaultPrefs, ...setting(db, 'preferences', {}) },
+    preferences: effectivePrefs(db),
     applyGrants: setting(db, 'applyGrants', []),
     replyGrants: setting(db, 'replyGrants', []),
     homeConfigured: Boolean(setting(db, 'dashboardHome', null)),
@@ -65,6 +67,12 @@ export function saveCompany(db, input) {
 }
 
 function normalizePrefs(prefs) {
+  const min = nonnegativeInteger(prefs.monthlyMinCny, '薪酬下限');
+  const max = nonnegativeInteger(prefs.monthlyMaxCny, '薪酬上限');
+  if (max === 0) throw new Error('薪酬上限应为正整数，清除时用 null');
+  if (min !== null && max !== null && min > max) throw new Error('薪酬下限不能超过上限');
+  const legacy = choice(prefs.doubleWeekend, ['any', 'prefer', 'require'], '双休偏好');
+  const schedule = normalizeWorkSchedule(prefs.schedule, legacy);
   if (prefs.maxDistanceKm && prefs.preferredDistanceKm > prefs.maxDistanceKm) {
     throw new Error('优先距离不能大于最大距离');
   }
@@ -80,8 +88,10 @@ function normalizePrefs(prefs) {
     maxFollowups: nonnegativeInteger(prefs.maxFollowups ?? 2, '跟进次数'),
     locations: stringList(prefs.locations, 'locations'),
     roles: stringList(prefs.roles, 'roles'),
-    monthlyMinCny: nonnegativeInteger(prefs.monthlyMinCny, 'monthlyMinCny'),
-    doubleWeekend: choice(prefs.doubleWeekend, ['any', 'prefer', 'require'], 'doubleWeekend'),
+    monthlyMinCny: min === 0 && max !== null ? null : min,
+    monthlyMaxCny: max,
+    doubleWeekend: legacyWeekendMode(schedule),
+    schedule,
     platforms: stringList(prefs.platforms, 'platforms').map(platformId),
     educationMax: prefs.educationMax == null ? null : choice(prefs.educationMax, educationChoices, '岗位学历上限'),
     companySize: companySizePreference(prefs.companySize),
@@ -93,6 +103,9 @@ function normalizePrefs(prefs) {
 export function effectivePrefs(db, override) {
   const saved = { ...defaultPrefs, ...setting(db, 'preferences', {}) };
   const prefs = { ...saved, ...override };
+  if (override?.monthlyMinCny === 0 && !Object.hasOwn(override, 'monthlyMaxCny')) prefs.monthlyMaxCny = null;
+  // An older caller may still explicitly replace the entire weekend preference.
+  if (Object.hasOwn(override ?? {}, 'doubleWeekend') && !Object.hasOwn(override, 'schedule')) prefs.schedule = null;
   if (override?.greeting && typeof override.greeting === 'object' && !Array.isArray(override.greeting)) {
     prefs.greeting = { ...saved.greeting, ...override.greeting };
   }

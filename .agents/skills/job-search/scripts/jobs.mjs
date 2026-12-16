@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { doctor } from './doctor.mjs';
 import {
@@ -22,7 +22,7 @@ const writers = new Set([
 ]);
 const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
   'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions',
-  'chats', 'greeting-draft']);
+  'chats', 'greeting-draft', 'resume-text']);
 
 function jsonInput(file) {
   const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -97,6 +97,22 @@ async function main() {
       case 'favorites': return listJobs(db, platform, input, values.job ?? []).filter(job => job.favoriteAt)
         .sort((a,b) => b.favoriteAt.localeCompare(a.favoriteAt));
       case 'favorite-save': return saveFavorite(db, input);
+      case 'resume-text': {
+        if (input.file !== undefined) {
+          if (!isAbsolute(requiredString(input.file, 'PDF 文件'))) throw new Error('请填写 PDF 的绝对路径');
+          const { extractPdfText } = await import('../../../../dashboard/resume-pdf.mjs');
+          try { return await extractPdfText(readFileSync(input.file)); }
+          catch (error) {
+            if (error.code) throw new Error('无法读取这份本地 PDF');
+            throw error;
+          }
+        }
+        const resume = readProfile(db).resumes[0];
+        if (!resume) throw new Error('当前还没有保存简历');
+        if (resume.content) return { id: resume.id, content: resume.content };
+        const { readCurrentResumePdfText } = await import('../../../../dashboard/profile-service.mjs');
+        return readCurrentResumePdfText(directory, resume.id);
+      }
       case 'resume-versions': {
         if (input.id === undefined) return resumeVersions(db);
         const row = resumeVersion(db, input.id);
@@ -117,7 +133,10 @@ async function main() {
         override: input, thread: values.thread, company: values.company, includeUnlinked: command === 'inbox',
       }).filter(t => command === 'inbox' ? t.needsReply : t.followupReady);
       case 'prefs-save': return savePreferences(db, input);
-      case 'resume-save': return saveResume(db, directory, input);
+      case 'resume-save': {
+        requiredString(input.content, '已确认的简历正文');
+        return saveResume(db, directory, input);
+      }
       case 'grant-save': return saveGrant(db, input);
       case 'jobs-save': return saveJobs(db, input);
       case 'jobs': return listJobs(db, platform, input, values.job ?? []);

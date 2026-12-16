@@ -8,6 +8,7 @@
 | `profile` | 从同一本地数据库读取当前简历、偏好、`applyGrants` 和 `replyGrants`。`resumes` 返回当前一份或空列表。 |
 | `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
 | `prefs-preview` | 对本地已收录岗位试算。输入格式同 `prefs-save`，返回修改前后的初筛数量，不保存。 |
+| `resume-text` | 读取当前简历正文，或从当前 PDF 原件提取文字。传 `{"file":"PDF 的绝对路径"}` 可先提取新文件。结果供核对和编辑，未读出文字的页码在 `unreadablePages`。 |
 | `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
 | `resume-versions`、`resume-restore` | 列出本地历史版本、预览指定内容，或确认后切换唯一的当前简历。 |
 | `grant-save` | 默认保存持续代投范围。`kind: "reply"` 保存用户明确授权的账号自动回复范围。暂停用相同授权类型、平台和账号，传 `enabled: false`。 |
@@ -89,27 +90,29 @@
 
 `resume-versions` 默认列出名称、日期和当前标记，传 `{"id":"旧版ID"}` 预览正文和要点。用户核对并确认后，给 `resume-restore` 传 `{"id":"旧版ID","currentId":"预览时的当前ID","confirm":true}`。仅切换当前引用，保留各版本与既有投递记录。投递前读取当前版本，旧聊天缓存的简历 ID 可能已经失效。
 
-旧版本只有原件和要点时，可在「历史版本」下载原件核对。只有要点时，允许把要点加到草稿中再预览、保存，保留当前简历正文。
+旧版本只有原件和要点时，可在「历史版本」下载原件核对。恢复为当前版本后，可用「提取 PDF 正文」补齐。只有要点时，允许把要点加到草稿中再预览、保存，保留当前简历正文。
 
 网页编辑使用看板网址加 `#profile`，例如 [简历与偏好](http://127.0.0.1:47680/#profile)。只有本机服务支持读取与保存，离线 HTML 不包含档案。可以编辑当前简历名称、正文、要点，导入 UTF-8 文本或 Markdown，修改各项偏好。住址通过「离家最近」修改。简历修改需预览后确认，偏好可单独保存。未保存的草稿仅在当前页面保留。网页和聊天修改不同的偏好字段会合并，同时修改同一字段时先提示冲突。
 
 本地改动不会同步改写招聘网站简历或原始附件。档案中 `fileOutdated: true` 表示网页修改过正文，旧原件仅供下载核对。要用附件投递，先让用户提供对应新版文件，按流程核对后再归档。使用招聘平台在线简历时仍要核对实际版本。网页修改偏好不会新增、扩大或撤销授权。
 
-示例偏好为 `{"locations":["东莞"],"roles":["AI 应用实施","运维"],"monthlyMinCny":10000,"doubleWeekend":"prefer","platforms":["51job"],"required":[],"preferred":["月薪 12–18K 优先"]}`。地点写统一城市名，也可明确填写「远程」或「不限」。双休取 `any`、`prefer` 或 `require`。其他必须和优先条件放 `required` 和 `preferred`，由当前模型核对。
+示例偏好为 `{"locations":["东莞"],"roles":["AI 应用实施","运维"],"monthlyMinCny":10000,"monthlyMaxCny":20000,"schedule":{"accepted":["double_weekend","five_and_half"],"preferred":"double_weekend"},"platforms":["51job"],"required":[],"preferred":[]}`。地点写统一城市名，也可以填写「远程」或「不限」。其他必须和优先条件放 `required` 和 `preferred`，由当前模型核对。
 
-`monthlyMinCny` 记录人民币最低月薪。正整数表示筛选下限，`0` 表示明确不限，`null` 表示未设置。用 `prefs-save` 持久化，单轮条件通过 `jobs --input` 和投递的 `override` 传入。有明确下限时，用岗位公布区间的下限对照，未知或面议薪资进入待核实。期望薪资区间放 `preferred`。
+`monthlyMinCny` 和 `monthlyMaxCny` 分别记录期望月薪下限和上限，单位为人民币元。设范围时至少填一项正整数，留空的一侧用 `null`，下限须小于或等于上限。两项均为 `null` 表示待定，`monthlyMinCny: 0` 加 `monthlyMaxCny: null` 表示明确不限。初筛对照岗位公布的月薪起点。例如设 10–20K 时，起点 8K 或 22K 的岗位会排除，起点 12K 的岗位通过薪酬筛选。面议和起点不明的岗位待核实。用 `prefs-save` 保存，单轮可通过 `jobs --input` 和投递的 `override` 覆盖。
+
+`schedule.accepted` 可以多选 `double_weekend`（双休）、`five_and_half`（5.5 天）、`alternating`（大小周）、`single_day`（单休）和 `rotating`（轮休或排班）。空列表为不限。`schedule.preferred` 可填其中一项或 `null`，用于排序。有可接受范围时从已选项内选首选。旧的双休设置在读取时转换为对应的作息偏好。
 
 `educationMax` 保存用户允许的最高岗位学历门槛。`{"educationMax":"bachelor"}` 表示接受最低要求为本科及以下的岗位，包含「本科及以上」。从低到高用 `middle_school`（初中）、`high_school`（高中或同等学历）、`associate`（大专）、`bachelor`（本科）、`master`（硕士）、`doctorate`（博士）。`any` 表示明确不限，`null` 表示未设置。长期设置用 `prefs-save`，本轮条件可用 `jobs --input` 和投递的 `override`。
 
 `companySize` 可用 `{"mode":"prefer","minEmployees":100,"maxEmployees":500}` 表达「100–500 人优先」。`mode` 取 `prefer`、`require` 或 `any`，对应优先、必须和明确不限。只设一侧时省略另一侧，未设置用 `null`。硬筛要求平台标注区间完整落在所选范围内。区间部分重叠或人数未披露时标记待核实。行业、公司性质和是否接受外包等可用现有的 `required` 与 `preferred`。
 
-简历示例为 `{"label":"AI 应用实施 v1","content":"项目经历\n负责内部知识库的 Linux 部署与上线试用。","facts":["负责内部知识库的 Linux 部署"]}`。`content` 保存用户确认的简历正文，`facts` 保存用于匹配和写文案的已确认事实。上传文件时可同时传 `file`，原件会归档到 `resumes/`。保存须有正文或原件，两种读取方式共用同一档案结构，名称按求职方向或版本填写。联系方式保留于原件或平台资料，登录凭据留在浏览器。
+简历示例为 `{"label":"AI 应用实施 v1","content":"项目经历\n负责内部知识库的 Linux 部署与上线试用。","facts":["负责内部知识库的 Linux 部署"]}`。`content` 保存用户确认的简历正文，`facts` 保存用于匹配和写文案的已确认事实。上传文件时可同时传 `file`，原件会归档到 `resumes/`。确认正文后再保存。PDF 和在线简历都写入可编辑的正文，名称按求职方向或版本填写。联系方式保留于原件或平台资料，登录凭据留在浏览器。
 
 `resume-save` 成功后，新聊天也用刚确认的当前简历。已有多份档案且尚未选定当前简历时，默认读最近保存的完整简历。历史投递保留原先所用的简历 ID。
 
 ## 岗位和公司资料
 
-每条岗位包含 `platform`、平台原生 `id`、`title`、`company`、`url`（职位原文链接）、`description`、`location`（同偏好城市命名）、`monthlyMinCny`、`doubleWeekend`（`yes`、`no` 或 `unknown`）。`address` 是岗位实际工作地址列表，按网页标注保存，多个地点逐项填入。单条地址文本写入时也会转成列表。其他字段以岗位实际工作地点和保底月薪为准，岗位原文随记录保存。
+每条岗位包含 `platform`、平台原生 `id`、`title`、`company`、`url`（职位原文链接）、`description`、`location`（同偏好城市命名）、`monthlyMinCny`、`workSchedule`（岗位明示的作息，取上述五种之一或 `unknown`）。`address` 是岗位实际工作地址列表，按网页标注保存，多个地点逐项填入。单条地址文本写入时也会转成列表。岗位原文随记录保存。旧岗位仍可读取，能从明确的描述或原双休标记判断时会显示作息。
 
 `workplaceCoordinates` 记录招聘平台给出的工作地点坐标。传入列表，每项包含 `address`（对应 `address` 里的工作地址）、数值 `lat` 和 `lng`、原始 `crs`（`gcj02`、`bd09` 或 `wgs84`）和 `sourceUrl`（核对过的职位详情，省略时使用 `url`）。只有一个明确工作地址或岗位只披露地图点时，坐标项中的 `address` 可以省略。补录旧岗位可只传 `platform`、`id` 与坐标；原工作地址或城市变更时，已不适用的旧点随之清理。看板统一用 WGS84 计算直线距离，展示到高德底图时转换为 GCJ-02。
 

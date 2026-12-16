@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createDashboardServer } from '../dashboard/serve.mjs';
+import { readDashboardProfile } from '../dashboard/profile-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
 import { doctor } from '../.agents/skills/job-search/scripts/doctor.mjs';
 import { join } from 'node:path';
@@ -267,4 +268,20 @@ test('高德底图返回拒绝时不绘制响应图片，并暂停请求', async
   assert.equal(status,'blocked');
   assert.equal(removed,true);
   assert.equal(decodeCalled,false);
+});
+
+test('网页设置薪酬范围时不能同时留空，可以只填上限', () => {
+  const { window } = loadBoard(readSnapshot(emptyDir));
+  const component = window.JobTrailProfile;
+  const page = { ...component.data.call({}), ...component.methods };
+  const saved = readDashboardProfile(emptyDir);
+  page.fillPreferences(saved.preferences);
+  page.salaryMode = 'range';
+  assert.match(page.invalid(true)[1],/至少填写一项/);
+  page.prefs.monthlyMaxCny = 20000;
+  assert.equal(page.invalid(true),null);
+  page.prefs.monthlyMinCny = 22000;
+  assert.match(page.invalid(true)[1],/下限不能超过上限/);
+  page.prefs.monthlyMinCny = '';
+  assert.equal(page.invalid(true),null);
 });

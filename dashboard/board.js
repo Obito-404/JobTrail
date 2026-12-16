@@ -117,7 +117,7 @@
         return this.snapshot.setup && !this.snapshot.setup.resume ? ['简历', ...this.missingPreferences] : this.missingPreferences;
       },
       missingPreferences() {
-        const labels = { locations:'工作地点', roles:'岗位方向', salary:'最低月薪', platforms:'求职平台' };
+        const labels = { locations:'工作地点', roles:'岗位方向', salary:'薪酬范围', platforms:'求职平台' };
         return Object.keys(labels).filter(id => this.snapshot.setup?.[id] === false).map(id => labels[id]);
       },
       gettingStarted() {

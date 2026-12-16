@@ -306,3 +306,78 @@ test('网页改正文保留历史投递引用和附件，阻止误投旧附件�
   assert.equal(listJobs(db,null,{},['1'])[0].matchStale,true);
   assert.throws(()=>reserveAction(db,{...submit,jobId:'2',resumeId:update.resume.id,resumeMethod:'file'}),/更新附件/);
 });
+
+test('PDF 正文提取可预览，核对保存后可继续下载和投递原 PDF', async t => {
+  const {db, directory} = fixture(t);
+  const text = 'Delivered the knowledge base';
+  const stream = 'BT /F1 12 Tf 36 760 Td (' + text + ') Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + stream.length + ' >>\nstream\n' + stream + '\nendstream',
+  ];
+  let document = '%PDF-1.4\n';
+  const offsets = objects.map((entry, i) => {
+    const offset = document.length;
+    document += (i + 1) + ' 0 obj\n' + entry + '\nendobj\n';
+    return offset;
+  });
+  const xref = document.length;
+  document += 'xref\n0 6\n0000000000 65535 f \n' + offsets.map(offset => String(offset).padStart(10,'0') + ' 00000 n \n').join('');
+  document += 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+  const file = join(directory,'source.pdf');
+  writeFileSync(file,document);
+  const original = saveResume(db,directory,{label:draft.label,facts:draft.facts,file});
+  const {origin,get,post} = await http(t,directory);
+  const url = '/api/profile/pdf-text?id=' + original.id;
+  assert.equal((await fetch(origin + url)).status,403);
+  const preview = await get(url);
+  assert.equal(preview.status,200);
+  assert.deepEqual(await preview.json(),{id:original.id,content:text,pageCount:1,unreadablePages:[]});
+  assert.equal(readProfile(db).resumes[0].content,undefined);
+  const update = await post({resume:{...draft,id:original.id,content:text,pdfDraft:true}});
+  assert.equal(update.status,200);
+  const {resume,history} = await update.json();
+  assert.equal(resume.content,text);
+  assert.equal(resume.fileOutdated,false);
+  assert.notEqual(resume.id,original.id);
+  assert.equal(history.length,2);
+  assert.equal(await (await get('/api/profile/attachment?id=' + resume.id)).text(),document);
+  assert.equal((await get(url)).status,409);
+  assert.ok(!(await (await get('/api/dashboard')).text()).includes(text));
+  saveJobs(db,[listing]);
+  assert.ok(reserveAction(db,{...submit,resumeId:resume.id,resumeMethod:'file'}).id);
+});
+
+test('薪酬可单设上限或双边界，试算和网页保存遵守同一套范围与作息校验', async t => {
+  const {db,directory}=fixture(t);
+  const {get,post,send}=await http(t,directory);
+  savePreferences(db,{platforms:['boss'],monthlyMinCny:0});
+  saveJobs(db,[
+    { ...listing, id:'low', monthlyMinCny:8000 },
+    { ...listing, id:'inside', monthlyMinCny:12000 },
+    { ...listing, id:'bound', monthlyMinCny:20000 },
+    { ...listing, id:'high', monthlyMinCny:22000 },
+    { ...listing, id:'undisclosed', monthlyMinCny:null },
+  ]);
+  const preview = await (await send('/api/profile/preview',{preferences:{monthlyMaxCny:20000}})).json();
+  assert.deepEqual(preview.after,{total:5,eligible:3,review:1,excluded:1,untracked:3});
+  assert.equal(readProfile(db).preferences.monthlyMaxCny,null);
+
+  const {versions,workScheduleLabels} = await (await get()).json();
+  assert.equal(Object.keys(workScheduleLabels).length,5);
+  assert.equal((await post({versions,preferences:{monthlyMaxCny:0}})).status,400);
+  assert.equal((await post({versions,preferences:{monthlyMinCny:21000,monthlyMaxCny:20000}})).status,400);
+  assert.equal((await post({versions,preferences:{schedule:{accepted:['single_day'],preferred:'double_weekend'}}})).status,400);
+
+  const saved = await post({versions,preferences:{monthlyMinCny:10000,monthlyMaxCny:20000}});
+  assert.equal(saved.status,200);
+  const profile = await saved.json();
+  assert.equal(profile.preferences.monthlyMaxCny,20000);
+  const updated = await (await send('/api/profile/preview',{preferences:{}})).json();
+  assert.deepEqual(updated.after,{total:5,eligible:2,review:1,excluded:2,untracked:2});
+  assert.ok(updated.jobs.find(job=>job.id==='high').reasons.includes('岗位月薪起点超出上限'));
+  assert.equal(savePreferences(db,{monthlyMinCny:0}).monthlyMaxCny,null);
+});

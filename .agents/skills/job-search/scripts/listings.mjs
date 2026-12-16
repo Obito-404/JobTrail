@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { currentResumeRow, effectivePrefs, employerKey } from './profile.mjs';
 import { defaultPrefs, timestamp } from './core.mjs';
 import { locationContext, locationFit, workplaceAddressKey } from './locations.mjs';
+import { jobWorkSchedule, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 export { workplaceAddressKey } from './locations.mjs';
 
 const companyProfileFields = [
@@ -114,6 +115,14 @@ export function saveJobs(db, inputs) {
       if (input.url != null) job.url = requiredWebUrl(input.url, '岗位原文链接');
       job.monthlyMinCny = nonnegativeInteger(job.monthlyMinCny ?? null, 'monthlyMinCny');
       job.doubleWeekend = choice(job.doubleWeekend ?? 'unknown', ['yes', 'no', 'unknown'], '岗位双休状态');
+      if (Object.hasOwn(input, 'workSchedule')) {
+        job.workSchedule = choice(input.workSchedule ?? 'unknown', [...Object.keys(workScheduleLabels), 'unknown'], '岗位作息');
+        job.doubleWeekend = job.workSchedule === 'unknown' ? 'unknown' : job.workSchedule === 'double_weekend' ? 'yes' : 'no';
+      } else if (input.doubleWeekend === 'yes') {
+        job.workSchedule = 'double_weekend';
+      } else if (input.doubleWeekend === 'no' && job.workSchedule === 'double_weekend') {
+        delete job.workSchedule;
+      }
       if (Object.hasOwn(input, 'education')) job.education = jobEducation(input.education);
       if (Object.hasOwn(input, 'companySize')) job.companySize = employeeRange(input.companySize);
       if (Object.hasOwn(input, 'address')) {
@@ -209,9 +218,11 @@ export function screen(job, prefs, matchedRole, context) {
     if (!job.location) review.push('工作地点待核实');
     else if (!prefs.locations.includes(job.location)) excluded.push('工作地点不符');
   }
-  if (prefs.monthlyMinCny > 0) {
-    if (job.monthlyMinCny === null) review.push('薪资下限待核实');
-    else if (job.monthlyMinCny < prefs.monthlyMinCny) excluded.push('薪资下限不足');
+  if (prefs.monthlyMinCny > 0 || prefs.monthlyMaxCny > 0) {
+    const floor = job.monthlyMinCny;
+    if (!Number.isSafeInteger(floor) || floor <= 0) review.push('薪资下限待核实');
+    else if (prefs.monthlyMinCny > 0 && floor < prefs.monthlyMinCny) excluded.push('薪资下限不足');
+    else if (prefs.monthlyMaxCny > 0 && floor > prefs.monthlyMaxCny) excluded.push('岗位月薪起点超出上限');
   }
   const degreeFit = educationFit(job.education, prefs.educationMax);
   if (degreeFit === 'outside') excluded.push('岗位学历高于上限');
@@ -221,9 +232,13 @@ export function screen(job, prefs, matchedRole, context) {
     if (sizeFit === 'outside') excluded.push('公司人数范围不符');
     else review.push('公司人数范围待核实');
   }
-  if (prefs.doubleWeekend === 'require') {
-    if (job.doubleWeekend === 'unknown') review.push('双休待核实');
-    else if (job.doubleWeekend === 'no') excluded.push('作息不符');
+  const { accepted, preferred } = prefs.schedule ?? normalizeWorkSchedule(null, prefs.doubleWeekend);
+  const workSchedule = jobWorkSchedule(job);
+  if (accepted.length && !accepted.includes(workSchedule)) {
+    // A legacy "no" only rules out double weekends. It cannot tell the other workweeks apart.
+    const knownNotDouble = job.doubleWeekend === 'no' && accepted.length === 1 && accepted[0] === 'double_weekend';
+    if (workSchedule !== 'unknown' || knownNotDouble) excluded.push('作息不符');
+    else review.push('作息待核实');
   }
   if (matchedRole !== undefined && !prefs.roles.includes('不限') && !prefs.roles.includes(matchedRole)) {
     excluded.push('超出已选方向');
@@ -236,7 +251,9 @@ export function screen(job, prefs, matchedRole, context) {
     companyMode: company,
     educationFit: degreeFit,
     companySizeFit: sizeFit,
-    priorityNote: prefs.doubleWeekend === 'prefer' && job.doubleWeekend === 'unknown' ? '双休待问' : null,
+    workSchedule,
+    preferredSchedule: workSchedule === preferred,
+    priorityNote: preferred && !accepted.length && workSchedule === 'unknown' ? '作息待核实' : null,
   };
 }
 
@@ -264,7 +281,7 @@ export function listJobs(db, platform, override, jobIds) {
     return (fit.companyMode === 'prefer' ? 10 : fit.companyMode === 'avoid' ? -10 : 0)
       + Number(fit.nearby) * 2 + Number(fit.preferredArea) * 2
       + Number(prefs.companySize?.mode === 'prefer' && fit.companySizeFit === 'match')
-      + Number(prefs.doubleWeekend === 'prefer' && job.doubleWeekend === 'yes')
+      + Number(fit.preferredSchedule)
       + (job.matchStale ? 0 : ({ high: 4, medium: 2, low: -2 }[job.match?.level] ?? 0));
   };
   const byDistance = prefs.maxDistanceKm != null || prefs.preferredDistanceKm != null;

@@ -131,16 +131,18 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
     ? { status: 'not_checked', message: '本次未连接浏览器', logins: {} }
     : checkLogins(ids);
   const unknownLocalData = saved.status === 'unavailable' || saved.status === 'not_checked';
-  const { monthlyMinCny, educationMax } = preferences;
+  const { monthlyMinCny, monthlyMaxCny, educationMax } = preferences;
   const missingPrefs = [
     ...(preferences.locations.length ? [] : ['工作地点']),
     ...(preferences.roles.length ? [] : ['求职方向']),
-    ...(monthlyMinCny === null ? ['薪资要求'] : []),
+    ...(monthlyMinCny === null && monthlyMaxCny == null ? ['薪酬范围'] : []),
   ];
   let salaryRequirement = '未设置';
   if (unknownLocalData) salaryRequirement = '未检查';
-  else if (monthlyMinCny === 0) salaryRequirement = '不限';
+  else if (monthlyMinCny > 0 && monthlyMaxCny > 0) salaryRequirement = `${monthlyMinCny}–${monthlyMaxCny} 元/月`;
   else if (monthlyMinCny > 0) salaryRequirement = `${monthlyMinCny} 元/月起`;
+  else if (monthlyMaxCny > 0) salaryRequirement = `${monthlyMaxCny} 元/月以内`;
+  else if (monthlyMinCny === 0) salaryRequirement = '不限';
   let educationRequirement = '未设置';
   if (unknownLocalData) educationRequirement = '未检查';
   else if (educationMax === 'any') educationRequirement = '不限';

@@ -410,3 +410,36 @@ test('看板同源操作可保存公司和会话偏好，拒绝跨域请求', as
   assert.equal((await change({action:'company',mode:'remove'})).status,200);
   assert.equal(jobs(db)[0].screen.companyMode,null);
 });
+
+test('可接受作息多选与首选排序独立，含糊描述和旧非双休标记待核实', t => {
+  const { db } = fixture(t);
+  saveJobs(db, [
+    { ...listing, id:'half', description:'工作安排为每周 5.5 天，周六上半天' },
+    { ...listing, id:'double', doubleWeekend:'yes' },
+    { ...listing, id:'alternating', description:'工作制度：大小周（大周双休、小周单休）' },
+    { ...listing, id:'single', workSchedule:'single_day' },
+    { ...listing, id:'rotating', workSchedule:'rotating' },
+    { ...listing, id:'unknown', doubleWeekend:'no', description:'暂不保证双休' },
+    { ...listing, id:'unclear', description:'双休或大小周，视项目安排' },
+  ]);
+  saveSetting(db,'preferences',{monthlyMinCny:10000,doubleWeekend:'require'});
+  assert.deepEqual(readProfile(db).preferences.schedule,{accepted:['double_weekend'],preferred:null});
+  const legacy = jobs(db);
+  assert.equal(legacy.find(job => job.id === 'unknown').screen.status,'excluded');
+
+  const choices = { accepted:['five_and_half','double_weekend'], preferred:'double_weekend' };
+  const saved = savePreferences(db,{schedule:choices});
+  assert.equal(saved.monthlyMinCny,10000);
+  assert.deepEqual(saved.schedule,{accepted:['double_weekend','five_and_half'],preferred:'double_weekend'});
+  const upcoming = jobs(db);
+  assert.deepEqual(upcoming.filter(row => row.screen.status === 'eligible').map(row => row.id),['double','half']);
+  assert.deepEqual(upcoming.filter(row => row.screen.status === 'review').map(row => row.id).sort(),['unclear','unknown']);
+  assert.equal(upcoming.find(row => row.id === 'rotating').screen.workSchedule,'rotating');
+  assert.equal(upcoming.find(row => row.id === 'half').screen.preferredSchedule,false);
+  assert.deepEqual(jobs(db,{schedule:{accepted:['alternating','single_day','rotating']}})
+    .filter(row => row.screen.status === 'eligible').map(row => row.id).sort(),['alternating','rotating','single']);
+  const preferredOnly = jobs(db,{schedule:{accepted:[],preferred:'double_weekend'}});
+  assert.equal(preferredOnly[0].id,'double');
+  assert.equal(preferredOnly.find(row => row.id === 'unknown').screen.priorityNote,'作息待核实');
+  assert.equal(preferredOnly.find(row => row.id === 'unknown').screen.status,'eligible');
+});

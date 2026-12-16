@@ -9,8 +9,8 @@
   const degrees = { any: '不限', middle_school: '初中及以下', high_school: '高中及以下', associate: '大专及以下',
     bachelor: '本科及以下', master: '硕士及以下', doctorate: '博士及以下' };
   const companyModes = { prefer: '优先推荐', avoid: '降低推荐', blocked: '黑名单' };
-  const titles = { resume: '简历', locations: '工作地点', roles: '岗位方向', monthlyMinCny: '最低月薪',
-    doubleWeekend: '双休', platforms: '求职平台', educationMax: '学历门槛', companySize: '公司人数',
+  const titles = { resume: '简历', locations: '工作地点', roles: '岗位方向', monthlyMinCny: '薪酬下限', monthlyMaxCny: '薪酬上限',
+    schedule: '作息偏好', doubleWeekend: '作息偏好', platforms: '求职平台', educationMax: '学历门槛', companySize: '公司人数',
     required: '必须条件', preferred: '优先条件', maxDistanceKm: '最大距离', preferredDistanceKm: '优先距离',
     unknownDistance: '未知距离', preferredAreas: '优先区域', excludedAreas: '排除区域', companies: '公司名单',
     followupDays: '跟进间隔', maxFollowups: '跟进次数', greeting:'招呼文案' };
@@ -73,7 +73,7 @@
       return {
         source: null, resume: emptyResume(), prefs: {}, pending: {}, salaryMode: 'unset',
         sizeMode: 'unset', sizeMin: '', sizeMax: '', editing: false, focusPane: this.initialPane || 'resume',
-        loading: false, saving: false, error: '', notice: '', conflicts: [],
+        loading: false, saving: false, extracting: false, pdfDraft: null, error: '', notice: '', conflicts: [],
         preview: null, previewError: '', previewTimer: null, previewSeq: 0, previewing: false,
         historyId: '', historical: null, historyError: '', historySeq: 0,
         degrees, companyModes, titles,
@@ -90,8 +90,13 @@
         const changes = {};
         const prefs = { ...this.prefs };
         for (const key of listFields) prefs[key] = this.tagValues(key);
-        if (this.salaryMode === 'unset') prefs.monthlyMinCny = null;
-        if (this.salaryMode === 'any') prefs.monthlyMinCny = 0;
+        if (this.salaryMode === 'range') {
+          prefs.monthlyMinCny = prefs.monthlyMinCny === '' ? null : prefs.monthlyMinCny;
+          prefs.monthlyMaxCny = prefs.monthlyMaxCny === '' ? null : prefs.monthlyMaxCny;
+        } else {
+          prefs.monthlyMinCny = this.salaryMode === 'any' ? 0 : null;
+          prefs.monthlyMaxCny = null;
+        }
         for (const key of ['maxDistanceKm','preferredDistanceKm']) if (prefs[key] === '') prefs[key] = null;
         prefs.companySize = this.sizeMode === 'unset' ? null : this.sizeMode === 'any' ? { mode:'any' }
           : { mode: this.sizeMode, minEmployees: this.sizeMin === '' ? null : this.sizeMin,
@@ -143,12 +148,37 @@
         return [p.preferredDistanceKm && p.preferredDistanceKm + ' 公里优先',
           p.maxDistanceKm && '最远 ' + p.maxDistanceKm + ' 公里'].filter(Boolean).join(' · ') || '距离不限';
       },
-      companySummary() {
-        const sizes = { prefer:'人数优先', require:'限制人数', any:'人数不限', unset:'人数未设置' };
-        return sizes[this.sizeMode] + ' · ' + this.prefs.companies.length + ' 家公司';
+      salarySummary() {
+        if (this.salaryMode === 'any') return '薪酬不限';
+        if (this.salaryMode !== 'range') return '薪酬待定';
+        const { monthlyMinCny: min, monthlyMaxCny: max } = this.prefs;
+        const lower = min > 0 ? min.toLocaleString('zh-CN') : '';
+        const upper = max > 0 ? max.toLocaleString('zh-CN') : '';
+        if (lower && upper) return lower + '–' + upper + ' 元/月';
+        if (lower) return lower + ' 元/月起';
+        return upper ? upper + ' 元/月以内' : '待填薪酬范围';
       },
+      preferredScheduleOptions() {
+        const { accepted } = this.prefs.schedule ?? { accepted: [] };
+        return Object.entries(this.source?.workScheduleLabels ?? {}).filter(([id]) => !accepted.length || accepted.includes(id));
+      },
+      companySummary() {
+        let size = this.sizeMode === 'any' ? '人数不限' : '人数未设置';
+        if (this.sizeMode === 'prefer' || this.sizeMode === 'require') {
+          const min = this.sizeMin;
+          const max = this.sizeMax;
+          const range = min !== '' && max !== '' ? min + '–' + max + ' 人'
+            : min !== '' ? min + ' 人以上' : max !== '' ? max + ' 人以内' : '';
+          size = range ? range + (this.sizeMode === 'prefer' ? '优先' : '') : '待填人数范围';
+        }
+        return size + ' · 黑名单 ' + this.prefs.companies.filter(item => item.mode === 'blocked').length + ' 家';
+      },
+      hasPdf() { return /\.pdf$/i.test(this.resume.attachment || ''); },
+      canExtractPdf() { return !this.resume.content.trim() && this.hasPdf; },
       outdated() {
-        return this.resume.fileOutdated || (this.resume.attachment && this.resume.content.trim() !== this.source.resume?.content);
+        const transcribed = this.pdfDraft && !this.pdfDraft.unreadablePages.length ? this.pdfDraft.content : null;
+        const original = transcribed ?? this.source.resume?.content ?? '';
+        return this.resume.fileOutdated || (this.resume.attachment && this.resume.content.trim() !== original);
       },
     },
     watch: {
@@ -184,11 +214,12 @@
       shortcut(event) {
         if (!this.active || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
         event.preventDefault();
-        if (this.dirty && !this.saving && !this.$el.querySelector('dialog[open]')) this.review();
+        if (this.dirty && !this.saving && !this.extracting && !this.$el.querySelector('dialog[open]')) this.review();
       },
       fill(profile) {
         this.source = profile;
         this.resume = clone(profile.resume || emptyResume());
+        this.pdfDraft = null;
         this.fillPreferences(profile.preferences);
         this.editing = !profile.resume;
         this.error = '';
@@ -198,7 +229,10 @@
       },
       fillPreferences(preferences) {
         this.prefs = clone(preferences);
-        this.salaryMode = this.prefs.monthlyMinCny == null ? 'unset' : this.prefs.monthlyMinCny === 0 ? 'any' : 'min';
+        const { monthlyMinCny: min, monthlyMaxCny: max } = this.prefs;
+        this.salaryMode = min > 0 || max > 0 ? 'range' : min === 0 ? 'any' : 'unset';
+        this.prefs.monthlyMinCny = min > 0 ? min : '';
+        this.prefs.monthlyMaxCny = max ?? '';
         this.sizeMode = this.prefs.companySize?.mode ?? 'unset';
         this.sizeMin = this.prefs.companySize?.minEmployees ?? '';
         this.sizeMax = this.prefs.companySize?.maxEmployees ?? '';
@@ -273,6 +307,7 @@
             this.source.history = data.history;
             this.source.resume = data.resume;
             this.resume = clone(data.resume);
+            this.pdfDraft = null;
             this.editing = false;
             this.schedulePreview();
           } else this.fill(data);
@@ -294,15 +329,18 @@
         catch (error) { this.error = error.message || '读取失败，请检查本地看板是否正在运行。'; }
         finally { this.loading = false; }
       },
-      showGreetings() {
-        this.focusPane='preferences';
-        this.$nextTick(()=>{
-          const section=this.$refs.greetings;
-          if (section) {
-            section.open=true;
-            section.scrollIntoView({block:'start'});
+      openPreferenceSection(key, block = 'start') {
+        this.focusPane = 'preferences';
+        this.$nextTick(() => {
+          const field = this.$refs[key];
+          for (let section = field?.closest('details'); section; section = section.parentElement?.closest('details')) {
+            section.open = true;
           }
+          field?.scrollIntoView({ block });
         });
+      },
+      showGreetings() {
+        this.openPreferenceSection('greetings');
       },
       reset() {
         if (this.dirty && !window.confirm('要撤销这次未保存的全部修改吗？')) return;
@@ -328,8 +366,10 @@
         await this.$nextTick();
         this.$refs[key]?.at(-1)?.focus();
       },
-      changeSalary() {
-        if (this.salaryMode === 'min' && !this.prefs.monthlyMinCny) this.prefs.monthlyMinCny = '';
+      changeAcceptedSchedules() {
+        const { accepted, preferred } = this.prefs.schedule;
+        this.prefs.schedule.accepted = Object.keys(this.source.workScheduleLabels).filter(id => accepted.includes(id));
+        if (accepted.length && preferred && !accepted.includes(preferred)) this.prefs.schedule.preferred = null;
       },
       insertGreeting(field) {
         const box=this.$refs.greetingText;
@@ -357,6 +397,30 @@
           this.notice = '已读入正文，请一并核对简历要点。';
         } catch { this.error = '未能读出正文，请使用 UTF-8 文本或直接粘贴。'; }
       },
+      async extractCurrentPdf() {
+        if (this.extracting || !this.canExtractPdf) return;
+        this.error = '';
+        this.notice = '';
+        this.extracting = true;
+        let draftNote;
+        try {
+          const result = await request(null, '/pdf-text?id=' + encodeURIComponent(this.resume.id));
+          if (this.resume.id !== result.id || this.resume.content.trim()) return;
+          this.pdfDraft = result;
+          this.resume.content = result.content;
+          this.editing = true;
+          this.focusPane = 'resume';
+          draftNote = result.unreadablePages.length
+            ? '已提取可读页面。第 ' + result.unreadablePages.join('、') + ' 页需对照原件补充。'
+            : '已从原件提取正文，可以编辑并保存。';
+        } catch (error) { this.error = error.message; }
+        finally { this.extracting = false; }
+        if (draftNote) {
+          await this.$nextTick();
+          this.notice = draftNote;
+          this.$refs.resumeBody?.focus();
+        }
+      },
       downloadText() {
         download(new Blob([this.resume.content], {type:'text/plain;charset=utf-8'}), (this.resume.label || '简历') + '.txt');
       },
@@ -368,11 +432,17 @@
         const p = this.prefs;
         if (!preferencesOnly && this.resumeChanged) {
           if (!this.resume.label.trim()) return ['resume','请填写简历名称。'];
-          if (!this.resume.content.trim() && (!this.resume.attachment || this.source.resume?.content)) return ['resume','请填写简历正文。'];
+          if (!this.resume.content.trim()) return ['resume','请填写简历正文。'];
           if (!this.resume.facts.some(s => s.trim())) return ['resume','请添加至少一条简历要点。'];
         }
-        if (this.salaryMode === 'min' && !(Number.isSafeInteger(p.monthlyMinCny) && p.monthlyMinCny > 0)) {
-          return ['basics','请填写正整数月薪，或选择待定或不限。'];
+        if (this.salaryMode === 'range') {
+          const min = p.monthlyMinCny;
+          const max = p.monthlyMaxCny;
+          if (min === '' && max === '') return ['salary','薪酬下限和上限至少填写一项。'];
+          if ([min,max].some(value => value !== '' && (!Number.isSafeInteger(value) || value <= 0))) {
+            return ['salary','月薪请填写大于 0 的整数。'];
+          }
+          if (min !== '' && max !== '' && min > max) return ['salary','薪酬下限不能超过上限。'];
         }
         for (const n of [p.maxDistanceKm,p.preferredDistanceKm]) {
           if (n !== '' && n != null && !(Number.isFinite(n) && n > 0)) return ['distance','距离应大于 0，留空可清除。'];
@@ -399,11 +469,12 @@
         const problem = this.invalid();
         if (problem) {
           const [key, text] = problem;
-          if (key === 'resume') this.editing = true;
-          else this.$refs[key].open = true;
-          this.focusPane = key === 'resume' ? key : 'preferences';
           this.error = text;
-          this.$nextTick(() => this.$refs[key]?.scrollIntoView({block:'center'}));
+          if (key === 'resume') {
+            this.editing = true;
+            this.focusPane = 'resume';
+            this.$nextTick(() => this.$refs.resume?.scrollIntoView({ block:'start' }));
+          } else this.openPreferenceSection(key, 'center');
           return;
         }
         if (!this.dirty) return;
@@ -419,6 +490,7 @@
         if (this.resumeChanged) {
           const { id, label, content, facts } = this.resume;
           payload.resume = { id, label, content, facts: facts.filter(s => s.trim()) };
+          if (this.pdfDraft) payload.resume.pdfDraft = true;
         }
         this.saving = true;
         try {
@@ -438,13 +510,14 @@
             <div><h1>简历与偏好</h1><p>与求职助手共用本机档案，保存后生效。</p></div>
             <div v-if="connected" class="profile-actions">
               <span class="change-count" v-if="dirty">已改 {{ updateCount }} 项</span>
-              <button type="button" class="button" v-if="dirty" :disabled="saving || loading" @click="reset">撤销修改</button>
-              <button type="button" class="button" v-if="!dirty || conflicts.length" :disabled="saving || loading" @click="load">重新读取</button>
-              <button type="button" class="button primary" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : trialChanged && !resumeChanged ? '保存为长期偏好' : '保存修改' }}</button>
+              <button type="button" class="button" v-if="dirty" :disabled="saving || loading || extracting" @click="reset">撤销修改</button>
+              <button type="button" class="button" v-if="!dirty || conflicts.length" :disabled="saving || loading || extracting" @click="load">重新读取</button>
+              <button type="button" class="button primary" :disabled="saving || loading || extracting || !dirty" @click="review">{{ saving ? '正在保存…' : trialChanged && !resumeChanged ? '保存为长期偏好' : '保存修改' }}</button>
             </div>
           </div>
           <p class="status-line" v-if="!connected">请运行「打开投递看板」后再查看或编辑档案。离线快照不包含简历。</p>
           <p class="status-line" v-else-if="loading" role="status">正在读取本地档案…</p>
+          <p class="status-line" v-else-if="extracting" role="status">正在从 PDF 读取正文…</p>
           <p class="status-line error" v-else-if="error" role="alert">{{ error }}
             <template v-if="conflicts.length">发生冲突的项目为{{ conflicts.map(k => titles[k]).join('、') }}。请保留需要的草稿，再重新读取。</template>
           </p>
@@ -472,7 +545,7 @@
           </div>
         </div>
 
-        <fieldset class="profile-layout" v-if="source" :disabled="saving || loading">
+        <fieldset class="profile-layout" v-if="source" :disabled="saving || loading || extracting">
           <article ref="resume" class="panel profile-paper" :class="{ 'pane-active': focusPane === 'resume' }">
             <div class="paper-head">
               <div class="paper-title">
@@ -487,12 +560,33 @@
               </div>
             </div>
             <div class="paper-content">
+              <div v-if="!editing" class="resume-name">{{ resume.label || '未命名简历' }}</div>
+              <div class="resume-links" v-if="resume.content || resume.attachment">
+                <button v-if="resume.content" class="profile-link" type="button" @click="downloadText">下载文本</button>
+                <button v-if="resume.attachment" class="profile-link" type="button" :title="resume.attachment" @click="downloadAttachment">
+                  {{ hasPdf ? '下载 PDF 原件' : '下载原件' }}
+                </button>
+              </div>
+              <p v-if="outdated" class="profile-help attachment-note">正文已更新。使用附件投递前，请用求职助手更新原件。</p>
+
               <template v-if="editing">
-                <label>简历名称<input v-model="resume.label" type="text" placeholder="例如  AI 应用开发"></label>
+                <label>简历名称<input v-model="resume.label" type="text" placeholder="例如 AI 应用开发"></label>
+                <div class="profile-subhead">
+                  <h3>简历正文</h3>
+                  <div class="resume-links">
+                    <button v-if="canExtractPdf" type="button" class="profile-link" @click="extractCurrentPdf">提取 PDF 正文</button>
+                    <button class="profile-link" type="button" @click="$refs.file.click()">导入 TXT / MD</button>
+                  </div>
+                  <input type="file" hidden ref="file" accept=".txt,.md" @change="importText">
+                </div>
+                <textarea ref="resumeBody" class="resume-input" rows="15" aria-label="简历正文"
+                  v-model="resume.content" placeholder="粘贴简历正文，可按工作经历、项目经历、教育经历分段"></textarea>
+                <div class="text-foot"><small>{{ resume.content.length.toLocaleString('zh-CN') }} 字符</small></div>
+
                 <div class="profile-subhead"><h3>简历要点</h3>
                   <button type="button" class="profile-link" @click="addLine(resume.facts,'facts')">＋ 添加要点</button>
                 </div>
-                <p class="profile-help">写一项做过的项目或成果，供匹配岗位和写招呼时使用。至少保留一条。</p>
+                <p class="profile-help">供岗位匹配和招呼文案使用，至少填写一条。</p>
                 <div v-for="(fact,i) in resume.facts" :key="i" class="fact-line">
                   <textarea rows="2" ref="facts" :aria-label="'简历要点 ' + (i + 1)" v-model="resume.facts[i]" placeholder="你做了什么，带来了哪些结果"></textarea>
                   <div class="fact-tools">
@@ -501,71 +595,134 @@
                     <button class="icon-action remove" type="button" @click="resume.facts.splice(i,1)" :aria-label="'移除要点 ' + (i + 1)">×</button>
                   </div>
                 </div>
-                <div class="profile-subhead">
-                  <h3>简历正文</h3>
-                  <button class="profile-link" type="button" @click="$refs.file.click()">导入 TXT / MD</button>
-                  <input type="file" hidden ref="file" accept=".txt,.md" @change="importText">
-                </div>
-                <textarea class="resume-input" rows="20" aria-label="简历正文" v-model="resume.content" placeholder="粘贴简历正文，可按工作经历、项目经历、教育经历分段"></textarea>
-                <div class="text-foot"><small>{{ resume.content.length.toLocaleString('zh-CN') }} 字符</small>
-                  <button type="button" class="profile-link" @click="editing = false">查看排版</button>
-                </div>
               </template>
               <template v-else>
-                <div class="resume-name">{{ resume.label || '未命名简历' }}</div>
-                <div class="resume-facts" v-if="resume.facts.some(f => f.trim())">
-                  <h3>简历要点</h3>
-                  <ul><li v-for="(fact,i) in resume.facts.filter(f => f.trim())" :key="i">{{ fact }}</li></ul>
-                </div>
-                <div class="profile-subhead"><h3>简历正文</h3>
-                  <button v-if="resume.content" type="button" class="profile-link" @click="downloadText">下载文本</button>
-                </div>
-                <div class="resume-text" v-if="resume.content">
+                <div class="profile-subhead"><h3>简历正文</h3></div>
+                <div v-if="resume.content" class="resume-text resume-preview" role="region" aria-label="简历正文" tabindex="0">
                   <template v-for="(line,i) in bodyLines" :key="i">
                     <h4 v-if="line.heading">{{ line.text }}</h4>
                     <p v-else>{{ line.text }}</p>
                   </template>
                 </div>
-                <p v-else class="profile-help">还没有简历正文，点击「编辑简历」补充。</p>
+                <div v-else-if="canExtractPdf" class="resume-empty">
+                  <p class="profile-help">当前简历已保存 PDF，可以把原件文字提取到编辑区。</p>
+                  <button type="button" class="button" @click="extractCurrentPdf">提取 PDF 正文</button>
+                </div>
+                <p v-else class="profile-help">点击「编辑简历」补充正文。</p>
+                <details class="resume-facts" v-if="resume.facts.some(f => f.trim())">
+                  <summary>简历要点<span>{{ resume.facts.filter(f => f.trim()).length }} 条</span></summary>
+                  <ul><li v-for="(fact,i) in resume.facts.filter(f => f.trim())" :key="i">{{ fact }}</li></ul>
+                </details>
               </template>
-              <div class="attachment" v-if="resume.attachment">
-                <button type="button" class="profile-link" @click="downloadAttachment">下载原件 · {{ resume.attachment }}</button>
-                <p v-if="outdated" class="profile-help">修改后的正文不会改写原件。通过求职助手更新附件后，才会用附件投递。</p>
-              </div>
             </div>
           </article>
 
           <aside class="panel preferences" :class="{ 'pane-active': focusPane === 'preferences' }">
-            <div class="paper-head"><h2>求职偏好</h2><span class="profile-help">可按项修改</span></div>
+            <div class="paper-head"><h2>求职偏好</h2></div>
             <details open ref="basics">
-              <summary>职位与待遇<span>{{ salaryMode === 'min' && prefs.monthlyMinCny ? prefs.monthlyMinCny.toLocaleString('zh-CN') + ' 元起' : salaryMode === 'any' ? '薪资不限' : '薪资待定' }}</span></summary>
+              <summary>岗位筛选<span>{{ salarySummary }}</span></summary>
               <div class="pref-fields">
-                <tag-field v-for="key in ['locations','roles']" :key="key" :label="titles[key]" :items="prefs[key]"
-                  :pending="pending[key]" :placeholder="key === 'locations' ? '添加城市、远程或不限' : '添加岗位方向'"
-                  @type="pending[key] = $event" @commit="commitTag(key)" @remove="prefs[key].splice($event,1)"></tag-field>
-                <p class="profile-help">输入后按回车添加，多个值可用逗号分隔。</p>
-                <div class="pref-pair salary">
-                  <label>最低月薪<select v-model="salaryMode" @change="changeSalary">
-                    <option value="unset">待定</option><option value="any">不限</option><option value="min">指定下限</option>
-                  </select></label>
-                  <label v-if="salaryMode === 'min'">金额（元 / 月）<input type="number" min="1" step="500" v-model.number="prefs.monthlyMinCny" placeholder="例如 10000"></label>
+                <section class="pref-section">
+                  <h3>岗位条件</h3>
+                  <div class="pref-pair">
+                    <tag-field v-for="key in ['locations','roles']" :key="key" :label="titles[key]" :items="prefs[key]"
+                      :pending="pending[key]" :placeholder="key === 'locations' ? '城市、远程或不限' : '例如 AI 应用开发'"
+                      @type="pending[key] = $event" @commit="commitTag(key)" @remove="prefs[key].splice($event,1)"></tag-field>
+                  </div>
+                  <div class="pref-pair job-basics-options">
+                    <label>可投岗位学历<select v-model="prefs.educationMax">
+                      <option :value="null">未设置</option><option v-for="(name,id) in degrees" :key="id" :value="id">{{ name }}</option>
+                    </select></label>
+                    <fieldset class="platform-picks">
+                      <legend>求职平台</legend>
+                      <label v-for="(name,id) in platforms" :key="id"><input type="checkbox" :value="id" v-model="prefs.platforms">{{ name }}</label>
+                    </fieldset>
+                  </div>
+                </section>
+
+                <section class="pref-section" ref="salary">
+                  <h3>薪资与作息</h3>
+                  <div class="pay-fields" :class="{ 'has-range': salaryMode === 'range' }">
+                    <label :class="{ 'pref-inline': salaryMode !== 'range' }">薪酬范围
+                      <select v-model="salaryMode" aria-label="薪酬范围设置">
+                        <option value="unset">待定</option><option value="any">不限</option><option value="range">设置范围</option>
+                      </select>
+                    </label>
+                    <template v-if="salaryMode === 'range'">
+                      <label>下限<input type="number" min="1" step="1" v-model.number="prefs.monthlyMinCny" placeholder="不限" aria-describedby="salary-help"></label>
+                      <label>上限<input type="number" min="1" step="1" v-model.number="prefs.monthlyMaxCny" placeholder="不限" aria-describedby="salary-help"></label>
+                    </template>
+                  </div>
+                  <p v-if="salaryMode === 'range'" id="salary-help" class="profile-help">单位为元/月，至少填一项。按岗位月薪起点筛选。</p>
+
+                  <fieldset class="platform-picks schedule-picks">
+                    <legend>可接受的作息<span class="profile-help" v-if="!prefs.schedule.accepted.length"> · 不限</span></legend>
+                    <label v-for="(name,id) in source.workScheduleLabels" :key="id">
+                      <input v-model="prefs.schedule.accepted" type="checkbox" :value="id" @change="changeAcceptedSchedules">{{ name }}
+                    </label>
+                  </fieldset>
+                  <label class="pref-inline">首选作息
+                    <select v-model="prefs.schedule.preferred" aria-label="首选作息">
+                      <option :value="null">无首选</option>
+                      <option v-for="[id,label] in preferredScheduleOptions" :key="id" :value="id">{{ label }}</option>
+                    </select>
+                  </label>
+                </section>
+                <div class="pref-options">
+                  <details class="pref-extra" ref="companies">
+                    <summary>公司偏好<span>{{ companySummary }}</span></summary>
+                    <div class="pref-fields">
+                      <label>公司人数<select v-model="sizeMode"><option value="unset">未设置</option><option value="any">不限</option><option value="prefer">优先考虑指定规模</option><option value="require">只看指定规模</option></select></label>
+                      <div class="pref-pair" v-if="sizeMode === 'prefer' || sizeMode === 'require'">
+                        <label>最少人数<input type="number" min="0" v-model.number="sizeMin" placeholder="不限"></label>
+                        <label>最多人数<input type="number" min="0" v-model.number="sizeMax" placeholder="不限"></label>
+                      </div>
+                      <div class="profile-subhead"><h3>公司名单</h3><button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加公司</button></div>
+                      <div class="company-line" v-for="(company,i) in prefs.companies" :key="i">
+                        <input ref="companyRows" :aria-label="'公司名称 ' + (i+1)" type="text" placeholder="公司名称" v-model="company.name">
+                        <select :aria-label="'公司偏好 ' + (i+1)" v-model="company.mode">
+                          <option v-for="(name,id) in companyModes" :key="id" :value="id">{{ name }}</option>
+                        </select>
+                        <button class="icon-action remove" :aria-label="'移除公司 ' + (i+1)" type="button" @click="prefs.companies.splice(i,1)">×</button>
+                      </div>
+                      <p class="profile-help">按公司名称或已核实的全称匹配。黑名单内的公司会被跳过。</p>
+                    </div>
+                  </details>
+                  <details class="pref-extra" ref="conditions">
+                    <summary>其他条件<span>{{ prefs.required.length }} 项必须 · {{ prefs.preferred.length }} 项优先</span></summary>
+                    <div class="pref-fields">
+                      <template v-for="key in ['required','preferred']" :key="key">
+                        <div class="profile-subhead"><h3>{{ titles[key] }}</h3>
+                          <button class="profile-link" type="button" @click="addLine(prefs[key],key)">＋ 添加{{ titles[key] }}</button>
+                        </div>
+                        <div v-for="(value,i) in prefs[key]" :key="i" class="fact-line">
+                          <textarea :ref="key" rows="2" :aria-label="titles[key] + ' ' + (i + 1)" v-model="prefs[key][i]" :placeholder="key === 'required' ? '例如 不接受外包' : '例如 自研产品优先'"></textarea>
+                          <button type="button" class="icon-action remove" :aria-label="'移除' + titles[key] + (i + 1)" @click="prefs[key].splice(i,1)">×</button>
+                        </div>
+                      </template>
+                    </div>
+                  </details>
                 </div>
-                <div class="pref-pair">
-                  <label>可投岗位学历<select v-model="prefs.educationMax">
-                    <option :value="null">未设置</option><option v-for="(name,id) in degrees" :key="id" :value="id">{{ name }}</option>
-                  </select></label>
-                  <label>双休要求<select v-model="prefs.doubleWeekend"><option value="any">不限</option><option value="prefer">双休优先</option><option value="require">必须双休</option></select></label>
-                </div>
-                <fieldset class="platform-picks">
-                  <legend>求职平台</legend>
-                  <label v-for="(name,id) in platforms" :key="id"><input type="checkbox" :value="id" v-model="prefs.platforms">{{ name }}</label>
-                </fieldset>
-                <p class="profile-help">仅影响找岗和筛选，不会开通自动投递或回复。</p>
               </div>
             </details>
-            <details ref="greetings" v-if="greetingStyle">
-              <summary>招呼文案<span>{{ greetingStyle.label }}</span></summary>
+            <details ref="distance">
+              <summary>距离与区域<span>{{ distanceSummary }}</span></summary>
               <div class="pref-fields">
+                <div class="pref-home"><span>{{ source.homeLabel || '尚未设置住址' }}</span><button class="profile-link" type="button" @click="$emit('map')">{{ source.homeLabel ? '在地图修改' : '去地图设置' }}</button></div>
+                <div class="pref-pair">
+                  <label>优先距离（公里）<input type="number" step="any" min="0" v-model.number="prefs.preferredDistanceKm" placeholder="不限"></label>
+                  <label>最大距离（公里）<input type="number" step="any" min="0" v-model.number="prefs.maxDistanceKm" placeholder="不限"></label>
+                </div>
+                <label>无法确认距离时<select v-model="prefs.unknownDistance"><option value="review">设了距离上限时待核实</option><option value="keep">保留候选</option><option value="exclude">排除岗位</option></select></label>
+                <p class="profile-help">按住址到实际工作地点的直线距离计算。清空两个距离即可取消限制。</p>
+                <tag-field v-for="key in ['preferredAreas','excludedAreas']" :key="key" :label="titles[key]" :items="prefs[key]"
+                  :pending="pending[key]" placeholder="输入区、镇或街道" @type="pending[key] = $event" @commit="commitTag(key)" @remove="prefs[key].splice($event,1)"></tag-field>
+              </div>
+            </details>
+            <details ref="communication">
+              <summary>招呼与跟进<span>{{ greetingStyle?.label }} · {{ prefs.maxFollowups === 0 ? '跟进暂停' : '最多 ' + prefs.maxFollowups + ' 次' }}</span></summary>
+              <section ref="greetings" class="pref-group pref-fields" v-if="greetingStyle">
+                <h3>招呼文案</h3>
                 <label>首次打招呼的方式
                   <select v-model="prefs.greeting.style">
                     <option v-for="style in source.greetingStyles" :key="style.id" :value="style.id">{{ style.label }}{{ style.id==='project'?'（推荐）':'' }}</option>
@@ -587,64 +744,15 @@
                   <p>{{ greetingExample }}</p>
                 </div>
                 <p class="profile-help">保存只改变首次招呼的写法。跟进会参考历史消息，避免反复发送同一段话。</p>
-              </div>
-            </details>
-            <details ref="distance">
-              <summary>距离与区域<span>{{ distanceSummary }}</span></summary>
-              <div class="pref-fields">
-                <div class="pref-home"><span>{{ source.homeLabel || '尚未设置住址' }}</span><button class="profile-link" type="button" @click="$emit('map')">{{ source.homeLabel ? '在地图修改' : '去地图设置' }}</button></div>
-                <div class="pref-pair">
-                  <label>优先距离（公里）<input type="number" step="any" min="0" v-model.number="prefs.preferredDistanceKm" placeholder="不限"></label>
-                  <label>最大距离（公里）<input type="number" step="any" min="0" v-model.number="prefs.maxDistanceKm" placeholder="不限"></label>
-                </div>
-                <label>无法确认距离时<select v-model="prefs.unknownDistance"><option value="review">设了距离上限时待核实</option><option value="keep">保留候选</option><option value="exclude">排除岗位</option></select></label>
-                <p class="profile-help">按住址到实际工作地点的直线距离计算。清空两个距离即可取消限制。</p>
-                <tag-field v-for="key in ['preferredAreas','excludedAreas']" :key="key" :label="titles[key]" :items="prefs[key]"
-                  :pending="pending[key]" placeholder="输入区、镇或街道" @type="pending[key] = $event" @commit="commitTag(key)" @remove="prefs[key].splice($event,1)"></tag-field>
-              </div>
-            </details>
-            <details ref="companies">
-              <summary>公司规模与名单<span>{{ companySummary }}</span></summary>
-              <div class="pref-fields">
-                <label>公司人数<select v-model="sizeMode"><option value="unset">未设置</option><option value="any">不限</option><option value="prefer">优先考虑指定规模</option><option value="require">只看指定规模</option></select></label>
-                <div class="pref-pair" v-if="sizeMode === 'prefer' || sizeMode === 'require'">
-                  <label>最少人数<input type="number" min="0" v-model.number="sizeMin" placeholder="不限"></label>
-                  <label>最多人数<input type="number" min="0" v-model.number="sizeMax" placeholder="不限"></label>
-                </div>
-                <div class="profile-subhead"><h3>公司名单</h3><button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加公司</button></div>
-                <div class="company-line" v-for="(company,i) in prefs.companies" :key="i">
-                  <input ref="companyRows" :aria-label="'公司名称 ' + (i+1)" type="text" placeholder="公司名称" v-model="company.name">
-                  <select :aria-label="'公司偏好 ' + (i+1)" v-model="company.mode">
-                    <option v-for="(name,id) in companyModes" :key="id" :value="id">{{ name }}</option>
-                  </select>
-                  <button class="icon-action remove" :aria-label="'移除公司 ' + (i+1)" type="button" @click="prefs.companies.splice(i,1)">×</button>
-                </div>
-                <p class="profile-help">按公司名称或已核实的全称匹配。黑名单内的公司会被跳过。</p>
-              </div>
-            </details>
-            <details ref="conditions">
-              <summary>其他筛选条件<span>{{ prefs.required.length }} 项必须 · {{ prefs.preferred.length }} 项优先</span></summary>
-              <div class="pref-fields">
-                <template v-for="key in ['required','preferred']" :key="key">
-                  <div class="profile-subhead"><h3>{{ titles[key] }}</h3>
-                    <button class="profile-link" type="button" @click="addLine(prefs[key],key)">＋ 添加{{ titles[key] }}</button>
-                  </div>
-                  <div v-for="(value,i) in prefs[key]" :key="i" class="fact-line">
-                    <textarea :ref="key" rows="2" :aria-label="titles[key] + ' ' + (i + 1)" v-model="prefs[key][i]" :placeholder="key === 'required' ? '例如 不接受外包' : '例如 自研产品优先'"></textarea>
-                    <button type="button" class="icon-action remove" :aria-label="'移除' + titles[key] + (i + 1)" @click="prefs[key].splice(i,1)">×</button>
-                  </div>
-                </template>
-              </div>
-            </details>
-            <details ref="follow">
-              <summary>HR 跟进<span>{{ prefs.maxFollowups === 0 ? '已暂停' : '间隔 ' + prefs.followupDays + ' 天 · 最多 ' + prefs.maxFollowups + ' 次' }}</span></summary>
-              <div class="pref-fields">
+              </section>
+              <section ref="follow" class="pref-group pref-fields">
+                <h3>HR 跟进</h3>
                 <div class="pref-pair">
                   <label>最少间隔（天）<input type="number" min="0" v-model.number="prefs.followupDays"></label>
                   <label>每个会话最多跟进（次）<input type="number" min="0" v-model.number="prefs.maxFollowups"></label>
                 </div>
                 <p class="profile-help">按最近一次发信时间筛选。次数设为 0 可暂停跟进。</p>
-              </div>
+              </section>
             </details>
           </aside>
         </fieldset>

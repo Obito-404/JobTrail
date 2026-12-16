@@ -12,7 +12,8 @@ import { dashboardTemplate, dataDirectory, readSnapshot, recordKey } from './sna
 import { createMapService, MapError } from './map-service.mjs';
 import { readChatDirectory } from './chat-service.mjs';
 import {
-  currentAttachment, previewPreferences, ProfileError, readDashboardProfile, readVersion, restoreVersion, saveDashboardProfile,
+  currentAttachment, previewPreferences, ProfileError, readCurrentResumePdfText, readDashboardProfile, readVersion,
+  restoreVersion, saveDashboardProfile,
 } from './profile-service.mjs';
 
 export const dashboardPort = 47680;
@@ -162,6 +163,9 @@ export function createDashboardServer(directory) {
         if (req.method === 'GET' && path === '/api/profile/chats') {
           return json(res, readChatDirectory(directory,url.searchParams.get('key')));
         }
+        if (req.method === 'GET' && path === '/api/profile/pdf-text') {
+          return json(res, await readCurrentResumePdfText(directory, url.searchParams.get('id')));
+        }
         if (req.method === 'GET' && path === '/api/profile/version') {
           return json(res, readVersion(directory, url.searchParams.get('id')));
         }
@@ -174,7 +178,10 @@ export function createDashboardServer(directory) {
           const input = await jsonBody(req, 512 * 1024);
           if (path === '/api/profile/preview') return json(res, previewPreferences(directory, input));
           if (path === '/api/profile/restore') return json(res, restoreVersion(directory, input));
-          if (path === '/api/profile') return json(res, saveDashboardProfile(directory, input));
+          if (path === '/api/profile') {
+            const pdf = input.resume?.pdfDraft === true ? await readCurrentResumePdfText(directory, input.resume.id) : null;
+            return json(res, saveDashboardProfile(directory, input, pdf));
+          }
         }
         return json(res, { error: '请从本机看板修改档案。' }, 403);
       }

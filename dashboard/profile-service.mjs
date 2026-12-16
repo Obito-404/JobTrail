@@ -8,7 +8,9 @@ import {
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { previewSelection } from '../.agents/skills/job-search/scripts/insights.mjs';
 import { jobCard } from './snapshot.mjs';
+import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
 import { greetingFields, greetingStyles } from '../.agents/skills/job-search/scripts/greetings.mjs';
+import { workScheduleLabels } from '../.agents/skills/job-search/scripts/work-schedule.mjs';
 
 export class ProfileError extends Error {
   constructor(message, status = 400, conflicts = []) {
@@ -54,7 +56,7 @@ function view(db, directory) {
   const preferences = effectivePrefs(db);
   const versions = Object.fromEntries(Object.entries(preferences)
     .map(([key, value]) => [key, digest(JSON.stringify(value))]));
-  return { resume, history: resumeVersions(db), preferences, versions, greetingFields, greetingStyles,
+  return { resume, history: resumeVersions(db), preferences, versions, greetingFields, greetingStyles, workScheduleLabels,
     homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
 }
 
@@ -130,23 +132,25 @@ function validatedPreferences(db, changes) {
   return effectivePrefs(db, changes);
 }
 
-function revisedResume(db, input) {
-  onlyKeys(input, ['id','content','label','facts']);
+function revisedResume(db, input, fromPdf) {
+  onlyKeys(input, ['id','content','label','facts','pdfDraft']);
   if (typeof input.content !== 'string') throw new ProfileError('请填写简历正文。');
   const previous = currentResumeRow(db);
   const original = previous ? JSON.parse(previous.body) : {};
   const content = input.content.trim();
-  if (!content && (original.content || !original.file)) throw new ProfileError('请保留简历正文。');
-  const next = resumeText({ ...input, content: content || null });
+  if (!content) throw new ProfileError('请保留简历正文。');
+  const next = resumeText({ ...input, content });
   if (original.file) {
     // The file path must always come from the active local record, never the browser.
     for (const key of ['file','originalName','sha256']) next[key] = original[key];
-    if (original.fileOutdated || (original.content ?? '') !== content) next.fileOutdated = true;
+    // A checked transcription of the original file can still use that attachment.
+    const matchesAttachment = fromPdf?.id === previous?.id && !fromPdf.unreadablePages.length && fromPdf.content === content;
+    if (original.fileOutdated || (original.content !== content && !matchesAttachment)) next.fileOutdated = true;
   }
   return next;
 }
 
-export function saveDashboardProfile(directory, input) {
+export function saveDashboardProfile(directory, input, fromPdf = null) {
   onlyKeys(input, ['resume','preferences','versions']);
   const fields = Object.keys(defaultPrefs);
   const changes = input.preferences === undefined ? {} : input.preferences;
@@ -165,7 +169,7 @@ export function saveDashboardProfile(directory, input) {
       let prefs, resume;
       try {
         if (keys.length) prefs = validatedPreferences(db, changes);
-        if (input.resume) resume = revisedResume(db, input.resume);
+        if (input.resume) resume = revisedResume(db, input.resume, fromPdf);
       } catch (error) {
         if (error.code || error instanceof TypeError) throw new ProfileError('请检查档案内容和选项格式。');
         throw new ProfileError(error.message);
@@ -190,4 +194,14 @@ export function currentAttachment(directory, id, { history = false } = {}) {
     if (digest(bytes) !== record.sha256) throw new ProfileError('附件校验没有通过。', 409);
     return bytes;
   } finally { db?.close(); }
+}
+
+export async function readCurrentResumePdfText(directory, id) {
+  const bytes = currentAttachment(directory, id);
+  try {
+    return { id, ...await extractPdfText(bytes) };
+  } catch (error) {
+    if (error instanceof ResumePdfError) throw new ProfileError(error.message);
+    throw error;
+  }
 }

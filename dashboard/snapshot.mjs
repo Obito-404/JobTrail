@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { workScheduleLabels } from '../.agents/skills/job-search/scripts/work-schedule.mjs';
 import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -64,6 +65,7 @@ export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
     city: job.location ?? null, url: publicJobUrl(job.url, job.platform, job.id),
     availability: job.availability?.status ?? 'unknown', eligible: job.screen.status === 'eligible',
     salary: job.salaryLabel || (job.monthlyMinCny ? job.monthlyMinCny + ' 元起' : null),
+    workSchedule: workScheduleLabels[job.screen.workSchedule] ?? job.screen.priorityNote,
     match: job.matchStale ? null : job.match?.level ?? null,
     favoriteAt: job.favoriteAt ?? null, blocked: job.screen.companyMode === 'blocked',
     status: job.screen.status, reasons: job.screen.reasons, distanceKm: job.screen.distanceKm,
@@ -189,7 +191,7 @@ function buildSnapshot(db) {
     generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
     platformStats, records, events,
     setup: { resume: Boolean(currentResumeRow(db)), locations: !!prefs.locations.length,
-      roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null, platforms: !!prefs.platforms.length },
+      roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null || prefs.monthlyMaxCny != null, platforms: !!prefs.platforms.length },
     workplaceJobs: selection.map(row => ({ ...jobCard(row), places: workplacePlaces(row.job) })),
     ...buildInsights(db, savedJobs, pipeline, actions, prefs, now, selection),
   };
