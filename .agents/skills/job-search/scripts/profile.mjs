@@ -2,9 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { normalizeGreeting } from './greetings.mjs';
-import { choice, companySizePreference, defaultPrefs, educationChoices, nonnegativeInteger, platformId, requiredString, saveSetting, setting, stringList, transaction } from './core.mjs';
-
-import { legacyWeekendMode, normalizeWorkSchedule } from './work-schedule.mjs';
+import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, nonnegativeInteger, platformId, requiredString, saveSetting, setting, stringList, transaction } from './core.mjs';
+import { platforms } from './platforms.mjs';
+import { legacyWeekendMode, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 
 const activeResumeSetting = 'activeResumeId';
 
@@ -21,7 +21,7 @@ export function currentResumeRow(db) {
   return versions.find(version => hasResumeDocument(JSON.parse(version.body))) ?? versions[0] ?? null;
 }
 
-export function readProfile(db) {
+export function readProfile(db, override) {
   const row = currentResumeRow(db);
   const resumes = [];
   if (row) {
@@ -29,8 +29,10 @@ export function readProfile(db) {
     delete resume.online;
     resumes.push({ ...resume, id: row.id });
   }
+  const preferences = effectivePrefs(db);
   return {
-    preferences: effectivePrefs(db),
+    preferences,
+    search: describeSearch(override ? effectivePrefs(db, override) : preferences),
     applyGrants: setting(db, 'applyGrants', []),
     replyGrants: setting(db, 'replyGrants', []),
     homeConfigured: Boolean(setting(db, 'dashboardHome', null)),
@@ -110,6 +112,32 @@ export function effectivePrefs(db, override) {
     prefs.greeting = { ...saved.greeting, ...override.greeting };
   }
   return normalizePrefs(prefs);
+}
+
+export function describeSearch(prefs) {
+  const { locations, roles, monthlyMinCny: min, monthlyMaxCny: max, schedule, educationMax } = prefs;
+  let salary = '';
+  if (min > 0 && max > 0) salary = `${min}–${max} 元/月`;
+  else if (min > 0) salary = `${min} 元/月起`;
+  else if (max > 0) salary = `${max} 元/月以内`;
+  else if (min === 0) salary = '薪酬不限';
+  return {
+    summary: [
+      locations.includes('不限') ? '地点不限' : locations.join('、'),
+      roles.includes('不限') ? '方向不限' : roles.join('、'),
+      salary,
+      schedule.accepted.map(id => workScheduleLabels[id]).join('或'),
+      schedule.preferred && `${workScheduleLabels[schedule.preferred]}优先`,
+      educationMax && educationMax !== 'any' && `${educationLabels[educationMax]}及以下`,
+      prefs.platforms.map(id => platforms[id].name).join('、'),
+    ].filter(Boolean).join(' · '),
+    missing: [
+      !locations.length && '工作地点',
+      !roles.length && '求职方向',
+      !salary && '薪酬范围',
+      !prefs.platforms.length && '求职平台',
+    ].filter(Boolean),
+  };
 }
 
 export function savePreferences(db, changes) {

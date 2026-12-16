@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDashboardServer } from '../dashboard/serve.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
@@ -65,6 +67,59 @@ test('实时试算只读所选平台，区分已跟踪和未知条件，返回�
   assert.equal(empty.after.total,0);
   assert.equal(readProfile(db).preferences.monthlyMinCny,10000);
   assert.deepEqual(readProfile(db).preferences.platforms,['boss']);
+});
+
+test('本轮搜岗与网页共用初筛，临时调整和跨会话保存分别生效', async t => {
+  const { db, directory } = fixture(t);
+  const { get, send } = await http(t, directory);
+  const script = fileURLToPath(new URL('../.agents/skills/job-search/scripts/jobs.mjs', import.meta.url));
+  function cli(command, input, ...options) {
+    const args = [script, command, '--data-dir', directory, ...options];
+    if (input !== undefined) args.push('--input', '-');
+    return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', ...args], {
+      input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
+    }));
+  }
+
+  assert.deepEqual(cli('profile').search.missing, ['工作地点', '求职方向', '薪酬范围']);
+  cli('prefs-save', { locations: ['东莞'], roles: ['AI 应用'], platforms: ['boss'], monthlyMinCny: 10000,
+    monthlyMaxCny: 18000, schedule: { accepted: ['double_weekend', 'five_and_half'] } });
+  saveJobs(db, [
+    { ...listing, id: 'dongguan', location: '东莞', workSchedule: 'double_weekend' },
+    { ...listing, id: 'shenzhen', workSchedule: 'five_and_half' },
+    { ...listing, id: 'review' },
+    { ...listing, id: 'excluded', location: '广州', workSchedule: 'double_weekend' },
+  ]);
+  const original = cli('profile');
+  assert.deepEqual(original.search.missing, []);
+  assert.match(original.search.summary, /东莞.*AI 应用.*10000–18000 元\/月.*双休.*5\.5 天.*BOSS/);
+
+  const temporary = { locations: ['东莞', '深圳'] };
+  const round = cli('profile', temporary);
+  assert.match(round.search.summary, /东莞、深圳/);
+  assert.deepEqual(round.preferences.locations, ['东莞']);
+  const jobs = cli('jobs', temporary, '--platform', 'boss');
+  assert.deepEqual(Object.fromEntries(jobs.map(job => [job.id, job.screen.status])), {
+    dongguan: 'eligible', shenzhen: 'eligible', review: 'review', excluded: 'excluded',
+  });
+  assert.deepEqual(jobs.find(job => job.id === 'review').screen.reasons, ['作息待核实']);
+
+  const trial = await (await send('/api/profile/preview', { preferences: temporary })).json();
+  assert.deepEqual(trial.search, round.search);
+  assert.deepEqual(trial.exclusions, [{ reason: '工作地点不符', count: 1 }]);
+  const { before, after, search, exclusions } = trial;
+  assert.deepEqual(cli('prefs-preview', temporary), { before, after, search, exclusions });
+  assert.deepEqual(cli('profile').search, original.search);
+  assert.deepEqual((await (await get()).json()).search, original.search);
+
+  cli('prefs-save', temporary);
+  const saved = await (await get()).json();
+  assert.deepEqual(saved.search, round.search);
+  const updated = await send('/api/profile', { preferences: { locations: ['深圳'] }, versions: saved.versions });
+  assert.equal(updated.status, 200);
+  const next = cli('profile');
+  assert.deepEqual(next.preferences.locations, ['深圳']);
+  assert.deepEqual(next.search, (await updated.json()).search);
 });
 
 test('网页收藏与屏蔽独立生效，取消后保留历史，拒绝外站和错误公司',async t=>{

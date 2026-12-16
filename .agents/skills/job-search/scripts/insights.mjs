@@ -1,6 +1,6 @@
 import { chinaDate, setting } from './core.mjs';
 import { listActions } from './history.mjs';
-import { effectivePrefs } from './profile.mjs';
+import { describeSearch, effectivePrefs } from './profile.mjs';
 import { listJobs } from './listings.mjs';
 import { listPipeline } from './progress.mjs';
 import { jobKey, repairQueue } from './repair.mjs';
@@ -77,7 +77,16 @@ export function previewSelection(db, changes) {
   const current = selectJobs(listJobs(db, null, {}, []), pipeline, effectivePrefs(db), now);
   const rows = Object.keys(changes).length
     ? selectJobs(listJobs(db, null, changes, []), pipeline, prefs, now) : current;
-  return { before: counts(current), after: counts(rows), rows: rows.filter(row => row.inScope) };
+  const scoped = rows.filter(row => row.inScope);
+  const excluded = new Map();
+  for (const { job: { screen } } of scoped) {
+    if (screen.status !== 'excluded') continue;
+    const [reason] = screen.reasons;
+    excluded.set(reason, (excluded.get(reason) ?? 0) + 1);
+  }
+  const exclusions = [...excluded].map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason, 'zh-CN'));
+  return { before: counts(current), after: counts(scoped), rows: scoped, search: describeSearch(prefs), exclusions };
 }
 
 export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePrefs(db), now = new Date(),

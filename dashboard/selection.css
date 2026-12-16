@@ -55,6 +55,8 @@
   gap: 4px 16px; padding: 7px 15px; margin-top: 12px; font-size: 13px; justify-content: space-between;
 }
 .trial-strip > div { gap: 3px 16px; flex: 1; }
+.trial-criteria { flex-basis: 100%; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.trial-criteria b { margin-inline-end: 8px; }
 .trial-strip strong { color: var(--accent); font-size: 15px; }
 .trial-strip span { white-space: normal; }
 .trial-strip .profile-link { text-decoration: underline; text-underline-offset: 3px; }

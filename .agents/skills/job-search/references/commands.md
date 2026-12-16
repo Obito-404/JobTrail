@@ -5,9 +5,9 @@
 | 命令 | 用途与输入 |
 |---|---|
 | `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘、猎聘和智联招聘。登录检测范围与实际搜岗、投递范围分开。可重复传入 `--platform` 限定范围。 |
-| `profile` | 从同一本地数据库读取当前简历、偏好、`applyGrants` 和 `replyGrants`。`resumes` 返回当前一份或空列表。 |
+| `profile [--input file.json]` | 读取当前简历、长期偏好和授权。`resumes` 返回当前一份或空列表。`search` 是本轮条件摘要和缺项，可用 `--input` 临时覆盖。 |
 | `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
-| `prefs-preview` | 对本地已收录岗位试算。输入格式同 `prefs-save`，返回修改前后的初筛数量，不保存。 |
+| `prefs-preview` | 只读试算本地岗位。返回本轮条件、修改前后数量和主要排除原因。输入格式同 `prefs-save`。 |
 | `resume-text` | 读取当前简历正文，或从当前 PDF 原件提取文字。传 `{"file":"PDF 的绝对路径"}` 可先提取新文件。结果供核对和编辑，未读出文字的页码在 `unreadablePages`。 |
 | `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
 | `resume-versions`、`resume-restore` | 列出本地历史版本、预览指定内容，或确认后切换唯一的当前简历。 |
@@ -54,6 +54,12 @@
 
 `favorite-save` 输入如 `{"platform":"boss","id":"岗位ID","company":"某科技有限公司","favorite":true}`。取消时将 `favorite` 设为 `false`。公司名可选，用于防止误改更换了公司的岗位。`favorites` 按收藏时间倒序返回，支持 `jobs` 的平台、岗位和临时偏好参数。收藏包含未选平台和已屏蔽岗位，筛选时仍需遵守本轮范围。收藏和屏蔽互相独立，不改变采集日期或历史投递。
 
+## 本轮搜岗条件
+
+1. 开始搜岗前读 `profile`。档案缺省平台为前程无忧。用户点名的平台写入本轮 `platforms`。先用已存和本轮提供的信息，只有缺少无法开展查询的条件时才集中问缺的项。有明确公司、岗位或链接时按已知范围继续。薪酬待定时带上「薪酬待定」并继续搜。
+2. 临时调整以本轮条件为基础。比如已选东莞，用户说「这次也看深圳」，用 `{"locations":["东莞","深圳"]}` 作为覆盖。明确要长期修改时，从最新的 `profile.preferences` 合并指定字段，经 `prefs-save` 保存后重读档案。网页保存后也重读档案。
+3. 用 `profile --input` 核对覆盖，显示 `search.summary` 的关键条件和本轮其他明确要求，条件可用时直接开始。`search.missing` 列的是待补字段，`preferences` 仍是持久化的值。给 `jobs --input` 及授权投递的 `reserve.override` 传这轮同一份覆盖。查询本轮结果时，用对应的 `--platform` 和观察到的 `--job` ID 限定范围。
+
 ## 匹配分析
 
 用当前模型结合 JD 和已确认的简历事实，对进入候选的岗位调用 `match-save`。输入为数组，例如
@@ -62,7 +68,9 @@
 [{"platform":"boss","id":"岗位ID","resumeId":"当前简历ID","role":"AI 应用","level":"high","strengths":["有知识库部署经验"],"gaps":["需确认出差频率"],"reason":"岗位要求内部知识库上线，简历中有同类项目。","advice":"优先考虑"}]
 ```
 
-`level` 可取 `high`、`medium`、`low`。只记录可以说明的依据，缺少优势可传空列表。简历、职责或关键偏好变化后检查 `matchStale`，过期结果不参与排序。匹配度不覆盖硬条件或用户授权范围。岗位页明确显示有效性时，在 `jobs-save` 传入 `availability`，含 `status`（`open`、`closed`、`unknown`）、`checkedAt` 与 `evidence`。详情、公司资料和坐标分别记录核对时间。
+`level` 可取 `high`、`medium`、`low`。只记录可以说明的依据，缺少优势可传空列表。简历、职责或关键偏好变化后检查 `matchStale`，过期结果重新评估。匹配度不覆盖硬条件或用户授权范围。岗位页明确显示有效性时，在 `jobs-save` 传入 `availability`，含 `status`（`open`、`closed`、`unknown`）、`checkedAt` 与 `evidence`。核实下架时更新有效性并保留历史动作。详情、公司资料和坐标分别记录核对时间。
+
+临时改了岗位方向或文字条件时，用当前模型当轮核对并展示，`match-save` 用于按长期方向和文字条件核实的结果。按 `screen.status` 区分通过初筛、待核实和排除。候选给连续编号，附岗位、公司、薪资、工作地点、原链接和一条实际匹配依据。用户说「看第 2 个」时沿用刚展示的编号。有硬条件待核实的候选按 `screen.reasons` 标注，已排除的岗位只在用户需要时列明。数量不足时，用本轮观察到的岗位说明主要排除原因和待核实项。可核实的离家直线距离有助于选择时一并展示。
 
 ## 备份与恢复
 
@@ -86,7 +94,7 @@
 
 ## 偏好与档案
 
-`prefs-preview` 可传 `{"monthlyMinCny":12000}`，比较 `before` 和 `after`。每组 `total` 是所选平台的本地岗位数，等于 `eligible`（通过）、`review`（待核实）和 `excluded`（排除）之和。`untracked` 是通过初筛且无同平台同岗位进展的子集。网页「仅本次筛选」只在当前页面试用，收藏可单独保存。「保存为长期偏好」供后续对话读取。
+`prefs-preview` 可传 `{"monthlyMinCny":12000}`，比较 `before` 和 `after`。每组 `total` 是所选平台的本地岗位数，等于 `eligible`（通过）、`review`（待核实）和 `excluded`（排除）之和。`untracked` 是通过初筛且无同平台同岗位进展的子集。`exclusions` 按每个已排除岗位的首条原因计数。网页「简历与偏好」显示已保存条件或本次试算的条件。点击「仅本次筛选」在当前页面试用，收藏可单独保存。「保存为长期偏好」供后续对话读取。
 
 `resume-versions` 默认列出名称、日期和当前标记，传 `{"id":"旧版ID"}` 预览正文和要点。用户核对并确认后，给 `resume-restore` 传 `{"id":"旧版ID","currentId":"预览时的当前ID","confirm":true}`。仅切换当前引用，保留各版本与既有投递记录。投递前读取当前版本，旧聊天缓存的简历 ID 可能已经失效。
 

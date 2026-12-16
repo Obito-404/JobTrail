@@ -125,6 +125,11 @@
         return text.replace(/\{([^{}]+)\}/gu,(raw,key)=>Object.hasOwn(demo,key)?demo[key]:raw);
       },
       trialChanged() { return Boolean(this.screeningInput && this.screeningInput !== '{}'); },
+      criteria() {
+        if (!this.source) return null;
+        const trial = this.trialChanged && !this.previewing && !this.previewError && this.preview?.search;
+        return trial ? { ...trial, label: '本次试算' } : { ...this.source.search, label: '已保存条件' };
+      },
       trialJobs() {
         const marks = new Map((this.jobs || []).map(j => [j.platform + '/' + j.id, j.favoriteAt]));
         return (this.preview?.jobs ?? []).map(job => ({ ...job, favoriteAt: marks.get(job.platform + '/' + job.id) }));
@@ -263,7 +268,7 @@
         this.$refs.trial.close();
         const { followupDays, maxFollowups, greeting } = this.prefs;
         this.fillPreferences({ ...this.source.preferences, followupDays, maxFollowups, greeting });
-        this.notice = '已结束本次筛选，长期偏好未变。';
+        this.notice = '已退出本次试算，正在显示已保存的条件。';
       },
       versionLabel(item) {
         return (item.current ? '当前 · ' : '') + versionDate.format(new Date(item.createdAt)) + ' · ' + item.label;
@@ -527,6 +532,10 @@
               :aria-pressed="focusPane === id" @click="focusPane = id">{{ title }}</button>
           </div>
           <div class="trial-strip" :class="{ 'on-resume': focusPane === 'resume' }" v-if="source">
+            <p v-if="criteria" class="trial-criteria">
+              <b>{{ criteria.label }}</b>{{ criteria.summary || '尚未设置' }}
+              <span v-if="criteria.missing?.length"> · 待补 {{ criteria.missing.join('、') }}</span>
+            </p>
             <div aria-live="polite">
               <span v-if="previewError">{{ previewError }}</span>
               <span v-else-if="previewing || !preview">正在试算本地岗位…</span>
@@ -538,6 +547,9 @@
                 <span>其中未跟踪 {{ preview.after.untracked }}</span>
                 <span>待核实 {{ preview.after.review }}</span>
                 <span>已排除 {{ preview.after.excluded }}</span>
+                <span v-if="!preview.after.eligible && preview.exclusions?.length">
+                  主要排除原因 {{ preview.exclusions.slice(0,2).map(item => item.reason + ' ' + item.count + ' 个').join('、') }}
+                </span>
               </template>
             </div>
             <button class="profile-link" v-if="jobs.length" type="button" :disabled="previewing || !preview || !!previewError || !prefs.platforms.length || saving"

@@ -7,6 +7,7 @@ import {
   resumeText, resumeVersion, resumeVersions, restoreResume, saveSetting, setting, transaction,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { previewSelection } from '../.agents/skills/job-search/scripts/insights.mjs';
+import { describeSearch } from '../.agents/skills/job-search/scripts/profile.mjs';
 import { jobCard } from './snapshot.mjs';
 import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
 import { greetingFields, greetingStyles } from '../.agents/skills/job-search/scripts/greetings.mjs';
@@ -56,7 +57,7 @@ function view(db, directory) {
   const preferences = effectivePrefs(db);
   const versions = Object.fromEntries(Object.entries(preferences)
     .map(([key, value]) => [key, digest(JSON.stringify(value))]));
-  return { resume, history: resumeVersions(db), preferences, versions, greetingFields, greetingStyles, workScheduleLabels,
+  return { resume, history: resumeVersions(db), preferences, search: describeSearch(preferences), versions, greetingFields, greetingStyles, workScheduleLabels,
     homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
 }
 
@@ -100,8 +101,8 @@ export function previewPreferences(directory, input) {
     } catch (error) {
       throw new ProfileError(error.code || error instanceof TypeError ? '请检查偏好格式。' : error.message);
     }
-    const { before, after, rows } = previewSelection(db, input.preferences);
-    return { before, after, jobs: rows.map(jobCard) };
+    const { before, after, rows, search, exclusions } = previewSelection(db, input.preferences);
+    return { before, after, search, exclusions, jobs: rows.map(jobCard) };
   } finally { db?.close(); }
 }
 

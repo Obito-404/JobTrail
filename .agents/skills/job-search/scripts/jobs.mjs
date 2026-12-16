@@ -82,7 +82,11 @@ async function main() {
   const [platform] = selected;
   try {
     switch (command) {
-      case 'profile': return readProfile(db);
+      case 'profile': {
+        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('本轮条件应为 JSON 对象');
+        db?.exec('BEGIN');
+        return readProfile(db, values.input ? input : undefined);
+      }
       case 'greeting-draft': return greetingDraft(db,input);
       case 'chat-save': return saveChat(db,input);
       case 'chats': {
@@ -91,8 +95,9 @@ async function main() {
           .map(({messages,...meta})=>values.thread ? {...meta,messages} : meta);
       }
       case 'prefs-preview': {
-        const { before, after } = previewSelection(db, input);
-        return { before, after };
+        db?.exec('BEGIN');
+        const { before, after, search, exclusions } = previewSelection(db, input);
+        return { before, after, search, exclusions };
       }
       case 'favorites': return listJobs(db, platform, input, values.job ?? []).filter(job => job.favoriteAt)
         .sort((a,b) => b.favoriteAt.localeCompare(a.favoriteAt));
