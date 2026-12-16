@@ -16,7 +16,7 @@
 .selection .table-tabs { flex-wrap: wrap; row-gap: 0; }
 .selection .table-tabs button { padding-block: 13px 10px; font-size: 14px; }
 .selection .table-tabs span { font: 530 14px var(--font-mono); margin-left: 4px; }
-.records-panel .workload { margin: 10px 13px 0; }
+.records-panel .workload { margin: 0 18px 16px; }
 .outcome-numbers, .analysis-controls, .selection-filters, .selection-actions, .trial-strip, .trial-strip > div {
   display: flex; align-items: center; flex-wrap: wrap;
 }

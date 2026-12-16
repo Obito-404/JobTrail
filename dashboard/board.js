@@ -1,15 +1,34 @@
 (() => {
   'use strict';
   const stages = { waiting: '待 HR 回复', talking: '沟通中', interview: '面试邀约', rejected: '明确拒绝', unknown: '进展待核实' };
+  const flags = {
+    read: '已读未回', reply: '来信待查看', followup: '可跟进', missing: '缺少详情',
+    closed: '已下架', stopped: '已停止跟进', blocked: '已屏蔽公司',
+  };
+  const recordActions = { sent: '已发简历', contact_only: '只开聊', other: '其他记录' };
   const actions = { apply: '正式投递', resume_sent: '会话发简历', contact: '主动开聊', message: '发消息' };
   const results = { verified: '已确认', pending: '提交待核实', failed: '未成功' };
   const fallbackPlatforms = { '51job': '前程无忧', boss: 'BOSS 直聘', liepin: '猎聘', zhaopin: '智联招聘' };
   const defaults = { savedJobs: 0, records: [], events: [], workplaceJobs: [], latest: {}, platformStats: {} };
-  const filters = () => ({ query: '', platform: '', city: '', stage: '', kind: '', result: '', order: 'recent' });
+  const filters = () => ({ query: '', platform: '', city: '', stage: '', flag: '', kind: '', result: '', order: 'recent' });
   const number = new Intl.NumberFormat('zh-CN');
   const wall = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
   const hasResume = record => Boolean(record.applied || record.resumeSent);
   const contactOnly = record => record.contacted && !hasResume(record);
+  // A record can have several confirmed actions. Use one category for the list and keep each event in the history.
+  const actionGroup = row => hasResume(row) ? 'sent' : row.contacted ? 'contact_only' : 'other';
+  const marked = (row, flag) => {
+    switch (flag) {
+      case 'read': return row.read === true;
+      case 'reply': return row.needsReply;
+      case 'followup': return row.followupReady;
+      case 'missing': return !row.hasDetail && row.availability !== 'closed';
+      case 'closed': return row.availability === 'closed';
+      case 'stopped': return row.stopped;
+      case 'blocked': return row.companyMode === 'blocked';
+      default: return false;
+    }
+  };
   const requestedView = () => location.hash === '#greetings' ? 'profile' : ['profile','analysis','nearby','jobs','records'].includes(location.hash?.slice(1))
     ? location.hash.slice(1) : 'progress';
 
@@ -57,7 +76,7 @@
         connected: location.protocol !== 'file:', loadError: '', refreshing: false, menuOpen: false, mobilePane: 'agenda',
         navigation, period: 14, pointIndex: null, spotlightPlatform: '',
         view: requestedView(), draftOpen: false, mode: 'records', filters: filters(), page: 0, pageSize: 20,
-        stages, results, detailItem: null, detailMode: 'records',
+        stages, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
         task: '', jobScope: 'eligible', listingNotice: '', initialPane: 'resume',
         dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
@@ -150,13 +169,7 @@
         const all = [...this.snapshot.records, ...this.snapshot.events].map(row => row.city).filter(Boolean);
         return [...new Set(all)].sort((a,b) => a.localeCompare(b, 'zh-CN'));
       },
-      kindOptions() {
-        if (this.mode === 'events') return Object.entries(actions);
-        return [
-          ['sent', '已发简历'], ['contact_only', '只开聊'], ['conversation', '仅开聊或会话发简历'],
-          ...Object.entries(actions).filter(([id]) => id !== 'message'),
-        ];
-      },
+      kindOptions() { return Object.entries(this.mode === 'events' ? actions : recordActions); },
       rows() {
         const f = this.filters;
         const query = f.query.trim().toLocaleLowerCase();
@@ -165,15 +178,9 @@
           if (f.city && (row.city ?? '?') !== f.city) return false;
           if (query && ![row.company, row.title].join(' ').toLocaleLowerCase().includes(query)) return false;
           if (this.mode === 'events') return (!f.kind || row.kind === f.kind) && (!f.result || row.result === f.result);
-          const checks = { read: row.read === true, reply: row.needsReply, followup: row.followupReady,
-            missing: !row.hasDetail && row.availability !== 'closed', closed: row.availability === 'closed',
-            stopped: row.stopped, blocked: row.companyMode === 'blocked' };
-          if (f.stage && !(Object.hasOwn(checks, f.stage) ? checks[f.stage] : row.stage === f.stage)) return false;
-          if (f.kind === 'sent') return hasResume(row);
-          if (f.kind === 'contact_only') return contactOnly(row);
-          if (f.kind === 'conversation') return !row.applied && (row.contacted || row.resumeSent);
-          const flag = { apply: 'applied', resume_sent: 'resumeSent', contact: 'contacted' }[f.kind];
-          return !flag || row[flag];
+          if (f.stage && (row.stage || 'unknown') !== f.stage) return false;
+          if (f.flag && !marked(row, f.flag)) return false;
+          return !f.kind || actionGroup(row) === f.kind;
         });
         const direction = f.order === 'recent' ? -1 : 1;
         return items.sort((a,b) => {
@@ -292,12 +299,21 @@
         return (row.recruiter || 'HR') + ' 来信 ' + this.pretty(row.lastInboundAt);
       },
       showWork(stage = '', kind = '', platform = '') {
-        this.filters = this.view === 'records' && this.mode === 'records'
-          ? { ...this.filters, stage: this.filters.stage === stage ? '' : stage }
-          : { ...filters(), stage, kind, platform };
+        const flag = Object.hasOwn(flags, stage) ? stage : '';
+        if (this.view === 'records' && this.mode === 'records') {
+          const field = flag ? 'flag' : 'stage';
+          this.filters[field] = this.filters[field] === stage ? '' : stage;
+        } else {
+          this.filters = { ...filters(), stage: flag ? '' : stage, flag, kind, platform };
+          this.moreFilters = false;
+        }
         this.mode = 'records';
         this.page = 0;
         this.chooseView('records');
+      },
+      chooseFlag(flag) {
+        this.filters.flag = this.filters.flag === flag ? '' : flag;
+        this.page = 0;
       },
       async changeListing(job, action) {
         if (this.saving || !job) return;
@@ -339,7 +355,13 @@
       pretty(value) { return value ? wall.format(new Date(value)) : '日期未记录'; },
       formatDate(date, time) { return time ? this.pretty(time) : date ?? '日期未记录'; },
       eventKind(row) { return row.followup ? '发消息，跟进' : actions[row.kind] ?? row.kind; },
-      contact(row) {
+      contact(row) { return recordActions[actionGroup(row)]; },
+      recordFlag(row) {
+        if (this.filters.flag && marked(row, this.filters.flag)) return this.filters.flag;
+        return ['reply','read','followup','closed','blocked','stopped'].find(flag => marked(row,flag));
+      },
+      recordFlags(row) { return Object.keys(flags).filter(flag => marked(row, flag)).map(flag => flags[flag]); },
+      actionDetails(row) {
         return [row.applied && '正式投递', row.resumeSent && '会话发简历', row.contacted && '主动开聊'].filter(Boolean).join(' / ') || '暂无动作记录';
       },
       dates(row) { return this.mode === 'records' ? [row.lastDay,row.lastAt] : [row.date,row.at]; },
@@ -349,11 +371,12 @@
       chooseMode(mode) {
         if (mode === this.mode) return;
         this.mode = mode;
-        Object.assign(this.filters, { kind: '', stage: '', result: '', order: 'recent' });
+        this.moreFilters = false;
+        Object.assign(this.filters, { kind: '', stage: '', flag: '', result: '', order: 'recent' });
         this.page = 0;
       },
-      showPending() { this.chooseView('records'); this.mode = 'events'; this.filters = { ...filters(), result: 'pending' }; this.page = 0; },
-      clearFilters() { this.filters = filters(); this.page = 0; },
+      showPending() { this.chooseView('records'); this.moreFilters = false; this.mode = 'events'; this.filters = { ...filters(), result: 'pending' }; this.page = 0; },
+      clearFilters() { this.moreFilters = false; this.filters = filters(); this.page = 0; },
       async showDetail(row, mode = this.mode) {
         this.recordNotice = '';
         this.listingNotice = '';

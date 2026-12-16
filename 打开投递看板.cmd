@@ -5,6 +5,8 @@ set "install="
 if not exist "node_modules\vue\dist\vue.global.prod.js" set "install=1"
 if not exist "node_modules\@fontsource-variable\mona-sans\files\mona-sans-latin-wght-normal.woff2" set "install=1"
 if not exist "node_modules\@fontsource-variable\geist-mono\files\geist-mono-latin-wght-normal.woff2" set "install=1"
+if not exist "node_modules\leaflet.markercluster\dist\leaflet.markercluster.js" set "install=1"
+if not exist "node_modules\gcoord\dist\gcoord.global.prod.js" set "install=1"
 if defined install (
   call npm ci --no-audit --no-fund
   if errorlevel 1 goto failed

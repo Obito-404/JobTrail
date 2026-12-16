@@ -134,13 +134,26 @@ test('按平台和动作打开投递明细，保留只开聊、已读未回与�
   const snapshot = readSnapshot(emptyDir);
   snapshot.records = [
     { id:1, platform:'boss', stage:'waiting', contacted:true, read:true, title:'智能产品经理' },
-    { id:2, platform:'boss', stage:'talking', contacted:true, resumeSent:true, title:'数据产品经理' },
-    { id:3, platform:'liepin', stage:'waiting', contacted:true, title:'平台产品经理' },
+    { id:2, platform:'boss', stage:'waiting', applied:true, contacted:true, resumeSent:true, read:true, title:'数据产品经理', events:[] },
+    { id:3, platform:'liepin', stage:'talking', contacted:true, title:'平台产品经理' },
+    { id:4, platform:'boss', stage:'unknown', title:'待核实工程师' },
   ];
   const filters = { query:'', platform:'boss', kind:'contact_only', order:'recent' };
   const rows = await renderView(snapshot,'records',{ filters });
   assert.ok(rows.includes('智能产品经理') && rows.includes('class="read-mark"'));
   assert.doesNotMatch(rows,/数据产品经理|平台产品经理/);
+  const sent = await renderView(snapshot,'records',{
+    filters: { ...filters, stage:'waiting', flag:'read', kind:'sent' },
+    detailItem: snapshot.records[1],
+  });
+  const table = sent.match(/<table[\s\S]*?<\/table>/)[0];
+  assert.match(table,/数据产品经理/);
+  assert.match(table,/>已发简历<\/td>/);
+  assert.doesNotMatch(table,/正式投递|会话发简历|主动开聊|待核实工程师|智能产品经理/);
+  assert.match(sent,/正式投递 \/ 会话发简历 \/ 主动开聊/);
+  const other = await renderView(snapshot,'records',{ filters: { ...filters, kind:'other' } });
+  assert.match(other,/待核实工程师/);
+  assert.doesNotMatch(other,/数据产品经理|智能产品经理/);
   snapshot.events = [{ platform:'boss', kind:'contact', title:'操作记录岗位', result:'verified' }];
   const history = await renderView(snapshot,'records',{ mode:'events' });
   assert.match(history,/操作记录岗位/);
@@ -155,7 +168,8 @@ test('看板静态资源仅从本机白名单加载，包含离线字体及交�
   const home = await (await fetch(origin)).text();
   const local = [...home.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map(match => match[1]);
   assert.ok(!local.includes('node_modules/leaflet/dist/leaflet.js'));
-  for (const name of new Set([...local, 'node_modules/leaflet/dist/leaflet.js', 'assets/motion/motion.js', 'assets/moments/moments.js',
+  for (const name of new Set([...local, 'node_modules/leaflet/dist/leaflet.js', 'node_modules/leaflet.markercluster/dist/leaflet.markercluster.js',
+    'node_modules/gcoord/dist/gcoord.global.prod.js', 'assets/motion/motion.js', 'assets/moments/moments.js',
     'assets/moments/lib.js', 'assets/moments/cursor-spotlight/moment.css', 'assets/moments/cursor-spotlight/moment.js'])) {
     const response = await fetch(origin + name);
     assert.equal(response.status, 200, name);
@@ -190,6 +204,67 @@ test('总览快捷入口从旧筛选和操作历史切换到正确的明细列�
   assert.equal(board.filters.platform,'');
   board.chooseView('progress');
   board.showWork('reply');
-  assert.equal(board.filters.stage,'reply');
+  assert.equal(board.filters.stage,'');
+  assert.equal(board.filters.flag,'reply');
   assert.equal(board.filters.kind,'');
+  board.chooseFlag('read');
+  assert.equal(board.filters.flag,'read');
+  board.chooseFlag('read');
+  assert.equal(board.filters.flag,'');
+  board.chooseFlag('followup');
+  board.chooseMode('events');
+  assert.equal(board.filters.flag,'');
+});
+
+test('高德底图选点会转回 WGS84，重新显示时与原选点对齐', () => {
+  const gcoord = require('gcoord');
+  const window = { gcoord };
+  runInNewContext(read('nearby.js'), { window });
+  const picked = { lat: 22.9491, lng: 113.8848 };
+  const methods = window.JobTrailNearby.methods;
+  const panel = { pick:{ type:'home' }, drawPreview() {} };
+  methods.handleMapClick.call(panel,picked);
+  const saved = panel.homeDraft;
+  assert.ok(Math.abs(saved.lng - picked.lng) > .001, '保存时需要换算，不能直接存底图坐标');
+  let center;
+  panel.mapKit = { map: { setView(point) { center = point; } } };
+  methods.selectHomeMatch.call(panel,saved);
+  assert.ok(Math.abs(center[0] - picked.lat) < .00001);
+  assert.ok(Math.abs(center[1] - picked.lng) < .00001);
+});
+
+test('高德底图返回拒绝时不绘制响应图片，并暂停请求', async () => {
+  let removed = false;
+  let decodeCalled = false;
+  const tiles = { on() {}, addTo() {}, remove() { removed = true; } };
+  const L = { gridLayer: () => tiles, Util: { template: (s,values) =>
+    s.replace(/\{(\w+)\}/g,(_,key) => values[key]) }, markerClusterGroup() {} };
+  const window = { L, gcoord: require('gcoord') };
+  let requested;
+  const fetch = async (url, options) => {
+    requested = { url, options };
+    return { ok: false, status: 403 };
+  };
+  const createImageBitmap = () => { decodeCalled = true; throw new Error('Should not decode a denied tile'); };
+  runInNewContext(read('nearby.js'), {
+    L, window, fetch, AbortController, createImageBitmap,
+    document: { createElement(tag) { assert.equal(tag,'canvas'); return {}; } },
+  });
+  const panel = {
+    $refs: { mapContainer: { isConnected:true } },
+    mapKit: { map:{} },
+    createMap() {}, drawMarkers() {}, fitLocations() {},
+  };
+  await window.JobTrailNearby.mounted.call(panel);
+  const status = await new Promise(resolve => {
+    tiles.createTile({ x:835, y:444, z:10 }, error => {
+      assert.ok(error);
+      queueMicrotask(() => resolve(panel.tileError));
+    });
+  });
+  assert.match(requested.url,/^https:\/\/webrd0[1-4]\.is\.autonavi\.com\/appmaptile\?.*x=835&y=444&z=10$/);
+  assert.equal(requested.options.credentials,'omit');
+  assert.equal(status,'blocked');
+  assert.equal(removed,true);
+  assert.equal(decodeCalled,false);
 });

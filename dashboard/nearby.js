@@ -1,21 +1,88 @@
 (() => {
   'use strict';
 
-  // A classic script also loads when the saved snapshot is opened via file://.
-  let mapScript;
-  function loadLeaflet() {
-    if (window.L) return Promise.resolve();
-    return mapScript ??= new Promise((resolve, reject) => {
+  // ZeQi uses AMap's GCJ-02 road tiles. Only these viewport tiles are requested.
+  const roadTileUrl = 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}';
+  const maxZoom = 18;
+
+  // Use classic scripts so the map and the list also work in the file snapshot.
+  const scripts = new Map();
+  function loadScript(src) {
+    if (!scripts.has(src)) scripts.set(src, new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = './node_modules/leaflet/dist/leaflet.js';
+      script.src = src;
       script.onload = resolve;
       script.onerror = () => {
-        mapScript = null;
+        scripts.delete(src);
         script.remove();
         reject(new Error('本地地图组件加载失败'));
       };
       document.head.appendChild(script);
+    }));
+    return scripts.get(src);
+  }
+
+  async function loadLeaflet() {
+    await Promise.all([
+      window.L || loadScript('./node_modules/leaflet/dist/leaflet.js'),
+      window.gcoord || loadScript('./node_modules/gcoord/dist/gcoord.global.prod.js'),
+    ]);
+    if (!window.L.markerClusterGroup) await loadScript('./node_modules/leaflet.markercluster/dist/leaflet.markercluster.js');
+  }
+
+  // Stored points and distances use WGS84. Convert only at the map boundary.
+  function pointOnMap({ lat, lng }) {
+    const { transform, WGS84, GCJ02 } = window.gcoord;
+    const [mapLng, mapLat] = transform([lng, lat], WGS84, GCJ02);
+    return [mapLat, mapLng];
+  }
+
+  function pointFromMap({ lat, lng }) {
+    const { transform, WGS84, GCJ02 } = window.gcoord;
+    const [savedLng, savedLat] = transform([lng, lat], GCJ02, WGS84);
+    return { lat: savedLat, lng: savedLng };
+  }
+
+  // A denied tile can itself be a valid PNG. Only draw successful HTTP responses.
+  function streetLayer(onStatus) {
+    const tiles = L.gridLayer({
+      minZoom: 4, maxZoom, updateWhenIdle: true, updateWhenZooming: false,
+      attribution: '底图 &copy; <a href="https://www.amap.com/" target="_blank" rel="noopener noreferrer">高德地图</a>',
     });
+    const failed = new Set();
+    let blocked = false;
+    tiles.createTile = ({ x, y, z }, done) => {
+      const tile = document.createElement('canvas');
+      tile.width = tile.height = 256;
+      const controller = new AbortController();
+      tile.cancel = () => controller.abort();
+      const url = L.Util.template(roadTileUrl, { s: (Math.abs(x + y) % 4) + 1, x, y, z });
+      fetch(url, { credentials: 'omit', signal: controller.signal }).then(async response => {
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          if (response.status === 403 || response.status === 429) blocked = true;
+          throw new Error('地图请求失败 ' + response.status);
+        }
+        const bitmap = await createImageBitmap(await response.blob());
+        try {
+          if (!controller.signal.aborted) tile.getContext('2d').drawImage(bitmap, 0, 0);
+        } finally { bitmap.close(); }
+      }).then(() => {
+        if (!controller.signal.aborted) done(null, tile);
+      }, error => {
+        if (controller.signal.aborted) return;
+        failed.add(tile);
+        done(error, tile);
+        if (blocked) tiles.remove();
+        onStatus(blocked ? 'blocked' : 'network');
+      });
+      return tile;
+    };
+    tiles.on('tileunload', ({ tile }) => {
+      tile.cancel();
+      if (failed.delete(tile) && !failed.size && !blocked) onStatus('');
+    });
+    return tiles;
   }
 
   const pointPriority = { manual: 3, platform: 2, amap: 1 };
@@ -49,7 +116,12 @@
         home: null, points: {}, keyConfigured: false, key: '', settingsOpen: false,
         address: '', addressMatches: [], homeDraft: null, pinDraft: null, pick: null,
         editingHome: false, searching: false, saving: false, error: '', notice: '',
-        platform: '', city: '', query: '', limit: 20, selected: null, batch: null, mapKit: null, tileError: false,
+        platform: '', city: '', query: '', limit: 20, selected: null, batch: null, mapKit: null, tileError: '',
+        mapIssues: {
+          component: '地图组件未加载，请用「打开投递看板」重新启动。仍可查看地点列表和距离。',
+          network: '部分底图未能加载。可继续查看地点和距离，可以重试加载。',
+          blocked: '高德地图暂时拒绝了底图请求。地点和距离仍可查看。',
+        },
         radius: '', scope: 'all',
       };
     },
@@ -101,7 +173,7 @@
         if (!this.$refs.mapContainer?.isConnected) return;
         this.createMap();
       } catch {
-        this.tileError = true;
+        this.tileError = 'component';
       }
       if (this.connected) {
         try {
@@ -111,8 +183,12 @@
           this.keyConfigured = data.keyConfigured;
         } catch (error) { this.error = error.message; }
       }
+      if (!this.mapKit) return;
       this.drawMarkers();
       this.fitLocations();
+      const tiles = streetLayer(status => { this.tileError = status; });
+      this.mapKit.tiles = tiles;
+      tiles.addTo(this.mapKit.map);
     },
     beforeUnmount() {
       if (this.batch) this.batch.stop = true;
@@ -130,12 +206,21 @@
     methods: {
       createMap() {
         const region = this.cities.some(city => /东莞|广州|深圳|佛山|惠州/.test(city));
-        const map = L.map(this.$refs.mapContainer, { zoomAnimation: false, fadeAnimation: false })
-          .setView(region ? [23.0225, 113.747] : [34.3, 106.2], region ? 9 : 4);
-        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-        }).on('tileerror', () => { this.tileError = true; }).on('tileload', () => { this.tileError = false; }).addTo(map);
-        this.mapKit = Vue.markRaw({ map, layers: L.layerGroup().addTo(map), preview: L.layerGroup().addTo(map), markers: new Map() });
+        const map = L.map(this.$refs.mapContainer, { zoomAnimation: false, fadeAnimation: false, minZoom: 4, maxZoom })
+          .setView(pointOnMap(region ? { lat: 23.0225, lng: 113.747 } : { lat: 34.3, lng: 106.2 }), region ? 9 : 4);
+        const companies = L.markerClusterGroup({
+          animate: false, maxClusterRadius: 42, showCoverageOnHover: false, spiderfyDistanceMultiplier: 1.3,
+          iconCreateFunction(cluster) {
+            const count = cluster.getChildCount();
+            return L.divIcon({
+              className: 'place-cluster', iconSize: [38, 38],
+              html: '<span aria-label="展开附近 ' + count + ' 处工作地点">' + count + '</span>',
+            });
+          },
+        }).addTo(map);
+        this.mapKit = Vue.markRaw({
+          map, companies, homeLayer: L.layerGroup().addTo(map), preview: L.layerGroup().addTo(map), markers: new Map(),
+        });
         map.on('click', event => this.handleMapClick(event.latlng));
       },
       kilometers(km) { return km < 0.1 ? km.toFixed(2) : km.toFixed(1); },
@@ -184,7 +269,7 @@
         this.homeDraft = match;
         this.pinDraft = match;
         this.drawPreview();
-        this.mapKit?.map.setView([match.lat, match.lng], 16);
+        this.mapKit?.map.setView(pointOnMap(match), 16);
       },
       pickHome() {
         this.resetStatus();
@@ -203,7 +288,7 @@
       },
       handleMapClick(coords) {
         if (!this.pick) return;
-        this.pinDraft = { lat: coords.lat, lng: coords.lng };
+        this.pinDraft = pointFromMap(coords);
         if (this.pick.type === 'home') this.homeDraft = this.pinDraft;
         this.drawPreview();
       },
@@ -276,38 +361,47 @@
         if (!this.mapKit) return;
         this.mapKit.preview.clearLayers();
         if (!this.pinDraft) return;
-        L.circleMarker([this.pinDraft.lat, this.pinDraft.lng], {
+        L.circleMarker(pointOnMap(this.pinDraft), {
           color: '#173747', fillColor: '#ffc46b', fillOpacity: 1, radius: 11, weight: 3, interactive: false,
         }).addTo(this.mapKit.preview);
       },
       drawMarkers() {
         const kit = this.mapKit;
         if (!kit) return;
-        kit.layers.clearLayers();
+        kit.companies.clearLayers();
+        kit.homeLayer.clearLayers();
         kit.markers.clear();
         if (this.home) {
           const icon = L.divIcon({ className: 'home-icon', html: '<span>家</span>', iconSize: [32,32], iconAnchor: [16,16] });
-          L.marker([this.home.lat, this.home.lng], { icon, title: '家', alt: '家', zIndexOffset: 700 }).addTo(kit.layers);
+          L.marker(pointOnMap(this.home), { icon, title: '家', alt: '家', zIndexOffset: 1000 }).addTo(kit.homeLayer);
         }
         const located = this.locations.filter(item => item.point);
-        located.forEach((item, index) => {
-          const rank = this.home ? String(index + 1) : '•';
-          const icon = L.divIcon({ className: 'company-icon', html: '<span>' + rank + '</span>', iconSize: [26,26], iconAnchor: [13,13] });
-          const marker = L.marker([item.point.lat, item.point.lng], { icon, title: item.company, alt: item.company })
+        for (const item of located) {
+          const icon = L.divIcon({ className: 'company-icon', html: '<span></span>', iconSize: [24,24] });
+          const marker = L.marker(pointOnMap(item.point), { icon, title: item.company, alt: item.company })
             .bindTooltip(() => {
               const name = document.createElement('span');
               name.textContent = item.company + (item.km === null ? '' : ' · ' + this.kilometers(item.km) + ' 公里');
               return name;
-            }).on('click', () => { this.selected = item.key; })
-            .addTo(kit.layers);
+            }).on('click', () => {
+              this.selected = item.key;
+              const index = this.locations.findIndex(place => place.key === item.key);
+              this.limit = Math.max(this.limit, index + 1);
+              this.$nextTick(() => {
+                const list = this.$refs.distanceList;
+                const row = list?.children[index];
+                if (row && list.scrollHeight > list.clientHeight) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+              });
+            });
           kit.markers.set(item.key, marker);
-        });
+        }
+        kit.companies.addLayers([...kit.markers.values()]);
       },
       fitLocations() {
         if (!this.mapKit || this.pick) return;
         const map = this.mapKit.map;
-        const points = this.locations.filter(item => item.point).map(item => [item.point.lat, item.point.lng]);
-        if (this.home) points.push([this.home.lat, this.home.lng]);
+        const points = this.locations.filter(item => item.point).map(item => pointOnMap(item.point));
+        if (this.home) points.push(pointOnMap(this.home));
         if (points.length === 1) map.setView(points[0], 14);
         else if (points.length) map.fitBounds(points, { padding: [36,36], maxZoom: 15 });
         map.invalidateSize({ pan: false });
@@ -315,8 +409,13 @@
       focusLocation(item) {
         if (!this.mapKit || !item.point) return;
         this.selected = item.key;
-        this.mapKit.map.setView([item.point.lat, item.point.lng], Math.max(14, this.mapKit.map.getZoom()));
-        this.mapKit.markers.get(item.key)?.openTooltip();
+        const kit = this.mapKit;
+        const marker = kit.markers.get(item.key);
+        if (!marker) return;
+        kit.map.setView(pointOnMap(item.point), Math.max(14, kit.map.getZoom()), { animate: false });
+        kit.companies.zoomToShowLayer(marker, () => {
+          if (this.mapKit === kit && this.selected === item.key) marker.openTooltip();
+        });
       },
     },
     template: `
@@ -341,7 +440,7 @@
         <div v-if="editingHome" class="panel home-editor">
           <label>住址<input v-model.trim="address" autocomplete="off" placeholder="例如：东莞市南城街道某小区" @input="resetAddressMatch"></label>
           <button type="button" class="button" :disabled="searching || !address || !keyConfigured" @click="searchHome">{{ searching ? '查找中' : '查找地址' }}</button>
-          <button type="button" class="button" @click="pickHome">地图选点</button>
+          <button type="button" class="button" :disabled="!mapKit" @click="pickHome">地图选点</button>
           <button type="button" class="button primary" :disabled="!homeDraft || saving" @click="saveHome">保存住址</button>
           <button type="button" class="button" @click="cancelPick">取消</button>
           <p v-if="!keyConfigured" class="muted editor-note">可以直接在地图上标记住址。文字查找需要高德 Web 服务 Key。</p>
@@ -353,14 +452,18 @@
         <p v-if="error || notice" class="status-line" :class="{ error }" role="status">{{ error || notice }}</p>
         <div class="nearby-layout">
           <section class="panel map-panel" aria-label="工作地点地图">
-            <div class="map-header"><h2>工作地点</h2><button type="button" class="button" @click="fitLocations">查看全部地点</button></div>
+            <div class="map-header"><h2>工作地点</h2><button type="button" class="button" :disabled="!mapKit" @click="fitLocations">查看全部地点</button></div>
             <div v-if="pick" class="pin-banner">
               <span>{{ pick.type === 'home' ? '点击地图设置家的位置' : '点击地图标记这处工作地点' }}</span>
               <button v-if="pick.type === 'workplace'" type="button" class="button primary" :disabled="!pinDraft || saving" @click="saveWorkplace">保存标记</button>
               <button type="button" class="button" @click="cancelPick">取消选点</button>
             </div>
             <div ref="mapContainer" class="map" aria-label="住址与公司位置" @keydown.enter.self.prevent="markMapCenter"></div>
-            <p v-if="tileError" class="map-note" role="status">地图底图暂时不可用，已保存的地点和距离仍可查看。</p>
+            <p v-if="tileError" class="map-note issue" role="status">
+              {{ mapIssues[tileError] }}
+              <button v-if="tileError === 'network'" type="button" class="profile-link" @click="mapKit.tiles.redraw()">重新加载底图</button>
+            </p>
+            <p v-else-if="locatedCount > 1" class="map-note">数字表示附近的工作地点数。点击数字展开，点击蓝点查看公司。</p>
           </section>
 
           <section class="panel distance-panel" aria-labelledby="nearby-heading">
@@ -380,10 +483,10 @@
               <small v-else-if="!keyConfigured">有平台坐标的岗位可直接排序。其余地点可在地图标记。</small>
             </div>
             <p class="empty" v-if="!locations.length">当前筛选没有工作地点。</p>
-            <ol v-else class="distance-list">
+            <ol v-else class="distance-list" ref="distanceList">
               <li v-for="item in locations.slice(0, limit)" :key="item.key" :class="{ selected: selected === item.key }">
                 <div class="distance-row">
-                  <button type="button" class="job-link" :disabled="!item.point" @click="focusLocation(item)">{{ item.company }}</button>
+                  <button type="button" class="job-link" :disabled="!item.point || !mapKit" @click="focusLocation(item)">{{ item.company }}</button>
                   <b v-if="item.km !== null" class="num">{{ kilometers(item.km) }} <small>公里</small></b>
                   <small v-else>{{ item.point ? '待设住址' : '待定位' }}</small>
                 </div>
@@ -396,7 +499,7 @@
                     <small>{{ platforms[job.platform] || job.platform }}<template v-if="job.salary"> · {{ job.salary }}</template><template v-if="job.availability === 'closed'"> · 已下架</template></small>
                   </li>
                 </ul>
-                <button v-if="connected && !item.point" class="text-button" type="button" @click="pickWorkplace(item)">在地图标记</button>
+                <button v-if="connected && mapKit && !item.point" class="text-button" type="button" @click="pickWorkplace(item)">在地图标记</button>
               </li>
             </ol>
             <button v-if="locations.length > limit" type="button" class="button more" @click="limit += 20">查看更多</button>
