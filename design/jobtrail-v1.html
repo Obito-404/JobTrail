@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>JobTrail · 求职流程设计预览</title>
+  <link rel="stylesheet" href="./v1.css">
+  <script defer src="../dashboard/node_modules/vue/dist/vue.global.prod.js"></script>
+  <script defer src="./v1.js"></script>
+</head>
+<body>
+<div id="app" v-cloak>
+  <header class="top">
+    <div class="wrap bar">
+      <button class="brand" @click="jump('today')" aria-label="JobTrail 今天">
+        <svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M2 25 14 5h8L10 25H2Z"/><path d="M11 31 26 6l4 7-11 18h-8Z" fill="#80afff"/><path d="m23 31 7-12 4 7-3 5h-8Z"/></svg>JobTrail
+      </button>
+      <nav aria-label="求职流程">
+        <button v-for="(label,key) in pages" :key="key" :aria-current="page===key?'page':null" @click="jump(key)">
+          {{ label }}<i v-if="key==='today' && tasks.length" class="notice-dot"></i>
+        </button>
+      </nav>
+      <div class="utility">
+        <button @click="openProfile"><glyph name="user"></glyph>简历与偏好</button>
+        <button class="guide-link" @click="open('guide')"><glyph name="route"></glyph>页面分工</button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="titlebar">
+      <h1>{{ headings[page] }}<small v-if="page==='today'">{{ dayText(today) }}　{{ weekday(today) }}</small><span v-else class="demo-tag">示例数据</span></h1>
+      <div class="tools">
+        <label class="search" v-if="['jobs','apply','interviews'].includes(page)">
+          <glyph name="search"></glyph><input type="search" v-model.trim="query" :placeholder="page==='apply'?'搜索公司、岗位或 HR':'搜索公司或岗位'" aria-label="搜索公司或岗位">
+        </label>
+        <button v-if="page==='interviews'" class="primary" @click="add()"><glyph name="plus"></glyph>添加面试</button>
+        <button v-if="page==='jobs'" class="secondary" @click="mapMode=!mapMode"><glyph :name="mapMode?'list':'map'"></glyph>{{ mapMode?'列表':'地图' }}</button>
+        <button v-if="page==='today'" class="secondary" @click="jump('jobs')">去找岗位<glyph name="right"></glyph></button>
+        <button v-if="page==='review'" class="secondary" @click="openProfile">调整求职偏好<glyph name="right"></glyph></button>
+      </div>
+    </div>
+
+    <template v-if="page==='interviews'||page==='apply'">
+      <div class="tabs" role="group" :aria-label="page==='apply'?'投递分类':'面试分类'">
+        <button v-for="(label,key) in categories" :key="key" :aria-pressed="bucket===key" @click="changeBucket(key)">
+          {{ label }} <span>{{ matching.filter(r=>r.phase===key).length }}</span>
+        </button>
+        <span class="spacer"></span>
+        <select v-model="platform" aria-label="筛选平台" class="plain-select"><option value="">全部来源</option><option v-for="p in availablePlatforms">{{p}}</option></select>
+      </div>
+      <section v-if="current" class="desk" :class="{drill}">
+        <div class="queue" aria-label="公司列表">
+          <template v-for="(item,i) in list" :key="item.id">
+            <h3 v-if="!i||group(item)!==group(list[i-1])">{{ group(item) }}</h3>
+            <button class="row" :aria-pressed="current===item" @click="pick(item)">
+              <mark-logo :n="item.logo"></mark-logo>
+              <span class="rowcopy"><strong>{{ item.company }}</strong><span>{{ item.role || '岗位待补' }}</span></span>
+              <span class="meta"><b>{{ headline(item) }}</b><small>{{ tail(item) }}</small></span>
+            </button>
+          </template>
+        </div>
+        <article class="detail" :key="current.id">
+          <button class="back text" @click="drill=false"><glyph name="left"></glyph>返回列表</button>
+          <div class="detail-head">
+            <div><h2>{{ current.company }}</h2><p>{{ current.role || '岗位待补' }}<template v-if="current.city">　<span>{{ current.city }}</span></template></p></div>
+            <button v-if="page==='interviews' && current.messages.length" class="secondary slim" @click="open('chat')"><glyph name="chat"></glyph>聊天记录</button>
+          </div>
+          <template v-if="page==='interviews'">
+            <section v-if="bucket==='upcoming'" class="ticket">
+              <div class="ticket-date">
+                <span>{{ last(current).date ? +last(current).date.slice(5,7)+' 月' : '日期' }}</span>
+                <b :class="{undated: !last(current).date}">{{ last(current).date ? +last(current).date.slice(-2) : '待定' }}</b>
+              </div>
+              <div class="ticket-info">
+                <strong>{{ roundName(current.rounds.length) }}<i></i>{{ last(current).date ? relative(last(current).date)+' '+(last(current).time||'时间待定') : '待确认时间' }}</strong>
+                <span><glyph :name="modeIcon[last(current).mode]"></glyph>{{ last(current).mode }}<template v-if="last(current).place">　{{ last(current).place }}</template></span>
+              </div>
+              <button class="text" @click="edit()"><glyph name="edit"></glyph>修改安排</button>
+            </section>
+            <section v-else class="result-box" :class="bucket">
+              <glyph :name="bucket==='waiting'?'clock':bucket==='offer'?'gift':'check'"></glyph>
+              <div><strong>{{ headline(current) }}</strong>
+                <p v-if="bucket==='waiting'"><template v-if="last(current).date">{{ dayText(last(current).date) }}已面试。</template>有反馈后直接记录下一步。</p>
+                <p v-if="bucket==='offer'">{{ current.accepted?'入职后，点「确认入职」结束这次求职。':'可以先记下薪酬和答复期限，再决定是否接受。' }}</p>
+                <p v-if="bucket==='done'">{{ skip(current)?'以后在各平台找岗位时，都会跳过这家公司。':current.result==='已入职'?'这份工作已经入职。':'结果待确认，原有去重设置保持不变。' }}</p>
+              </div>
+              <button class="text" @click="edit()"><glyph name="edit"></glyph>{{ bucket==='done'?'更正结果':'编辑' }}</button>
+            </section>
+            <div class="annotation" v-if="last(current).note || current.hr">
+              <p v-if="current.hr"><glyph name="user"></glyph>{{ current.hr }}<span v-if="current.hr">招聘联系人</span></p>
+              <p v-if="last(current).note"><glyph name="note"></glyph>{{ last(current).note }}</p>
+            </div>
+            <div class="actions" v-if="bucket!=='done'">
+              <template v-if="bucket==='upcoming'">
+                <button class="primary" @click="move('waiting','面试结束，等待反馈')"><glyph name="check"></glyph>已面完，等结果</button>
+                <button class="secondary" @click="open('result')">直接记结果</button>
+              </template>
+              <template v-if="bucket==='waiting'">
+                <button class="primary" @click="nextRound">安排下一轮</button>
+                <button class="secondary" @click="move('offer','收到 Offer')">收到 Offer</button>
+              </template>
+              <button v-if="bucket==='offer'" class="primary" @click="accept">{{ current.accepted?'确认入职':'接受 Offer' }}</button>
+              <button v-if="bucket!=='upcoming'" class="text quiet" @click="closeOutcome">{{ bucket==='offer'?'拒绝 Offer':'结束流程' }}</button>
+            </div>
+          </template>
+          <template v-else>
+            <div class="comm-state"><glyph name="chat"></glyph>{{ current.hr || 'HR' }}<span>{{ current.sources.join('、') }}</span></div>
+            <div class="bubbles"><conversation :messages="current.messages"></conversation></div>
+            <div class="actions">
+              <template v-if="bucket!=='archive'">
+                <button class="primary" @click="add(current)"><glyph name="calendar"></glyph>约面试</button>
+                <button v-if="bucket==='reply'" class="secondary" @click="move('sent','已处理 HR 来信')">已回复</button>
+                <button v-if="bucket==='follow'" class="secondary" @click="move('sent','已登记本次跟进')">记录已跟进</button>
+                <button class="text quiet" @click="move('archive','结束沟通，仅归档此岗位')">结束沟通</button>
+              </template>
+              <button class="secondary" v-else @click="move('reply','收到新来信，恢复沟通')">模拟收到回信</button>
+            </div>
+          </template>
+          <section class="history">
+            <div class="subhead"><h3>进展记录</h3>
+              <button v-if="page==='interviews'" class="text" @click="linkMore"><glyph name="link"></glyph>关联投递</button>
+            </div>
+            <div class="sources" v-if="page==='interviews'">
+              <span v-for="p in current.sources" :key="p"><i class="platform-dot" :style="{background:colors[p]}"></i>{{ p }}</span>
+              <small v-if="!current.sources.length">手动添加</small>
+            </div>
+            <ol>
+              <li v-for="(e,i) in current.events" :key="i"><time>{{ e.date }}</time><div>{{ e.label }}<p v-if="e.note">{{ e.note }}</p></div></li>
+            </ol>
+          </section>
+        </article>
+      </section>
+      <div class="blank" v-else>
+        <glyph name="calendar"></glyph><h3>{{ query||platform?'没有符合筛选条件的记录':'这里暂时没有记录' }}</h3>
+        <button class="text" v-if="query||platform" @click="query='';platform=''">清除筛选</button>
+        <button class="text" v-else-if="page==='apply'" @click="jump('jobs')">去找岗位</button>
+        <button class="text" v-else @click="add()">添加面试</button>
+      </div>
+    </template>
+
+    <section v-else-if="page==='today'" class="paper inbox">
+      <div v-for="(t,i) in tasks" :key="t.id">
+        <h3 v-if="!i||t.type!==tasks[i-1].type">{{t.type}}</h3>
+        <button class="task" @click="locate(t)">
+          <mark-logo :n="t.logo"></mark-logo><span><strong>{{ t.company }}</strong><small>{{ t.role }}</small></span>
+          <span class="task-info">{{ t.todo }}</span><span class="link">{{ t.action }} <glyph name="right"></glyph></span>
+        </button>
+      </div>
+      <div v-if="!tasks.length" class="blank"><glyph name="check"></glyph>今天的待办都处理完了</div>
+    </section>
+
+    <template v-else-if="page==='jobs'">
+      <div class="tabs jobtabs" role="group" aria-label="岗位范围">
+        <button v-for="s in ['待选择','已收藏','已跳过']" :aria-pressed="scope===s" @click="scope=s">{{ s }}</button>
+        <span class="spacer"></span>
+        <select v-model="city" class="plain-select" aria-label="筛选城市"><option value="">全部城市</option><option v-for="c in cities">{{c}}</option></select>
+        <select v-model="sort" class="plain-select" aria-label="岗位排序"><option>最新发布</option><option>离家最近</option></select>
+      </div>
+      <div v-if="mapMode" class="map">
+        <svg viewBox="0 0 900 240" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M40 245Q210 170 330 193T540 100T920 92" stroke="#accfee" stroke-width="28" fill="none"/>
+          <g stroke="white" fill="none" stroke-width="9"><path d="M-1 150L525 90L920 225M180 -10L270 260M660 -10L570 245M405 -20L460 250M820 -10L745 265M50 -4L88 250M-10 60L900 8M-60 211L920 166"/></g>
+        </svg>
+        <button v-for="(r,i) in opportunities" :style="{left: (11+(i%4)*25)+'%',top:(24+(i%2)*15+Math.floor(i/4)*41)+'%'}" @click="focusJob(r)" :class="{chosen:mapPick===r.id}">{{r.city}} {{ r.km }} km</button>
+        <small>位置示意图，距离为演示值</small>
+      </div>
+      <section class="paper jobs">
+        <article v-for="r in opportunities" :key="r.id" :class="{chosen:mapMode&&mapPick===r.id}" :id="'job-'+r.id">
+          <mark-logo :n="r.logo"></mark-logo><div><strong>{{ r.role }}</strong><small>{{r.company}}　{{r.sources.join('、')}}</small></div>
+          <div><b>{{r.salary}}</b><small>{{r.city}}　{{r.km}} km</small></div>
+          <template v-if="scope!=='已跳过'">
+            <button class="text" :aria-pressed="r.star" @click="r.star=!r.star"><glyph name="star"></glyph>{{r.star?'已收藏':'收藏'}}</button>
+            <button class="secondary" @click="applyFor(r)">记录已投</button>
+          </template>
+          <template v-else><span>按面试结果跳过</span><button class="text" @click="locate(excludedBy(r))">查看原因<glyph name="right"></glyph></button></template>
+        </article>
+        <div v-if="!opportunities.length" class="blank">当前范围没有岗位<button class="text" @click="scope='待选择';city='';query=''">查看待选择岗位</button></div>
+      </section>
+    </template>
+    <section v-else class="paper review">
+      <div class="subhead"><h2>从投递到入职</h2><span>按求职机会去重</span></div>
+      <div class="bars">
+        <div v-for="(value,label) in funnel" :key="label">
+          <span>{{ label }}</span><div><i :style="{width:100*value/(funnel.已投递||1)+'%'}"></i></div><strong>{{ value }}</strong>
+        </div>
+      </div>
+      <div class="subhead"><h3>各平台表现</h3><span>每个平台分别统计</span></div>
+      <table><thead><tr><th>招聘平台</th><th>已投递</th><th>有回复</th><th>进入面试</th><th>拿到 Offer</th></tr></thead>
+        <tbody><tr v-for="p in platforms"><td><i class="platform-dot" :style="{background:colors[p]}"></i>{{ p }}</td><td v-for="n in perPlatform(p)">{{ n }}</td></tr></tbody></table>
+      <p class="hint">同一机会关联了多个平台时，总数只算一次。手动添加且未关联投递的面试不计入投递转化。</p>
+    </section>
+    <footer><span><i></i> 设计预览　使用示例数据，刷新后还原</span><button class="text quiet" @click="reset">重置演示</button></footer>
+  </main>
+
+  <dialog ref="modal" aria-labelledby="dialog-name" :class="{wide:panel==='guide'}" @close="panel=''" @click.self="close">
+    <div class="sheet">
+      <div class="modal-title" tabindex="-1"><h2 id="dialog-name">{{ modalName }}</h2><button class="icon-btn" aria-label="关闭" @click="close"><glyph name="x"></glyph></button></div>
+      <form v-if="['add','edit','next','link'].includes(panel)" @submit.prevent="save">
+        <div class="sheet-body">
+          <div v-if="panel==='add'&&!fixed" class="switch" role="group" aria-label="添加方式">
+            <button type="button" :aria-pressed="!manual" @click="manual=false;error=''"><glyph name="link"></glyph>从投递选择</button>
+            <button type="button" :aria-pressed="manual" @click="manual=true;error=''"><glyph name="edit"></glyph>手动输入</button>
+          </div>
+          <div class="identity" v-if="panel!=='add'||fixed">
+            <mark-logo :n="target.logo"></mark-logo><div><strong>{{target.company}}</strong><small>{{ target.role }}　{{target.sources.join('、')}}</small></div>
+          </div>
+          <div v-if="panel==='add'&&fixed&&otherSources.length" class="choices">
+            <label v-for="r in otherSources" :key="r.id">
+              <input type="checkbox" :checked="picks.includes(r.id)" @change="choose(r)">
+              <span>同时关联 {{r.sources.join('、')}} 的同一岗位<small>{{ r.company }}　{{ r.role }}</small></span>
+            </label>
+          </div>
+          <template v-if="panel==='add'&&manual">
+            <div class="pair">
+              <label>公司名称<input v-model.trim="draft.company" placeholder="例如 云帆智能" required maxlength="70"></label>
+              <label>岗位名称<input v-model.trim="draft.role" placeholder="可选" maxlength="80"></label>
+            </div>
+            <div v-if="possible.length" class="matches">
+              <p>找到同公司的记录，可以直接关联或查看。</p>
+              <button type="button" v-for="r in possible" @click="useMatch(r)">{{r.company}}　{{r.role}}　{{r.sources.join('、')}} <b>{{ isInterview(r)?'查看':'关联' }}</b></button>
+            </div>
+          </template>
+          <template v-if="(panel==='add'&&!fixed&&!manual)||panel==='link'">
+            <div class="finder">
+              <div class="chips" role="group" aria-label="选择招聘平台">
+                <button type="button" v-for="p in ['',...platforms]" :aria-pressed="from===p" @click="from=p">{{p||'全部'}}</button>
+              </div>
+              <label class="search"><glyph name="search"></glyph><input type="search" v-model.trim="lookup" placeholder="搜索已投公司、岗位或 HR" aria-label="搜索已有投递"></label>
+              <div class="choices">
+                <label v-for="r in choices" :key="r.id" :class="{chosen:picks.includes(r.id)}">
+                  <input type="checkbox" :value="r.id" :checked="picks.includes(r.id)" @change="choose(r)"/>
+                  <span><strong>{{ r.company }}</strong><small>{{ r.role }}　{{r.city}}</small></span>
+                  <small><i class="platform-dot" :style="{background:colors[r.sources[0]]}"></i>{{r.sources[0]}}</small>
+                </label>
+                <p v-if="!choices.length" class="hint">没有匹配的投递。可以切换平台或修改搜索词。</p>
+              </div>
+              <div class="picked" v-if="picks.length">
+                <strong>{{ selectedRows[0].company }}</strong>
+                <button type="button" v-for="r in selectedRows" @click="choose(r)" :aria-label="'移除'+r.sources[0]">{{r.sources[0]}}<glyph name="x"></glyph></button>
+              </div>
+              <p class="hint" v-if="picks.length>1">将保留各平台的投递和聊天，面试只记一次。</p>
+              <p class="hint" v-else-if="panel==='link'">只关联这家公司的同一岗位。其他岗位会单独保留。</p>
+              <p class="hint" v-else>同一岗位可跨平台勾选多条投递，合并成一次面试。</p>
+            </div>
+          </template>
+          <template v-if="panel!=='link'">
+            <div class="pair" v-if="panel!=='next'">
+              <label>当前进展<select v-model="draft.phase"><option v-for="(name,key) in interview" :value="key">{{ name }}</option></select></label>
+              <label v-if="draft.phase==='done'">结束原因<select v-model="draft.result" required><option value="" disabled>请选择</option><option v-for="s in outcomes">{{s}}</option></select></label>
+              <label v-else-if="draft.phase==='offer'">决定<select v-model="draft.accepted"><option :value="false">考虑中</option><option :value="true">已接受，待入职</option></select></label>
+              <label v-else-if="panel==='add'">面试轮次<select v-model="draft.round"><option v-for="i in 5" :value="i">{{roundName(i)}}</option></select></label>
+              <label v-else>本轮<input :value="roundName(target.rounds.length)" readonly></label>
+            </div>
+            <template v-if="['upcoming','waiting'].includes(draft.phase)">
+              <div class="pair">
+                <label>面试日期 <small>可待定</small><input type="date" v-model="draft.date" :required="!!draft.time"></label>
+                <label>时间<input type="time" v-model="draft.time"></label>
+              </div>
+              <button class="text expand" type="button" v-if="panel==='add'&&!fixed&&!manual" :aria-expanded="extras" @click="extras=!extras">
+                <glyph :name="extras?'x':'plus'"></glyph>{{extras?'收起':'补充'}}面试方式、地点和备注
+              </button>
+            </template>
+            <template v-if="extras||panel!=='add'||manual||fixed||['done','offer'].includes(draft.phase)">
+              <div class="pair" v-if="['upcoming','waiting'].includes(draft.phase)">
+                <label>面试方式<select v-model="draft.mode"><option v-for="(_,s) in modeIcon">{{s}}</option></select></label>
+                <label>{{draft.mode==='现场面试'?'面试地点':draft.mode==='电话面试'?'联系号码':'会议平台或地点'}}<input v-model.trim="draft.place" placeholder="可选" maxlength="100"></label>
+              </div>
+              <label>{{panel==='next'?'下一轮备注':'备注'}}<textarea rows="2" v-model.trim="draft.note" :placeholder="draft.phase==='offer'?'薪资、答复期限、入职时间':'可记录准备事项、沟通要点或反馈'" maxlength="600"></textarea></label>
+            </template>
+            <p class="warn" v-if="draft.phase==='done'&&skip(draft)">保存后，各平台将跳过这家公司。可在「已结束」里更正。</p>
+          </template>
+        </div>
+        <div class="sheet-foot"><small v-if="error" role="alert">{{error}}</small><span class="spacer"></span><button class="secondary" type="button" @click="close">取消</button>
+          <button class="primary" type="submit">{{panel==='link'?'确认关联':panel==='next'?'保存下一轮':panel==='add'&&!manual?'关联并保存':'保存'}}</button>
+        </div>
+      </form>
+      <div v-else-if="panel==='result'" class="sheet-body result-actions">
+        <p>{{ current.company }}　{{ roundName(current.rounds.length) }}</p>
+        <button class="secondary" @click="nextRound">通过了，安排下一轮<glyph name="right"></glyph></button>
+        <button class="secondary" @click="move('offer','收到 Offer')">收到 Offer<glyph name="right"></glyph></button>
+        <button class="secondary" @click="closeOutcome">未通过或主动拒绝<glyph name="right"></glyph></button>
+      </div>
+      <div v-else-if="panel==='chat'" class="sheet-body"><div class="bubbles"><conversation :messages="current.messages"></conversation></div></div>
+      <form v-else-if="panel==='profile'" @submit.prevent="saveProfile">
+        <div class="sheet-body">
+          <label>当前简历<input v-model.trim="prefsDraft.resume" required maxlength="80"></label>
+          <div class="pair">
+            <label>求职方向<input v-model.trim="prefsDraft.field" required maxlength="70"></label>
+            <label>优先城市<select v-model="prefsDraft.city"><option value="">不限城市</option><option v-for="c in cities">{{c}}</option></select></label>
+          </div>
+          <label>招呼文案<textarea v-model="prefsDraft.greeting" rows="2"></textarea></label>
+          <div class="pair">
+            <label>跟进间隔（天）<input type="number" v-model.number="prefsDraft.days" required min="1"></label>
+            <label>最多跟进（次）<input type="number" v-model.number="prefsDraft.max" required min="0"></label>
+          </div>
+          <p class="hint">预览只演示入口和设置布局。城市将用于本次演示筛选，不会发送消息或修改真实档案。</p>
+        </div>
+        <div class="sheet-foot"><button type="button" class="secondary" @click="close">取消</button><button class="primary">保存并找岗位</button></div>
+      </form>
+      <div v-else-if="panel==='guide'" class="sheet-body guide">
+        <p>首次使用先准备简历和偏好，以后默认打开「今天」。每个机会只在当前阶段处理，前面的投递和对话保留在同一条记录里。</p>
+        <div class="path"><template v-for="(s,i) in ['准备简历','找岗位','投递沟通','面试与决定','复盘']"><glyph v-if="i" name="right"></glyph><strong>{{s}}</strong></template></div>
+        <div class="mapping" v-for="(row,i) in mapping" :key="i">
+          <span>{{row[0]}}</span><glyph name="right"></glyph><strong>{{ row[1] }}</strong><p>{{ row[2] }}</p>
+        </div>
+        <p class="hint">试一试　添加面试，先选 BOSS 直聘的「海图科技」，再切到前程无忧勾选同一岗位。两边的聊天会合到一条面试记录下。</p>
+        <button class="primary" @click="demo">试着添加面试<glyph name="right"></glyph></button>
+      </div>
+    </div>
+  </dialog>
+  <div v-if="notice" class="toast" role="status"><glyph name="check"></glyph>{{ notice }}<button v-if="undoState" @click="undo">撤销</button></div>
+</div>
+</body>
+</html>

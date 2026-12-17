@@ -32,6 +32,7 @@ function loadBoard(snapshot, hash = '') {
   runInNewContext(read('selection.js'), context);
   runInNewContext(read('nearby.js'), context);
   runInNewContext(read('profile.js'), context);
+  runInNewContext(read('interviews.js'), context);
   runInNewContext(read('board.js'), context);
   return { component, window, location };
 }
@@ -41,6 +42,7 @@ export async function renderView(snapshot, view, overrides = {}) {
   const app = createSSRApp({ ...component, template:root, data:()=>({...component.data(),view,...overrides}) });
   app.component('nearby-panel', window.JobTrailNearby);
   app.component('profile-panel', window.JobTrailProfile);
+  app.component('interview-panel', window.JobTrailInterviews);
   app.component('job-list', window.JobTrailSelection);
   app.component('chat-panel', window.JobTrailChats);
   return renderToString(app);
@@ -54,11 +56,11 @@ test('全新安装时不写数据库，doctor 本机模式列出四个平台', a
   assert.equal((await doctor(emptyDir,['zhaopin'],true)).platforms.length,1);
 });
 
-test('Vue 模板可编译，空库的六个视图可渲染', async () => {
+test('Vue 模板可编译，空库的各个视图可渲染', async () => {
   compile(root);
   const window = {};
-  for (const script of ['nearby.js', 'profile.js', 'chats.js', 'selection.js']) runInNewContext(read(script), { window });
-  for (const panel of [window.JobTrailNearby, window.JobTrailProfile, window.JobTrailChats, window.JobTrailSelection]) {
+  for (const script of ['nearby.js', 'profile.js', 'chats.js', 'selection.js', 'interviews.js']) runInNewContext(read(script), { window });
+  for (const panel of [window.JobTrailNearby, window.JobTrailProfile, window.JobTrailChats, window.JobTrailSelection, window.JobTrailInterviews]) {
     compile(panel.template);
   }
   const snapshot = readSnapshot(emptyDir);
@@ -67,6 +69,7 @@ test('Vue 模板可编译，空库的六个视图可渲染', async () => {
   assert.doesNotMatch(welcome,/暂无进展/);
   assert.match(await renderView(snapshot,'progress',{connected:false}),/离线快照/);
   assert.match(await renderView(snapshot,'records',{connected:false}),/当前筛选没有记录/);
+  assert.match(await renderView(snapshot,'interviews'),/添加面试记录.*还没有面试记录/s);
   assert.match(await renderView(snapshot,'jobs'),/还没有收录岗位/);
   assert.match(await renderView(snapshot,'profile'),/简历与偏好/);
   assert.match(await renderView(snapshot,'analysis'),/已核实样本回复率/);
@@ -74,7 +77,37 @@ test('Vue 模板可编译，空库的六个视图可渲染', async () => {
   assert.match(await renderView(snapshot,'nearby'),/暂无工作地点|当前筛选没有工作地点/);
 });
 
-test('今日待办、选岗位与地图展示相同收藏，未跟踪和待核实状态分开呈现', async () => {
+test('主导航按求职顺序排列，进入面试的投递移出沟通队列，趋势和转化集中在复盘', async () => {
+  const snapshot=readSnapshot(emptyDir);
+  const linked={key:'one',company:'已约公司',platform:'boss',title:'开发',currentStage:'scheduled',
+    interview:{id:'meeting',status:'scheduled'},events:[]};
+  snapshot.records=[linked,{key:'two',company:'待沟通公司',platform:'51job',title:'开发',applied:true,events:[]}];
+  snapshot.interviews=[{...linked,id:'meeting',recordKeys:['one'],status:'scheduled',rounds:[{date:null}]}];
+  snapshot.effectiveness.funnel={sent:2,replies:1,interviews:1,offers:0,onboarded:0};
+  const {component,window}=loadBoard(snapshot);
+  assert.deepEqual(Object.values(component.data().navigation),['今天','找岗位','投递与沟通','面试','复盘']);
+  const board=component.data();
+  board.filters.stage='meeting_upcoming';
+  assert.deepEqual(Array.from(component.computed.rows.call(board),r=>r.key),['one']);
+  for(const [group,statuses] of Object.entries({
+    upcoming:['scheduled','interviewing','interview'],waiting:['passed','awaiting_result'],
+    offer:['offer','accepted'],done:['declined','interview_failed','onboarded','needs_review'],
+  })) {
+    for(const status of statuses) assert.equal(window.JobTrailInterviews.statusGroup(status),group);
+  }
+  const today=await renderView(snapshot,'progress');
+  assert.match(today,/待确认.*已约公司/s);
+  assert.doesNotMatch(today,/投递趋势|从投递到入职/);
+  const communications=await renderView(snapshot,'records');
+  assert.match(communications,/待我回复.*等 HR 回复.*可跟进.*已归档.*待沟通公司/s);
+  assert.doesNotMatch(communications,/已约公司/);
+  const interviews=await renderView(snapshot,'interviews');
+  assert.match(interviews,/待面试.*等结果.*Offer.*已结束.*已约公司/s);
+  assert.doesNotMatch(interviews,/待沟通公司/);
+  assert.match(await renderView(snapshot,'analysis'),/从投递到入职.*投递趋势/s);
+});
+
+test('今日待办、找岗位与地图展示相同收藏，未跟踪和待核实状态分开呈现', async () => {
   const snapshot = readSnapshot(emptyDir);
   const job = { platform:'boss',id:'x',company:'示例公司',title:'应用工程师',city:'深圳',
     inScope:true,eligible:true,tracked:false,newMatched:true,match:'high',status:'eligible',salary:'12K',
@@ -122,12 +155,12 @@ test('投递趋势跨月按北京时间统计已确认动作，排除待核实�
     { ...sent, date:'2026-01-03' },
   ];
   for (const [period,total] of [[7,3],[14,4],[30,5]]) {
-    const html = await renderView(snapshot,'progress',{ period });
+    const html = await renderView(snapshot,'analysis',{ period });
     assert.ok(html.includes('已确认投递 <b>' + total + '</b>'));
     assert.ok(html.includes('2026-01-02 已投递 2 次'));
     assert.ok(!html.includes('NaN'));
   }
-  const first = await renderView(snapshot,'progress',{ period:7, pointIndex:0 });
+  const first = await renderView(snapshot,'analysis',{ period:7, pointIndex:0 });
   assert.ok(first.includes('2025-12-27 已投递 1 次'));
 });
 
@@ -159,6 +192,28 @@ test('按平台和动作打开投递明细，保留只开聊、已读未回与�
   const history = await renderView(snapshot,'records',{ mode:'events' });
   assert.match(history,/操作记录岗位/);
   assert.doesNotMatch(history,/智能产品经理/);
+});
+
+test('未回复岗位单列，已发简历总数仍能打开包含归档的完整明细', () => {
+  const snapshot = readSnapshot(emptyDir);
+  snapshot.summary.unanswered = 1;
+  snapshot.records = [
+    {id:1,platform:'boss',applied:true,currentStage:'waiting'},
+    {id:2,platform:'boss',applied:true,currentStage:'unanswered'},
+  ];
+  const { component } = loadBoard(snapshot);
+  const board = { ...component.data(), ...component.methods };
+  const rows = () => component.computed.rows.call(board);
+  assert.equal(rows().length,1);
+  assert.equal(rows()[0].id,1);
+  board.showArchive();
+  assert.equal(rows().length,1);
+  assert.equal(rows()[0].id,2);
+  board.chooseView('progress');
+  board.showWork('', 'sent');
+  assert.equal(rows().length,2);
+  board.activeInterviews = component.computed.activeInterviews.call(board);
+  assert.equal(rows().length,component.computed.metrics.call(board)[0].value);
 });
 
 test('看板静态资源仅从本机白名单加载，包含离线字体及交互动效', async t => {

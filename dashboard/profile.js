@@ -8,11 +8,11 @@
   const versionDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' });
   const degrees = { any: '不限', middle_school: '初中及以下', high_school: '高中及以下', associate: '大专及以下',
     bachelor: '本科及以下', master: '硕士及以下', doctorate: '博士及以下' };
-  const companyModes = { prefer: '优先推荐', avoid: '降低推荐', blocked: '黑名单' };
+  const companyModes = { prefer: '优先推荐', avoid: '降低推荐', blocked: '不再推荐' };
   const titles = { resume: '简历', locations: '工作地点', roles: '岗位方向', monthlyMinCny: '薪酬下限', monthlyMaxCny: '薪酬上限',
     schedule: '作息偏好', doubleWeekend: '作息偏好', platforms: '求职平台', educationMax: '学历门槛', companySize: '公司人数',
     required: '必须条件', preferred: '优先条件', maxDistanceKm: '最大距离', preferredDistanceKm: '优先距离',
-    unknownDistance: '未知距离', preferredAreas: '优先区域', excludedAreas: '排除区域', companies: '公司名单',
+    unknownDistance: '未知距离', preferredAreas: '优先区域', excludedAreas: '排除区域', companies: '公司推荐偏好',
     followupDays: '跟进间隔', maxFollowups: '跟进次数', greeting:'招呼文案' };
   const headings = /^(?:个人信息|基本信息|个人简介|自我介绍|自我评价|个人优势|求职意向|工作经历|工作履历|工作经验|项目经历|项目经验|项目成果|专业技能|职业技能|技能特长|技术栈|教育经历|教育背景|资格证书|荣誉奖项|语言能力|培训经历|补充信息|其他信息)$/;
   const parseTags = text => text.split(/[,，、;；\n]/).map(s => s.trim()).filter(Boolean);
@@ -176,7 +176,7 @@
             : min !== '' ? min + ' 人以上' : max !== '' ? max + ' 人以内' : '';
           size = range ? range + (this.sizeMode === 'prefer' ? '优先' : '') : '待填人数范围';
         }
-        return size + ' · 黑名单 ' + this.prefs.companies.filter(item => item.mode === 'blocked').length + ' 家';
+        return size + ' · ' + this.prefs.companies.length + ' 家有推荐偏好';
       },
       hasPdf() { return /\.pdf$/i.test(this.resume.attachment || ''); },
       canExtractPdf() { return !this.resume.content.trim() && this.hasPdf; },
@@ -329,7 +329,7 @@
         this.error = '';
         try {
           this.fill(await request());
-          if (location.hash === '#greetings') this.showGreetings();
+          if (['#greetings','#companies'].includes(location.hash)) this.openPreferenceSection(location.hash.slice(1));
         }
         catch (error) { this.error = error.message || '读取失败，请检查本地看板是否正在运行。'; }
         finally { this.loading = false; }
@@ -343,9 +343,6 @@
           }
           field?.scrollIntoView({ block });
         });
-      },
-      showGreetings() {
-        this.openPreferenceSection('greetings');
       },
       reset() {
         if (this.dirty && !window.confirm('要撤销这次未保存的全部修改吗？')) return;
@@ -689,7 +686,10 @@
                         <label>最少人数<input type="number" min="0" v-model.number="sizeMin" placeholder="不限"></label>
                         <label>最多人数<input type="number" min="0" v-model.number="sizeMax" placeholder="不限"></label>
                       </div>
-                      <div class="profile-subhead"><h3>公司名单</h3><button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加公司</button></div>
+                      <div class="profile-subhead">
+                        <h3>公司推荐偏好</h3>
+                        <button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加偏好</button>
+                      </div>
                       <div class="company-line" v-for="(company,i) in prefs.companies" :key="i">
                         <input ref="companyRows" :aria-label="'公司名称 ' + (i+1)" type="text" placeholder="公司名称" v-model="company.name">
                         <select :aria-label="'公司偏好 ' + (i+1)" v-model="company.mode">
@@ -697,7 +697,7 @@
                         </select>
                         <button class="icon-action remove" :aria-label="'移除公司 ' + (i+1)" type="button" @click="prefs.companies.splice(i,1)">×</button>
                       </div>
-                      <p class="profile-help">按公司名称或已核实的全称匹配。黑名单内的公司会被跳过。</p>
+                      <p class="profile-help">按公司名称或已核实的全称匹配。面试结果可以在「面试」中登记。</p>
                     </div>
                   </details>
                   <details class="pref-extra" ref="conditions">
@@ -763,7 +763,8 @@
                   <label>最少间隔（天）<input type="number" min="0" v-model.number="prefs.followupDays"></label>
                   <label>每个会话最多跟进（次）<input type="number" min="0" v-model.number="prefs.maxFollowups"></label>
                 </div>
-                <p class="profile-help">按最近一次发信时间筛选。次数设为 0 可暂停跟进。</p>
+                <p v-if="prefs.maxFollowups > 0 && prefs.followupDays > 0" class="profile-help">跟进满 {{ prefs.maxFollowups }} 次后，再等 {{ prefs.followupDays }} 天仍无回复，自动归档该岗位。收到回复后重新显示在沟通中。</p>
+                <p v-else class="profile-help">次数设为 0 可暂停跟进。间隔或次数为 0 时暂停自动归档。</p>
               </section>
             </details>
           </aside>

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
 import { currentResumeRow, effectivePrefs } from './profile.mjs';
-import { companyMode, educationFit, screen } from './listings.mjs';
+import { companyRule, educationFit, screen } from './listings.mjs';
 import { locationContext } from './locations.mjs';
 import { threadSettings } from './followups.mjs';
 import { listMessages } from './messages.mjs';
@@ -16,7 +16,8 @@ function checkTarget(db, job, override) {
   const context = locationContext(db);
   const fit = screen(job, preferences, undefined, context);
   if (job.availability?.status === 'closed') throw new Error('岗位已下架');
-  if (companyMode(job, effectivePrefs(db)) === 'blocked' || fit.companyMode === 'blocked') {
+  if (fit.interviewExcluded) throw new Error('按已登记的面试进展跳过该公司');
+  if (companyRule(job, effectivePrefs(db))?.mode === 'blocked' || fit.companyMode === 'blocked') {
     throw new Error('公司已列入黑名单');
   }
   if (fit.locationUnresolved) throw new Error('请先核实工作地点和距离或明确调整本轮范围');
@@ -76,10 +77,13 @@ export function reserveAction(db, input) {
         const saved = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(action.platform, input.jobId);
         if (saved) {
           const job = JSON.parse(saved.body);
-          if (companyMode(job, effectivePrefs(db)) === 'blocked') throw new Error('公司已列入黑名单');
+          const rule = companyRule(job, effectivePrefs(db));
+          if (rule?.source === 'interview') throw new Error('按已登记的面试进展跳过该公司');
+          if (rule?.mode === 'blocked') throw new Error('公司已列入黑名单');
           if (!followup && !action.operation.startsWith('reply:')) checkTarget(db, job, input.override);
         }
       }
+      if (entries.some(row => row.interviewExcluded)) throw new Error('按已登记的面试进展跳过该公司');
       if (entries.some(row => row.blocked)) throw new Error('公司已列入黑名单');
       if (followup || action.authorization === 'standing') {
         if (entries.length !== 1 || (input.jobId && item.jobId && input.jobId !== item.jobId)) throw new Error('请核实会话和岗位的关联');
@@ -206,7 +210,7 @@ export function finishAction(db, input) {
   });
 }
 
-export function syncHistory(db, inputs) {
+export function syncHistory(db, inputs, {insertOnly=false}={}) {
   if (!Array.isArray(inputs)) throw new Error('求职历史应为列表');
   return transaction(db, () => {
     let added = 0;
@@ -233,6 +237,7 @@ export function syncHistory(db, inputs) {
       }
       const evidence = requiredString(input.evidence, '平台求职历史凭据');
       const current = previousAction(db, action);
+      if (current && insertOnly) throw new Error('已有投递或待核实操作，请刷新查看。');
       if (!current) {
         insertAction(db, { ...action, ...metadata }, 'verified', evidence);
         added += 1;

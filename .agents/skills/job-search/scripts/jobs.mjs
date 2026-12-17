@@ -15,6 +15,7 @@ import { repairPlan, recordSync } from './repair.mjs';
 import { insights, previewSelection } from './insights.mjs';
 import { chats, saveChat } from './chats.mjs';
 import { greetingDraft } from './greetings.mjs';
+import { interviewStatuses } from './interviews.mjs';
 
 const writers = new Set([
   'prefs-save', 'resume-save', 'grant-save', 'jobs-save', 'reserve', 'finish', 'history-save', 'messages-save',
@@ -157,7 +158,8 @@ async function main() {
         company: values.company === undefined ? undefined : requiredString(values.company, '公司名称'),
       });
       case 'pipeline': return listPipeline(db, platform, values.account, values.job ?? [], {
-        stage: values.stage === undefined ? undefined : choice(values.stage, [...progressStages, 'unknown'], '进展状态'),
+        stage: values.stage === undefined ? undefined
+          : choice(values.stage, [...progressStages, ...interviewStatuses, 'unanswered', 'archived', 'unknown'], '进展状态'),
         company: values.company === undefined ? undefined : requiredString(values.company, '公司名称'),
         thread: values.thread,
       });

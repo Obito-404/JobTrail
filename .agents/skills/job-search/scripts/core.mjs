@@ -19,6 +19,7 @@ export const databaseName = 'jobs.sqlite';
 export const historyKinds = ['apply', 'contact', 'resume_sent'];
 export const replyStatuses = ['waiting', 'replied', 'unchecked'];
 export const progressStages = ['waiting', 'talking', 'interview', 'rejected'];
+export const employerKey = name => name?.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
 export function openStore(DatabaseSync, directory, write = false) {
   const path = join(directory, databaseName);

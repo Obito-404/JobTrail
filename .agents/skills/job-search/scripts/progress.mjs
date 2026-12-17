@@ -1,6 +1,7 @@
 import { choice, linkedMetadata, platformId, progressStages, requiredString, timestamp, transaction, webUrl } from './core.mjs';
 import { listProgress, threadLinks } from './history.mjs';
 import { conversations, enrichPipeline } from './followups.mjs';
+import { interviewTarget, interviewTargets, readInterviews } from './interviews.mjs';
 
 function latestObservation(previous, current) {
   return current && (!previous || current.checkedAt >= previous.checkedAt) ? current : previous ?? null;
@@ -169,6 +170,14 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
     }
   }
   const threadLookup = threadLinks(db);
+  const interviews = new Map(readInterviews(db).flatMap(item => interviewTargets(item).map(target => [target, item])));
+  const threadCounts = new Map();
+  for (const entry of entries.values()) {
+    if (entry.threadId) {
+      const key = threadKey(entry);
+      threadCounts.set(key, (threadCounts.get(key) ?? 0) + 1);
+    }
+  }
   const results = [];
   for (const entry of entries.values()) {
     const { metadata, stageObservation, readObservation, fallbackStage, fallbackCheckedAt, ...identity } = entry;
@@ -177,11 +186,16 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
     const status = newerReply ? 'talking' : stageObservation?.value ?? fallbackStage ?? null;
     if (jobIds.length && !jobIds.includes(entry.jobId)) continue;
     if (thread && entry.threadId !== thread) continue;
-    if (stage && (status ?? 'unknown') !== stage) continue;
     const threadUrl = metadata.threadUrl ?? (entry.threadId
       ? webUrl(threadLookup.get(entry.platform, entry.account, entry.threadId)?.url) : null);
+    const interview = interviews.get(interviewTarget(entry)) ?? (threadCounts.get(threadKey(entry)) === 1
+      ? interviews.get(interviewTarget({ ...entry, jobId: null })) : null);
     results.push({
       ...identity, ...metadata, threadUrl,
+      interview: interview ? { id: interview.id, status: interview.status, round: interview.rounds.length,
+        updatedAt: interview.updatedAt,
+        hadOffer: [interview.status, ...(interview.history ?? []).map(event => event.status)]
+          .some(value => ['offer','accepted','onboarded'].includes(value)) } : null,
       stage: status, stageCheckedAt: newerReply ? fallbackCheckedAt : stageObservation?.checkedAt ?? fallbackCheckedAt ?? null,
       stageEvidence: newerReply ? '已有后续来信' : stageObservation?.evidence ?? null,
       readWithoutReply: readObservation?.value ?? null, readCheckedAt: readObservation?.checkedAt ?? null,
@@ -189,5 +203,6 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
     });
   }
   return enrichPipeline(db, results, threads, override)
+    .filter(entry => !stage || entry.currentStage === stage)
     .filter(entry => !company || entry.company?.toLowerCase().includes(company.toLowerCase()));
 }

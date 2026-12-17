@@ -5,12 +5,13 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { companyRule, effectivePrefs, listPipeline, openStore, saveFavorite } from '../.agents/skills/job-search/scripts/store.mjs';
-import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
+import { companyRule, effectivePrefs, listPipeline, openStore, saveFavorite, syncHistory } from '../.agents/skills/job-search/scripts/store.mjs';
+import { saveThreadSettings, setArchived } from '../.agents/skills/job-search/scripts/followups.mjs';
 import { saveCompany } from '../.agents/skills/job-search/scripts/profile.mjs';
-import { dashboardTemplate, dataDirectory, readSnapshot, recordKey } from './snapshot.mjs';
+import { InterviewError, saveInterview } from '../.agents/skills/job-search/scripts/interviews.mjs';
+import { dashboardTemplate, dataDirectory, readSnapshot, recordKey, messageKey } from './snapshot.mjs';
 import { createMapService, MapError } from './map-service.mjs';
-import { readChatDirectory } from './chat-service.mjs';
+import { readChatDirectory, readPendingChat, updatePendingChat } from './chat-service.mjs';
 import {
   currentAttachment, previewPreferences, ProfileError, readCurrentResumePdfText, readDashboardProfile, readVersion,
   restoreVersion, saveDashboardProfile,
@@ -33,6 +34,8 @@ const assets = {
   '/overview.css': ['overview.css', 'text/css'],
   '/board.css': ['board.css', 'text/css'],
   '/board.js': ['board.js', 'text/javascript'],
+  '/interviews.js': ['interviews.js', 'text/javascript'],
+  '/interviews.css': ['interviews.css', 'text/css'],
   '/profile.js': ['profile.js', 'text/javascript'],
   '/profile.css': ['profile.css', 'text/css'],
   '/selection.js': ['selection.js', 'text/javascript'],
@@ -101,7 +104,13 @@ export function createDashboardServer(directory) {
     try {
       const item = listPipeline(db, null, null, []).find(row => recordKey(row) === input.key);
       if (!item) throw new MapError('这条记录已变化，请刷新后重试。', 409);
-      if (input.action === 'company' && item.company && item.company === input.company
+      if (input.action === 'handled' && item.threadId && item.needsReply) {
+        if (!input.messageKey || messageKey(item) !== input.messageKey) throw new MapError('有新消息，请刷新后查看。',409);
+        saveThreadSettings(db,{ ...item, handledId:item.latestMessageId });
+      } else if (input.action === 'archive' && !item.interview && typeof input.archived === 'boolean') {
+        if (input.messageKey !== messageKey(item)) throw new MapError('会话已更新，请刷新。',409);
+        setArchived(db,item,input.archived);
+      } else if (input.action === 'company' && item.company && item.company === input.company
         && ['blocked','avoid','prefer','remove'].includes(input.mode)) {
         saveCompany(db, { name: item.company, mode: input.mode });
       } else if (input.action === 'stop' && item.threadId && typeof input.stopped === 'boolean') {
@@ -119,7 +128,22 @@ export function createDashboardServer(directory) {
     }
     const db = openStore(DatabaseSync, directory, true);
     try {
-      if (input.action === 'favorite' && typeof input.favorite === 'boolean') {
+      if (input.action === 'applied') {
+        const saved = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(input.platform, input.id);
+        const job = saved && JSON.parse(saved.body);
+        if (!job || job.company !== input.company) throw new MapError('岗位已变化，请刷新。',409);
+        const pipeline = listPipeline(db,input.platform,null,[]);
+        if (pipeline.some(r=>r.jobId===input.id)) throw new MapError('已有记录，请在投递与沟通中查看。',409);
+        const accounts = [...new Set(pipeline.map(r=>r.account))];
+        const account = (typeof input.account === 'string' && input.account.trim()) || (accounts.length===1 && accounts[0]);
+        if (!account) throw new MapError('请填写该平台对应的账号标识。',400);
+        const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
+        if (!input.date || input.date>today) throw new MapError('请核对实际投递日期。');
+        try {
+          syncHistory(db,[{ platform:job.platform, jobId:job.id, account, eventDate:input.date, company:job.company,
+            title:job.title, jobUrl:job.url, evidence:'本人在本地看板确认已投递' }], { insertOnly:true });
+        } catch(error) { throw new MapError(error.message); }
+      } else if (input.action === 'favorite' && typeof input.favorite === 'boolean') {
         try { saveFavorite(db, input); }
         catch { throw new MapError('未能更新收藏，请刷新后重试。', 409); }
       } else if (input.action === 'block' && typeof input.blocked === 'boolean') {
@@ -127,11 +151,33 @@ export function createDashboardServer(directory) {
         const job = row && JSON.parse(row.body);
         if (!job || input.company !== job.company) throw new MapError('公司已变化，请刷新。', 409);
         const rule = companyRule(job, effectivePrefs(db));
+        if (rule?.source === 'interview') throw new MapError('请在「面试」中修改结果。', 409);
         if (input.blocked && rule?.mode !== 'blocked') saveCompany(db, { name: job.company, mode: 'blocked' });
         if (!input.blocked && rule?.mode === 'blocked') saveCompany(db, { name: rule.name, mode: 'remove' });
       } else throw new MapError('请核对收藏或屏蔽操作。');
     } finally { db.close(); }
     return dashboard();
+  }
+
+  function changeInterview(input) {
+    const db = openStore(DatabaseSync, directory, true);
+    let saved;
+    try {
+      const keys = input.recordKeys ?? (input.recordKey ? [input.recordKey] : []);
+      if (!Array.isArray(keys) || keys.some(k=>typeof k !== 'string') || new Set(keys).size !== keys.length) {
+        throw new InterviewError('请选择有效的投递记录。');
+      }
+      const records = keys.length ? listPipeline(db, null, null, []) : [];
+      const jobs = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
+      const sources = keys.map(key => {
+        const row = records.find(r => recordKey(r) === key);
+        if (!row?.company) throw new InterviewError('岗位记录已变化，请刷新后重试。',409);
+        const savedJob = row.jobId && jobs.get(row.platform,row.jobId);
+        return { ...row, city: savedJob ? JSON.parse(savedJob.body).location : null };
+      });
+      saved = saveInterview(db, input, sources);
+    } finally { db.close(); }
+    return { ...dashboard(), savedInterviewId: saved.id };
   }
 
   const server = createServer(async (req, res) => {
@@ -161,6 +207,7 @@ export function createDashboardServer(directory) {
         }
         if (req.method === 'GET' && path === '/api/profile') return json(res, readDashboardProfile(directory));
         if (req.method === 'GET' && path === '/api/profile/chats') {
+          if (url.searchParams.has('pending')) return json(res,readPendingChat(directory,url.searchParams.get('pending')));
           return json(res, readChatDirectory(directory,url.searchParams.get('key')));
         }
         if (req.method === 'GET' && path === '/api/profile/pdf-text') {
@@ -176,6 +223,10 @@ export function createDashboardServer(directory) {
         }
         if (req.method === 'POST' && req.headers.origin === origin) {
           const input = await jsonBody(req, 512 * 1024);
+          if (path === '/api/profile/chats') {
+            updatePendingChat(directory,input);
+            return json(res,dashboard());
+          }
           if (path === '/api/profile/preview') return json(res, previewPreferences(directory, input));
           if (path === '/api/profile/restore') return json(res, restoreVersion(directory, input));
           if (path === '/api/profile') {
@@ -200,11 +251,12 @@ export function createDashboardServer(directory) {
         }
       }
 
-      if (req.method === 'POST' && (path.startsWith('/api/map/') || path === '/api/record' || path === '/api/listing')) {
+      if (req.method === 'POST' && (path.startsWith('/api/map/') || ['/api/record','/api/listing','/api/interview'].includes(path))) {
         if (req.headers.origin !== origin) return json(res, { error: '请从本机看板操作。' }, 403);
-        const input = await jsonBody(req);
+        const input = await jsonBody(req, path === '/api/interview' ? 512 * 1024 : undefined);
         if (path === '/api/record') return json(res, changeRecord(input));
         if (path === '/api/listing') return json(res, changeListing(input));
+        if (path === '/api/interview') return json(res, changeInterview(input));
         if (path === '/api/map/home') return json(res, map.saveHome(input));
         if (path === '/api/map/key') return json(res, map.saveKey(input));
         if (path === '/api/map/search') return json(res, { matches: await map.searchAddress(input) });
@@ -214,7 +266,7 @@ export function createDashboardServer(directory) {
       return json(res, { error: '页面或数据入口不存在。' }, 404);
     } catch (error) {
       if (error instanceof ProfileError) return json(res, { error: error.message, conflicts: error.conflicts }, error.status);
-      if (error instanceof MapError) return json(res, { error: error.message }, error.status);
+      if (error instanceof MapError || error instanceof InterviewError) return json(res, { error: error.message }, error.status);
       return json(res, { error: '本地看板暂时无法读取数据，请重新打开。' }, 500);
     }
   });

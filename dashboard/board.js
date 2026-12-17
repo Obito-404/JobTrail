@@ -1,15 +1,27 @@
 (() => {
   'use strict';
-  const stages = { waiting: '待 HR 回复', talking: '沟通中', interview: '面试邀约', rejected: '明确拒绝', unknown: '进展待核实' };
+  const stages = {
+    waiting: '待 HR 回复', talking: '沟通中', interview: '面试邀约', rejected: '明确拒绝',
+    archived:'已结束沟通', unanswered: '长期未回复', unknown: '进展待核实',
+  };
+  const recordStage = row => row.currentStage ?? row.interview?.status ?? row.stage ?? 'unknown';
+  const stageFilters = {
+    waiting: stages.waiting, talking: stages.talking, meeting_upcoming: '待面试', meeting_waiting: '等结果', meeting_offer: 'Offer', meeting_done: '面试已结束',
+    rejected: stages.rejected, archived: stages.archived, unanswered: stages.unanswered, unknown: stages.unknown,
+  };
+  function filterStage(row) {
+    const stage = recordStage(row);
+    return stage === 'interview' || row.interview ? 'meeting_' + window.JobTrailInterviews.statusGroup(stage) : stage;
+  }
   const flags = {
     read: '已读未回', reply: '来信待查看', followup: '可跟进', missing: '缺少详情',
-    closed: '已下架', stopped: '已停止跟进', blocked: '已屏蔽公司',
+    closed: '已下架', stopped: '已停止跟进', blocked: '不再推荐',
   };
   const recordActions = { sent: '已发简历', contact_only: '只开聊', other: '其他记录' };
   const actions = { apply: '正式投递', resume_sent: '会话发简历', contact: '主动开聊', message: '发消息' };
   const results = { verified: '已确认', pending: '提交待核实', failed: '未成功' };
   const fallbackPlatforms = { '51job': '前程无忧', boss: 'BOSS 直聘', liepin: '猎聘', zhaopin: '智联招聘' };
-  const defaults = { savedJobs: 0, records: [], events: [], workplaceJobs: [], latest: {}, platformStats: {} };
+  const defaults = { savedJobs: 0, records: [], events: [], interviews: [], workplaceJobs: [], latest: {}, platformStats: {} };
   const filters = () => ({ query: '', platform: '', city: '', stage: '', flag: '', kind: '', result: '', order: 'recent' });
   const number = new Intl.NumberFormat('zh-CN');
   const wall = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
@@ -25,17 +37,14 @@
       case 'missing': return !row.hasDetail && row.availability !== 'closed';
       case 'closed': return row.availability === 'closed';
       case 'stopped': return row.stopped;
-      case 'blocked': return row.companyMode === 'blocked';
+      case 'blocked': return row.companyMode === 'blocked' && !row.interviewExcluded;
       default: return false;
     }
   };
-  const requestedView = () => location.hash === '#greetings' ? 'profile' : ['profile','analysis','nearby','jobs','records'].includes(location.hash?.slice(1))
+  const requestedView = () => location.hash==='#chats' ? 'records' : ['#greetings','#companies'].includes(location.hash) ? 'profile' : ['profile','analysis','nearby','jobs','records','interviews'].includes(location.hash?.slice(1))
     ? location.hash.slice(1) : 'progress';
 
-  const navigation = {
-    progress: ['总览', 'layout-dashboard'], records: ['投递明细', 'list-filter'], jobs: ['选岗位', 'briefcase-business'],
-    nearby: ['离家最近', 'map-pin'], analysis: ['效果分析', 'chart-no-axes-combined'], profile: ['简历与偏好', 'user-round'],
-  };
+  const navigation={progress:'今天',jobs:'找岗位',records:'投递与沟通',interviews:'面试',analysis:'复盘'};
   // Daily totals use the platform action day in China. Import time can be months later.
   function activity(snapshot, days) {
     const today = snapshot.summary?.day || wall.format(new Date(snapshot.generatedAt || Date.now())).slice(0, 10);
@@ -73,14 +82,14 @@
     data() {
       return {
         snapshot: { ...defaults, ...JSON.parse(document.getElementById('jobtrail-data').textContent) },
-        connected: location.protocol !== 'file:', loadError: '', refreshing: false, menuOpen: false, mobilePane: 'agenda',
+        connected: location.protocol !== 'file:', loadError: '', refreshing: false, expandedTasks: {},
         navigation, period: 14, pointIndex: null, spotlightPlatform: '',
         view: requestedView(), draftOpen: false, mode: 'records', filters: filters(), page: 0, pageSize: 20,
-        stages, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
+        stages, stageFilters, recordStage, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
-        task: '', jobScope: 'eligible', listingNotice: '', initialPane: 'resume',
+        fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', listingNotice: '', initialPane: 'resume',
         dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
-        companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '加入黑名单' },
+        companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '不再推荐' },
         matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低' },
         availability: { open: '在招', closed: '已下架', unknown: '在招情况待核实' },
       };
@@ -97,22 +106,27 @@
       localStamp() { return this.snapshot.generatedAt ? this.pretty(this.snapshot.generatedAt) : ''; },
       ringFocus() { return this.groups.find(group => group.id === this.spotlightPlatform); },
       loading() { return this.connected && !this.snapshot.generatedAt && !this.loadError; },
-      tasks() {
-        const s = this.snapshot.summary;
-        return s ? [
-          ['reply', 'HR 来信', s.awaitingReview], ['interview', '面试邀约', s.interviews],
-          ['followup', '可跟进', s.followupReady], ['matches', '今日新匹配', s.newMatched],
-        ] : [];
+      interviewLabels() { return this.snapshot.interviewLabels ?? {}; },
+      activeInterviews() { return this.snapshot.interviews.filter(row => !row.ended); },
+      todayLabel(){
+        const date=this.snapshot.summary?.day||wall.format(new Date()).slice(0,10);
+        return Number(date.slice(5,7))+'月'+Number(date.slice(8))+'日　周'+'日一二三四五六'[new Date(date).getUTCDay()];
       },
-      activeTask() { return this.task || this.tasks.find(item => item[2])?.[0] || 'matches'; },
-      taskRows() {
-        if (this.activeTask === 'matches') return this.snapshot.workplaceJobs.filter(job => job.newMatched);
-        const key = { reply: 'lastInboundAt', interview: 'stageAt', followup: 'sentAt' }[this.activeTask];
-        const direction = this.activeTask === 'followup' ? 1 : -1;
-        return this.snapshot.records.filter(row => this.activeTask === 'reply' ? row.needsReply
-          : this.activeTask === 'followup' ? row.followupReady : row.stage === 'interview')
-          .sort((a,b) => direction * (a[key] ?? '').localeCompare(b[key] ?? ''));
+      dailyGroups(){
+        const day=this.snapshot.summary?.day||wall.format(new Date()).slice(0,10);
+        const meetings=this.snapshot.interviews;
+        const records=this.snapshot.records;
+        const booked=meetings.filter(r=>['scheduled','interviewing'].includes(r.status));
+        return [
+          {key:'today',name:'今天的面试',action:'看安排',rows:booked.filter(r=>r.date===day)},
+          {key:'reply',name:'HR 来信',action:'查看沟通',rows:records.filter(r=>r.needsReply).sort((a,b)=>(b.lastInboundAt||'').localeCompare(a.lastInboundAt||''))},
+          {key:'confirm',name:'待确认',action:'更新进展',rows:meetings.filter(r=>['passed','needs_review'].includes(r.status)||booked.includes(r)&&(!r.date||r.date<day))},
+          {key:'followup',name:'可跟进',action:'查看沟通',rows:records.filter(r=>r.followupReady)},
+          {key:'offer',name:'待决定',action:'查看 Offer',rows:meetings.filter(r=>r.status==='offer')},
+          {key:'matches',name:'今日新匹配',action:'查看岗位',rows:this.snapshot.workplaceJobs.filter(job=>job.newMatched)},
+        ].filter(group=>group.rows.length);
       },
+      expandedRecords(){return this.fullList || this.mode==='events'|| Boolean(this.filters.stage||this.filters.flag||this.filters.kind||this.filters.query||this.filters.platform);},
       missingSetup() {
         return this.snapshot.setup && !this.snapshot.setup.resume ? ['简历', ...this.missingPreferences] : this.missingPreferences;
       },
@@ -122,7 +136,7 @@
       },
       gettingStarted() {
         const s = this.snapshot;
-        return this.connected && s.setup && !s.savedJobs && !s.records.length && !s.events.length && !s.summary?.unlinkedReview;
+        return this.connected && s.setup && !s.savedJobs && !s.records.length && !s.events.length && !s.interviews.length && !s.summary?.unlinkedReview;
       },
       breakdown() {
         const rows = this.snapshot.effectiveness?.[this.dimension] ?? [];
@@ -139,8 +153,8 @@
         return [
           { label: '已发简历', icon: 'send', kind: 'sent', value: records.filter(hasResume).length },
           { label: '只开聊', icon: 'message-circle', kind: 'contact_only', value: records.filter(contactOnly).length },
-          { label: '待 HR 回复', icon: 'clock-3', stage: 'waiting', value: records.filter(row => row.stage === 'waiting').length },
-          { label: '面试邀约', icon: 'calendar-check', stage: 'interview', value: records.filter(row => row.stage === 'interview').length },
+          { label: '待 HR 回复', icon: 'clock-3', stage: 'waiting', value: records.filter(row => recordStage(row) === 'waiting').length },
+          { label: '面试进展', icon: 'calendar-check', stage: 'interview', value: this.activeInterviews.length },
         ];
       },
       pendingCount() { return this.snapshot.events.filter(row => row.result === 'pending').length; },
@@ -155,13 +169,14 @@
           const start = offset;
           offset += portion;
           const stats = this.snapshot.platformStats[group.id];
-          const counts = stats?.stages ?? Object.fromEntries(Object.keys(stages).map(stage =>
-            [stage, group.records.filter(row => row.stage === stage).length]));
+          const counts = stats?.stages ?? Object.fromEntries(Object.keys({ ...stages, ...this.interviewLabels }).map(stage =>
+            [stage, group.records.filter(row => recordStage(row) === stage).length]));
           return {
             ...group, start, portion, arc: portion === 100 ? 100 : Math.max(portion - .85, portion * .6),
             sent: stats?.resumesSent ?? group.records.filter(hasResume).length,
             saved: stats?.savedJobs ?? '—', checked: this.snapshot.latest[group.id],
-            description: Object.entries(counts).filter(([,count]) => count).map(([stage,count]) => stages[stage] + ' ' + count).join(' · ') || '暂无进展',
+            description: Object.entries(counts).filter(([,count]) => count)
+              .map(([stage,count]) => (stages[stage] || this.interviewLabels[stage]) + ' ' + count).join(' · ') || '暂无进展',
           };
         });
       },
@@ -178,7 +193,8 @@
           if (f.city && (row.city ?? '?') !== f.city) return false;
           if (query && ![row.company, row.title].join(' ').toLocaleLowerCase().includes(query)) return false;
           if (this.mode === 'events') return (!f.kind || row.kind === f.kind) && (!f.result || row.result === f.result);
-          if (f.stage && (row.stage || 'unknown') !== f.stage) return false;
+          if (!f.stage && ['unanswered','archived'].includes(recordStage(row))) return false;
+          if (f.stage && f.stage !== 'all' && filterStage(row) !== f.stage && recordStage(row) !== f.stage) return false;
           if (f.flag && !marked(row, f.flag)) return false;
           return !f.kind || actionGroup(row) === f.kind;
         });
@@ -220,50 +236,19 @@
       leaveChart(event) {
         if (event.pointerType === 'mouse' && !event.target.matches(':focus-visible')) this.pointIndex = null;
       },
-      async initMotion() {
-        if (!this.connected) return;
-        const root = this.$refs.hero;
-        try {
-          const motion = await import('./assets/motion/motion.js');
-          if (!root?.isConnected) return;
-          if (!root.classList.contains('is-entered') && !root.classList.contains('is-entering')) motion.refresh();
-          const moments = await import('./assets/moments/moments.js');
-          if (root.isConnected) await moments.mountAll(root);
-        } catch {
-          document.documentElement.classList.add('m-enter-done', 'mo-safe');
-        }
-      },
-      async releaseMotion() {
-        const root = this.$refs.hero;
-        if (this.connected && root) {
-          const moments = await import('./assets/moments/moments.js').catch(() => null);
-          moments?.unmountAll(root);
-        }
-      },
-      async toggleMenu() {
-        this.menuOpen = !this.menuOpen;
-        if (this.menuOpen) {
-          await this.$nextTick();
-          document.querySelector('#navigation button')?.focus();
-        }
-      },
-      closeMenu() {
-        if (!this.menuOpen) return;
-        this.menuOpen = false;
-        this.$refs.menuToggle?.focus();
-      },
       readView() {
-        this.menuOpen = false;
         if (location.hash === '#top') return;
         this.view = requestedView();
+        if(this.view==='records'){ this.mode='records';this.filters=filters();this.fullList=false; }
         if (location.hash === '#chats') this.$refs.chats?.open();
         else {
           this.$refs.chats?.close();
-          if (location.hash === '#greetings') this.$refs.profile?.showGreetings();
+          if (['#greetings','#companies'].includes(location.hash)) {
+            this.$refs.profile?.openPreferenceSection(location.hash.slice(1));
+          }
         }
       },
       chooseView(view, scope = 'eligible') {
-        this.closeMenu();
         this.listingNotice = '';
         if (view === 'jobs') this.jobScope = scope;
         if (view === 'profile') {
@@ -288,23 +273,95 @@
         } finally { this.refreshing = false; }
       },
       rate(value) { return value == null ? '—' : (value * 100).toFixed(1) + '%'; },
-      openTask(row) {
-        if (this.activeTask === 'matches') return this.chooseView('jobs', 'matches');
-        return this.showDetail(row, 'records');
+      go(id){
+        this.filters=filters();this.mode='records';this.fullList=false;this.page=0;
+        this.chooseView(id);
+        if(id==='records'||id==='interviews')this.$refs.interviews?.clear();
       },
-      taskHint(row) {
-        if (this.activeTask === 'matches') return [row.salary, this.matches[row.match]].filter(Boolean).join(' · ');
-        if (this.activeTask === 'followup') return '上次发信 ' + this.pretty(row.sentAt);
-        if (this.activeTask === 'interview') return '核对时间 ' + this.pretty(row.stageAt);
-        return (row.recruiter || 'HR') + ' 来信 ' + this.pretty(row.lastInboundAt);
+      openTask(key,row){
+        if(key==='matches')return this.openListing(row);
+        if(['reply','followup'].includes(key))return this.openRecord(row);
+        this.openInterviews(row);
+      },
+      allTasks(group){
+        if(group.key==='matches')return this.chooseView('jobs','matches');
+        if(['reply','followup'].includes(group.key))return this.showWork(group.key);
+        this.expandedTasks[group.key]=!this.expandedTasks[group.key];
+      },
+      taskHint(key,row){
+        if(key==='matches')return [row.city,row.salary,this.matches[row.match]].filter(Boolean).join('　');
+        if(key==='reply')return [row.recruiter||'HR', this.platforms[row.platform],this.pretty(row.lastInboundAt)].join('　');
+        if(key==='followup')return '上次发信 '+this.pretty(row.sentAt);
+        if(key==='today')return [row.time||'时间待定','第 '+row.rounds.length+' 轮',row.mode].filter(Boolean).join('　');
+        if(key==='offer')return '已收到 Offer，等待决定';
+        if(row.status==='passed')return '本轮已通过，确认下一步';
+        if(row.status==='needs_review')return '补录面试结果';
+        return row.date?'面试时间已过，补记结果':'待确认面试时间';
+      },
+      async openInterviews(row,chatKey){
+        this.go('interviews');
+        await this.$nextTick();
+        await this.$refs.interviews.browse(row,chatKey);
+      },
+      async openRecord(row){
+        const meeting=this.snapshot.interviews.find(m=>m.recordKeys?.includes(row.key));
+        if(meeting)return this.openInterviews(meeting,row.needsReply && row.chatKey);
+        this.go('records');
+        await this.$nextTick();
+        this.$refs.interviews.browse(row);
+      },
+      editFromDetail(){
+        const record=this.detailRecord;
+        this.$refs.detailDialog.close();
+        this.$refs.interviews.editRecord(record);
+      },
+      async openListing(job){
+        const row=this.snapshot.records.find(item=>item.key===job.recordKey);
+        if(row)return this.openRecord(row);
+        this.chooseView('jobs','all');
+        await this.$nextTick();
+        this.$refs.jobs.query=job.company||job.title||'';
+        this.$refs.jobs.platform=job.platform;
+      },
+      async switchMap(){
+        const map=this.view==='nearby';
+        const source=map?this.$refs.map:this.$refs.jobs;
+        const {query,platform,city,scope}=source;
+        this.chooseView(map?'jobs':'nearby',scope==='active'?'all':scope);
+        await this.$nextTick();
+        const dest=map?this.$refs.jobs:this.$refs.map;
+        Object.assign(dest,{query,platform,city,scope:map&&scope==='active'?'all':scope});
+      },
+      async register(job){
+        this.registration={job,date:this.snapshot.summary?.day||'',account:'',error:''};
+        await this.$nextTick();this.$refs.registration.showModal();
+      },
+      async saveRegistration(){
+        if(this.saving)return;
+        const {job,date,account}=this.registration;
+        this.saving=true;
+        try{
+          const res=await fetch('./api/listing',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({action:'applied',platform:job.platform,id:job.id,company:job.company,date,account})});
+          const snapshot=await res.json();
+          if(!res.ok)throw new Error(snapshot.error);
+          this.snapshot=snapshot;
+          this.$refs.registration.close();
+          const row=snapshot.records.find(r=>r.listingId===job.id&&r.platform===job.platform);
+          if(row)await this.openRecord(row);
+        }catch(error){this.registration.error=error.message;}
+        finally{this.saving=false;}
       },
       showWork(stage = '', kind = '', platform = '') {
+        const selecting = this.fullList;
+        this.fullList=true;
         const flag = Object.hasOwn(flags, stage) ? stage : '';
-        if (this.view === 'records' && this.mode === 'records') {
+        if (selecting && this.view === 'records' && this.mode === 'records') {
           const field = flag ? 'flag' : 'stage';
           this.filters[field] = this.filters[field] === stage ? '' : stage;
         } else {
-          this.filters = { ...filters(), stage: flag ? '' : stage, flag, kind, platform };
+          const includeArchive = !stage && (kind || platform) && (this.snapshot.summary?.unanswered || this.snapshot.records.some(r=>r.currentStage==='archived'));
+          this.filters = { ...filters(), stage: flag ? '' : includeArchive ? 'all' : stage, flag, kind, platform };
           this.moreFilters = false;
         }
         this.mode = 'records';
@@ -317,7 +374,7 @@
       },
       async changeListing(job, action) {
         if (this.saving || !job) return;
-        if (action === 'block' && !job.blocked && !window.confirm('屏蔽「' + job.company + '」？以后将跳过这家公司，已保存的进展会保留。')) return;
+        if (action === 'block' && !job.blocked && !window.confirm('以后跳过「' + job.company + '」的岗位？')) return;
         const { platform, id, company } = job;
         this.saving = true;
         this.recordNotice = '';
@@ -330,7 +387,7 @@
           if (!res.ok) throw new Error(snapshot.error);
           this.snapshot = snapshot;
           this.listingNotice = action === 'favorite' ? (input.favorite ? '已加入我的收藏。' : '已取消收藏。')
-            : (input.blocked ? '已屏蔽，可在「已屏蔽」中取消。' : '已取消屏蔽。');
+            : (input.blocked ? '已设为不再推荐。' : '已恢复推荐。');
         } catch (error) { this.listingNotice = error.message || '未能保存，请稍后重试。'; }
         finally { this.saving = false; }
       },
@@ -351,6 +408,22 @@
         } catch (error) { this.recordNotice = error.message || '未能保存，请稍后重试。'; }
         finally { this.saving = false; }
       },
+      async chatUpdated(snapshot,key) {
+        this.snapshot=snapshot;
+        const row=key && snapshot.records.find(r=>r.chatKey===key);
+        if(row)await this.openRecord(row);
+      },
+      interviewSaved(snapshot) {
+        const current = this.$refs.detailDialog.open ? this.detailRecord : null;
+        this.snapshot = snapshot;
+        if (current && this.detailMode === 'records') this.detailItem = snapshot.records.find(row => row.key === current.key);
+        if (current) this.recordNotice = '面试进展已保存。';
+      },
+      showArchive() {
+        this.mode = 'records';
+        this.filters = { ...filters(), stage: 'unanswered' };
+        this.page = 0;
+      },
       number(value) { return number.format(value); },
       pretty(value) { return value ? wall.format(new Date(value)) : '日期未记录'; },
       formatDate(date, time) { return time ? this.pretty(time) : date ?? '日期未记录'; },
@@ -369,7 +442,7 @@
       togglePlatform(id) { this.filters.platform = this.filters.platform === id ? '' : id; this.page = 0; },
       changePage(amount) { this.page = Math.max(0, Math.min(this.page + amount, this.pages - 1)); },
       chooseMode(mode) {
-        if (mode === this.mode) return;
+        if (mode === this.mode && this.filters.stage !== 'unanswered') return;
         this.mode = mode;
         this.moreFilters = false;
         Object.assign(this.filters, { kind: '', stage: '', flag: '', result: '', order: 'recent' });
@@ -387,6 +460,7 @@
       },
     },
   }).component('nearby-panel', window.JobTrailNearby).component('profile-panel', window.JobTrailProfile)
+    .component('interview-panel', window.JobTrailInterviews)
     .component('chat-panel', window.JobTrailChats)
     .component('job-list', window.JobTrailSelection).mount('#app');
 })();

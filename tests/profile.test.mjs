@@ -228,8 +228,16 @@ test('仅改偏好不重建简历，分别合并来自聊天和看板的不同�
   const result = saveDashboardProfile(directory,{versions:before.versions,preferences:prefs});
   assert.equal(result.resume.id,version.id);
   assert.equal(result.preferences.educationMax,'bachelor');
-  assert.equal(result.preferences.companies[0].mode,'blocked');
+  assert.deepEqual(result.preferences.companies,[{ name:'某公司',mode:'blocked' }]);
   for (const [key,value] of Object.entries(prefs)) assert.deepEqual(readProfile(db).preferences[key],value);
+  const companies = [
+    { name:'某公司',mode:'blocked',reason:'declined' },
+    { name:'新公司',mode:'blocked',reason:'interview_failed' },
+  ];
+  const updated = saveDashboardProfile(directory,{versions:result.versions,preferences:{companies}});
+  assert.deepEqual(readProfile(db).preferences.companies,companies);
+  saveDashboardProfile(directory,{versions:updated.versions,preferences:{companies:[{ ...companies[0],reason:'' }]}});
+  assert.deepEqual(readProfile(db).preferences.companies,[{ name:'某公司',mode:'blocked' }]);
 });
 
 test('同字段冲突和非法数据不会部分覆盖简历或偏好', async t => {

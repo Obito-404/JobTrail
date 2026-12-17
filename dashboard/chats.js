@@ -1,17 +1,25 @@
 (() => {
   'use strict';
   const clock = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'});
-  async function request(key) {
-    const path = './api/profile/chats' + (key ? '?key=' + encodeURIComponent(key) : '');
-    const response = await fetch(path,{headers:{'X-JobTrail-Profile':'1'},cache:'no-store'});
+  async function request(key,param='key',body=null) {
+    const path = './api/profile/chats' + (key ? '?'+param+'=' + encodeURIComponent(key) : '');
+    const options = {headers:{'X-JobTrail-Profile':'1'},cache:'no-store'};
+    if(body){
+      options.method='POST';
+      options.headers['Content-Type']='application/json';
+      options.body=JSON.stringify(body);
+    }
+    const response = await fetch(path,options);
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || '无法读取聊天记录。');
     return result;
   }
   window.JobTrailChats = {
+    request,
     props: { platforms:Object },
+    emits: ['updated'],
     data() { return { threads:[], active:null, messages:[], query:'', platform:'', scope:'', own:false,
-      error:'', loading:false, seq:0, limit:40, fetching:false }; },
+      error:'', loading:false, seq:0, limit:40, fetching:false, pending:null, record:'', saving:false }; },
     computed: {
       visible() {
         const text=this.query.trim().toLowerCase();
@@ -55,13 +63,13 @@
         this.limit=40;
         if (this.active && !this.visible.includes(this.active)) this.back();
       },
-      back() { this.seq++; this.active=null; this.messages=[]; this.error=''; this.loading=false; },
+      back() { this.pending=null; this.record=''; this.seq++; this.active=null; this.messages=[]; this.error=''; this.loading=false; },
       clear() {
         this.back(); this.threads=[]; this.query=''; this.platform=''; this.scope=''; this.own=false; this.fetching=false;
       },
       closed() {
         this.clear();
-        if (location.hash==='#chats') history.replaceState(null,'','./');
+        if (location.hash==='#chats') history.replaceState(null,'','#records');
       },
       async select(thread) {
         this.back();
@@ -70,10 +78,23 @@
         this.loading=true;
         this.own=false;
         try {
+          const pending=thread.unlinkedReview ? await request(thread.key,'pending') : null;
           const result=await request(thread.key);
+          if(seq===this.seq)this.pending=pending;
           if (seq===this.seq) { this.messages=result; this.toEnd(); }
         } catch(error) { if (this.seq===seq) this.error=error.message; }
         finally { if (this.seq===seq) this.loading=false; }
+      },
+      async update(action) {
+        if(this.saving || !this.pending)return;
+        this.saving=true;
+        const key=this.active.key, seq=this.seq;
+        try {
+          const snapshot=await request(null,'key',{key,action,messageKey:this.pending.messageKey,recordKey:this.record});
+          if(this.seq===seq)this.close();
+          this.$emit('updated',snapshot,this.seq===seq && action==='link' ? key : null);
+        } catch(error) { if(this.seq===seq)this.error=error.message; }
+        finally {this.saving=false;}
       },
       toEnd() {
         this.$nextTick(()=>{ const box=this.$refs.bubbles; if (box) box.scrollTop=box.scrollHeight; });
@@ -119,6 +140,17 @@
               <small>{{ platforms[active.platform] }} · {{ active.title || '岗位待核实' }}<template v-if="active.chatCompany"> · 会话显示为「{{ active.chatCompany }}」</template></small>
               <div><small>{{ active.coverage==='visible'?'已同步网页可见消息':'部分记录' }}<template v-if="active.observedAt"> · {{ time(active.observedAt) }} 核对</template></small>
                 <label><input type="checkbox" v-model="own">只看我发的</label>
+              </div>
+              <div class="chat-pending" v-if="pending">
+                <template v-if="pending.choices.length">
+                  <select v-model="record" aria-label="选择待关联的投递">
+                    <option disabled value="">选择同平台的投递</option>
+                    <option v-for="r in pending.choices" :key="r.key" :value="r.key">{{r.company}} · {{r.title}}</option>
+                  </select>
+                  <button class="button primary" :disabled="!record||saving" @click="update('link')">关联投递</button>
+                </template>
+                <small v-else>这个账号下没有可关联的投递。</small>
+                <button class="profile-link" :disabled="saving" @click="update('handled')">标记已处理</button>
               </div>
             </div>
             <div class="chat-bubbles" ref="bubbles" aria-label="双方聊天">

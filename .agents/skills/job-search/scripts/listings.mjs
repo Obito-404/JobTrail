@@ -4,6 +4,7 @@ import { currentResumeRow, effectivePrefs, employerKey } from './profile.mjs';
 import { defaultPrefs, timestamp } from './core.mjs';
 import { locationContext, locationFit, workplaceAddressKey } from './locations.mjs';
 import { jobWorkSchedule, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
+import { interviewCompanyRules } from './interviews.mjs';
 export { workplaceAddressKey } from './locations.mjs';
 
 const companyProfileFields = [
@@ -199,6 +200,8 @@ export function educationFit(requirement, maximum) {
 
 export function companyRule(job, prefs) {
   const names = [job.company, job.companyProfile?.legalName].filter(Boolean).map(employerKey);
+  const interview = prefs[interviewCompanyRules]?.find(rule => names.includes(employerKey(rule.name)));
+  if (interview) return interview;
   const matches = prefs.companies.filter(rule => names.includes(employerKey(rule.name)));
   return ['blocked', 'avoid', 'prefer'].map(mode => matches.find(rule => rule.mode === mode)).find(Boolean);
 }
@@ -211,8 +214,9 @@ export function screen(job, prefs, matchedRole, context) {
   prefs = { ...defaultPrefs, ...prefs };
   const { excluded, review, ...geo } = locationFit(job, prefs, context);
   const locationUnresolved = excluded.length > 0 || review.length > 0;
-  const company = companyMode(job, prefs);
-  if (company === 'blocked') excluded.push('公司已列入黑名单');
+  const rule = companyRule(job, prefs);
+  const company = rule?.mode ?? null;
+  if (company === 'blocked') excluded.push(rule.source === 'interview' ? '按已登记的面试进展跳过该公司' : '公司已列入黑名单');
   if (job.availability?.status === 'closed') excluded.push('岗位已下架');
   if (prefs.locations.length && !prefs.locations.includes('不限')) {
     if (!job.location) review.push('工作地点待核实');
@@ -249,6 +253,8 @@ export function screen(job, prefs, matchedRole, context) {
     ...geo,
     locationUnresolved,
     companyMode: company,
+    interviewExcluded: rule?.source === 'interview',
+    interviewId: rule?.interviewId,
     educationFit: degreeFit,
     companySizeFit: sizeFit,
     workSchedule,

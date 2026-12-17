@@ -7,6 +7,8 @@ import { jobKey, repairQueue } from './repair.mjs';
 import { threadKey } from './followups.mjs';
 import { platforms } from './platforms.mjs';
 
+const hasInvitation = row => row?.currentStage === 'interview' || row?.currentStage === 'scheduled';
+
 function salaryBand(min) {
   if (!min) return '未标明';
   if (min < 10000) return '低于 10K';
@@ -89,6 +91,26 @@ export function previewSelection(db, changes) {
   return { before: counts(current), after: counts(scoped), rows: scoped, search: describeSearch(prefs), exclusions };
 }
 
+// The funnel counts one opportunity per deliberately linked interview.
+function funnel(pipeline) {
+  const groups = new Map();
+  for (const row of pipeline) {
+    if (!row.applied && !row.resumeSent) continue;
+    const id = row.interview?.id ?? row;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(row);
+  }
+  const count = check => [...groups.values()].filter(rows => rows.some(check)).length;
+  const interviewed = row => row.currentStage === 'interview' || Boolean(row.interview && row.interview.status !== 'needs_review');
+  return {
+    sent: groups.size,
+    replies: count(row => interviewed(row) || row.resumeReply === 'replied'),
+    interviews: count(interviewed),
+    offers: count(row => row.interview?.hadOffer),
+    onboarded: count(row => row.currentStage === 'onboarded'),
+  };
+}
+
 export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePrefs(db), now = new Date(),
   selection = selectJobs(jobs, pipeline, prefs, now)) {
   const byId = new Map(jobs.map(job => [jobKey(job.platform, job.id), job]));
@@ -106,9 +128,10 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
   const summary = {
     day, generatedAt: now.toISOString(), latest, syncs: recent,
     tracked: pipeline.length, savedJobs: jobs.length, missingDetail: repair.missingDetail, withoutLink: repair.withoutLink,
-    awaitingReview: count(t => t.needsReply), unlinkedReview, interviews: count(t => t.stage === 'interview'),
+    awaitingReview: count(t => t.needsReply), unlinkedReview,
+    interviews: new Set(pipeline.filter(hasInvitation).map(row => row.interview?.id ?? row)).size, unanswered: count(t => t.currentStage === 'unanswered'),
     followupReady: count(t => t.followupReady), readFollowups: count(t => t.followupReady && t.readWithoutReply),
-    unknown: count(t => !t.stage), pending: actions.filter(row => row.status === 'pending').length,
+    unknown: count(t => t.currentStage === 'unknown'), pending: actions.filter(row => row.status === 'pending').length,
     newEligible: selection.filter(row => row.newEligible).length,
     newMatched: selection.filter(row => row.newMatched).length,
     favorites: jobs.filter(job => job.favoriteAt).length,
@@ -122,7 +145,7 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
     return {
       platform: platforms[row.platform].name, salary: salaryBand(job?.monthlyMinCny),
       area: area(job), role: (!job?.matchStale && job?.match?.role) || row.title || job?.title || '未标明',
-      outcome: row.resumeReply, interview: row.stage === 'interview',
+      outcome: row.resumeReply, interview: hasInvitation(row),
     };
   });
   const breakdown = field => report(sent.map(item => ({ ...item, label: item[field] })),
@@ -141,9 +164,9 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
     const confirmed = time && entry?.lastInboundAt > time;
     const waiting = time && entry?.stage === 'waiting' && entry.stageCheckedAt >= time;
     return { label: row.body.variant, outcome: confirmed ? 'replied' : waiting ? 'waiting' : 'unknown',
-      interview: entry?.stage === 'interview' };
+      interview: hasInvitation(entry) };
   }));
-  return { summary, effectiveness: { total: report(sent.map(s => ({ ...s, label: '全部' })), ['全部'])[0],
+  return { summary, effectiveness: { funnel:funnel(pipeline), total: report(sent.map(s => ({ ...s, label: '全部' })), ['全部'])[0],
     platform: breakdown('platform'), role: breakdown('role'), area: breakdown('area'),
     salary: breakdown('salary'), copy } };
 }

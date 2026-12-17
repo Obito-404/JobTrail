@@ -135,6 +135,8 @@
         for (const job of this.jobs) {
           if (this.scope === 'eligible' && (!job.eligible || !job.inScope)) continue;
           if (this.scope === 'favorites' && !job.favoriteAt) continue;
+          if (this.scope === 'blocked' && !job.blocked) continue;
+          if (this.scope === 'matches' && !job.newMatched) continue;
           if (this.scope === 'active' && job.availability === 'closed') continue;
           if (this.platform && job.platform !== this.platform) continue;
           if (this.city && job.city !== this.city) continue;
@@ -421,7 +423,7 @@
     template: `
       <section class="nearby-panel">
         <div class="page-heading">
-          <div><h1>离家最近</h1><p>从住址到实际工作地点的直线距离</p></div>
+          <div><h2>离家最近</h2><p>从住址到实际工作地点的直线距离</p></div>
           <button v-if="connected" type="button" class="button" @click="settingsOpen = !settingsOpen">地址定位设置</button>
         </div>
 
@@ -473,7 +475,7 @@
               <label>平台<select v-model="platform"><option value="">全部平台</option><option v-for="(label, id) in platforms" :key="id" :value="id">{{ label }}</option></select></label>
               <label>城市<select v-model="city"><option value="">全部城市</option><option v-for="name in cities" :key="name">{{ name }}</option></select></label>
               <label>离家距离<select v-model="radius" :disabled="!home"><option value="">不限</option><option v-for="n in [5,10,15,20,30,50]" :key="n" :value="n">{{ n }} 公里内</option></select></label>
-              <label>岗位范围<select v-model="scope"><option value="all">全部岗位</option><option value="active">隐藏已下架</option><option value="eligible">通过初筛</option><option value="favorites">我的收藏</option></select></label>
+              <label>岗位范围<select v-model="scope"><option value="all">全部岗位</option><option value="active">隐藏已下架</option><option value="eligible">通过初筛</option><option value="favorites">我的收藏</option><option value="blocked">已跳过</option><option value="matches">今日新匹配</option></select></label>
             </div>
             <p class="result-count" v-if="listingNotice" role="status">{{ listingNotice }}</p>
             <div v-if="connected && pendingPlaces.length" class="locate-actions">

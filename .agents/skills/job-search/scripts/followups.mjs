@@ -3,7 +3,8 @@ import { choice, platformId, requiredString, saveSetting, setting, timestamp, tr
 import { chatMetadata, listMessages } from './messages.mjs';
 import { listActions } from './history.mjs';
 import { effectivePrefs } from './profile.mjs';
-import { companyMode } from './listings.mjs';
+import { companyRule } from './listings.mjs';
+import { interviewEnded, interviewTarget } from './interviews.mjs';
 
 export const threadKey = item => JSON.stringify([item.platform, item.account, item.threadId]);
 const flagKey = item => 'thread:' + createHash('sha256').update(threadKey(item)).digest('hex');
@@ -63,7 +64,12 @@ export function conversations(db, platform, account) {
   return map;
 }
 
-export function threadFacts(db, group, entry, job, prefs, time) {
+export function setArchived(db, row, enabled) {
+  saveSetting(db, 'archive:' + interviewTarget(row), enabled
+    ? { at:new Date().toISOString(), message:row.latestMessageId ?? null } : null);
+}
+
+export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = prefs) {
   const flags = threadSettings(db, entry);
   const messages = group?.messages ?? [];
   const actions = group?.actions ?? [];
@@ -79,22 +85,40 @@ export function threadFacts(db, group, entry, job, prefs, time) {
   const lastSyncAt = [flags.checkedAt, entry.stageCheckedAt, entry.readCheckedAt,
     ...messages.map(msg => msg.observedAt)].filter(Boolean).sort().at(-1) ?? null;
   const stopped = Boolean(flags.stopped);
-  const mode = companyMode({ ...job, company: entry.company ?? job?.company }, prefs);
+  const rule = companyRule({ ...job, company: entry.company ?? job?.company }, prefs);
+  const mode = rule?.mode ?? null;
   const blocked = mode === 'blocked';
+  const interviewExcluded = rule?.source === 'interview';
   const closed = job?.availability?.status === 'closed';
   const replied = incoming && sent.some(a => a.operation === 'reply:' + incoming.id);
   const after = lastInboundAt && lastOutboundAt && lastOutboundAt > lastInboundAt;
   const waitingOnUser = latest?.direction === 'incoming' && !after && !replied && flags.handledId !== latest.id;
-  const needsReply = Boolean(waitingOnUser && entry.stage !== 'rejected' &&
+  const archivedAt = setting(db, 'archive:' + interviewTarget(entry), null);
+  const manualArchive = Boolean(archivedAt && !entry.interview && !['interview','rejected'].includes(entry.stage)
+    && !(latest?.direction === 'incoming' && latest.id !== archivedAt.message)
+    && !(lastInboundAt > archivedAt.at) && !(entry.stage === 'talking' && entry.stageCheckedAt > archivedAt.at));
+  const needsReply = Boolean(!manualArchive && waitingOnUser && !interviewEnded(entry.interview?.status) && entry.stage !== 'rejected' &&
     !(flags.observedId === latest.id && flags.needsReply === false));
   const readChanged = (lastInboundAt && lastInboundAt > (entry.readCheckedAt ?? ''))
     || (lastOutboundAt && lastOutboundAt > (entry.readCheckedAt ?? ''));
   const readWithoutReply = needsReply ? false : readChanged ? null : entry.readWithoutReply;
   const ambiguous = (group?.jobs.size ?? 0) > 1 || (entry.jobId && group?.jobs.size && !group.jobs.has(entry.jobId));
   const days = lastOutboundAt ? Math.floor((time - Date.parse(lastOutboundAt)) / 86400000) : null;
-  const reason = !entry.threadId ? '缺少会话' : stopped ? '已停止跟进' : blocked ? '公司已屏蔽'
+  const canFollow = !entry.interview && ['waiting', 'talking'].includes(entry.stage);
+  // Derive the archive on read so later replies or corrected observations reopen just this application.
+  const lastFollowupAt = followups.map(item => item.eventAt).sort().at(-1);
+  const newerConversation = entry.stage === 'talking' && entry.stageCheckedAt >= lastFollowupAt;
+  const archived = Boolean(canFollow && entry.threadId && !stopped && !ambiguous && !pending
+    && savedPrefs.maxFollowups > 0 && followups.length >= savedPrefs.maxFollowups
+    && savedPrefs.followupDays > 0 && days >= savedPrefs.followupDays
+    && lastFollowupAt && !newerConversation && followups.every(item => item.eventAt) && latest?.direction !== 'incoming'
+    && (!outgoing || outgoing.sentAt) && (!incoming || (lastInboundAt && lastInboundAt < lastFollowupAt)));
+  const currentStage = manualArchive ? 'archived' : archived ? 'unanswered' : entry.interview?.status ?? entry.stage ?? 'unknown';
+  const reason = manualArchive ? '已结束沟通' : !entry.threadId ? '缺少会话' : stopped ? '已停止跟进' : interviewExcluded ? '按面试进展跳过'
+    : entry.interview ? '已进入面试流程，停止投递跟进' : archived ? '跟进后长期未回复，已归档'
+    : blocked ? '已设为不再推荐'
     : closed ? '岗位已下架' : pending ? '有待核实的发送' : ambiguous ? '会话关联多个岗位'
-    : !['waiting', 'talking'].includes(entry.stage) ? '当前进展不宜跟进'
+    : !canFollow ? '当前进展不宜跟进'
     : needsReply || latest?.direction === 'incoming' ? '最后一条是来信'
     : followups.length >= prefs.maxFollowups ? '达到跟进次数'
     : days == null || (outgoing && !outgoing.sentAt) || followups.some(f => !f.eventAt)
@@ -103,14 +127,15 @@ export function threadFacts(db, group, entry, job, prefs, time) {
     : days < prefs.followupDays ? '未到跟进时间'
     : !latest ? '会话待核实' : null;
   return {
-    lastInboundAt, lastOutboundAt, lastSyncAt, followupCount: followups.length, stopped, needsReply,
+    currentStage, lastInboundAt, lastOutboundAt, lastSyncAt, followupCount: followups.length, stopped, needsReply,
     latestMessageId: latest?.id ?? null, readWithoutReply, daysSinceOutbound: days,
-    followupReady: !reason, followupReason: reason, pendingMessage: pending, blocked, companyMode: mode,
+    followupReady: !reason, followupReason: reason, pendingMessage: pending, blocked, companyMode: mode, interviewExcluded,
   };
 }
 
 export function enrichPipeline(db, rows, threads, override = {}) {
   const prefs = effectivePrefs(db, override);
+  const savedPrefs = override.maxFollowups != null || override.followupDays != null ? effectivePrefs(db) : prefs;
   const time = Date.now();
   const lookup = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
   const seen = new Set();
@@ -123,7 +148,7 @@ export function enrichPipeline(db, rows, threads, override = {}) {
     entry.company ??= job?.company ?? meta.company ?? null;
     entry.recruiter ??= meta.recruiter ?? null;
     entry.jobUrl ??= job?.url ?? null;
-    Object.assign(entry, threadFacts(db, threads.get(key), entry, job, prefs, time));
+    Object.assign(entry, threadFacts(db, threads.get(key), entry, job, prefs, time, savedPrefs));
     if (entry.threadId && seen.has(key)) {
       entry.needsReply = false;
       entry.followupReady = false;

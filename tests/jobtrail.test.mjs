@@ -14,6 +14,7 @@ import { collectBossChats } from '../.agents/skills/job-search/scripts/boss-chat
 import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
 import { insights } from '../.agents/skills/job-search/scripts/insights.mjs';
 import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
+import { saveInterview, interviewTarget } from '../.agents/skills/job-search/scripts/interviews.mjs';
 import { supplement } from '../.agents/skills/job-search/scripts/supplement.mjs';
 import { repairPlan, recordSync } from '../.agents/skills/job-search/scripts/repair.mjs';
 import { monthlyFloor, detailPatch } from '../.agents/skills/job-search/scripts/detail-page.mjs';
@@ -200,7 +201,10 @@ test('以真实工作地址算距离，保留手动标记优先级，支持本�
 test('黑名单排除，撤回后恢复。下架凭据不被旧状态覆盖', t => {
   const { db } = fixture(t);
   saveJobs(db,[listing]);
-  saveCompany(db,{ name:'甲 公 司',mode:'blocked' });
+  saveCompany(db,{ name:'甲 公 司',mode:'blocked',reason:'interview_failed' });
+  assert.deepEqual(saveCompany(db,{ name:'甲公司',mode:'blocked' }),[
+    { name:'甲公司',mode:'blocked',reason:'interview_failed' },
+  ]);
   assert.equal(jobs(db)[0].screen.status,'excluded');
   assert.throws(()=>reserveAction(db,{ ...message,operation:'first' }),/黑名单/);
   assert.throws(()=>reserveAction(db,{ ...thread,kind:'apply',authorization:'selected' }),/黑名单/);
@@ -409,6 +413,281 @@ test('看板同源操作可保存公司和会话偏好，拒绝跨域请求', as
   assert.equal(jobs(db)[0].screen.companyMode,'avoid');
   assert.equal((await change({action:'company',mode:'remove'})).status,200);
   assert.equal(jobs(db)[0].screen.companyMode,null);
+});
+
+test('面试记录支持从投递明细更新与独立补录，结束后跨平台去重并允许更正', async t => {
+  const { db, directory } = fixture(t);
+  saveJobs(db,[listing,{ ...listing, platform:'liepin', id:'second', company:'甲 公 司' },
+    { ...listing, id:'third', company:'线下公司' }]);
+  syncHistory(db,[history]);
+  saveJobProgress(db,[{ ...saved, stage:'interview' }]);
+  const server = createDashboardServer(directory);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const save = (input, source = origin) => fetch(origin + '/api/interview', {
+    method: 'POST', headers: { 'Content-Type':'application/json', Origin:source }, body: JSON.stringify(input),
+  });
+  const { interviews: [invite] } = readSnapshot(directory);
+  assert.equal(invite.status,'scheduled');
+  assert.equal((await save({ company:'线下公司', status:'declined' }, 'https://example.org')).status,403);
+  const opened = await (await save({ recordKey:invite.recordKey, status:'interviewing' })).json();
+  const [manual] = opened.interviews;
+  assert.equal(opened.records[0].interview.status,'interviewing');
+  assert.equal(jobs(db).find(job => job.id === 'second').screen.status,'eligible');
+  const outcome = { id:manual.id, version:manual.version, recordKey:invite.recordKey, status:'interview_failed',
+    date:'2026-12-17', note:'面试结果已确认' };
+  const closed = await (await save(outcome)).json();
+  assert.equal(closed.records[0].interview.status,'interview_failed');
+  assert.equal(closed.interviews[0].note,outcome.note);
+  assert.deepEqual(closed.interviews[0].history.map(item => item.status),['interviewing','interview_failed']);
+  assert.equal(jobs(db).find(job => job.id === 'second').screen.interviewExcluded,true);
+  assert.equal(closed.workplaceJobs.find(job => job.id === 'second').interviewId,manual.id);
+  assert.throws(() => reserveAction(db,{ ...thread, jobId:'second', platform:'liepin', kind:'apply', authorization:'selected' }),/按已登记的面试进展/);
+  assert.equal((await save({ ...outcome, status:'passed' })).status,409);
+  saveJobProgress(db,[{ ...saved, stage:'talking', checkedAt:ago(1) }]);
+  assert.equal(rows(db)[0].stage,'talking');
+  assert.equal(rows(db)[0].interview.status,'interview_failed');
+  assert.equal((await save({ ...outcome, version:closed.interviews[0].version, status:'passed' })).status,200);
+  assert.equal(jobs(db).find(job => job.id === 'second').screen.status,'eligible');
+  const standalone = await (await save({ company:'线下公司', status:'declined' })).json();
+  assert.equal(standalone.interviews.find(row => row.company === '线下公司').linked,false);
+  assert.equal(jobs(db).find(job => job.id === 'third').screen.interviewExcluded,true);
+  assert.equal(listHistory(db,null,null,[]).length,1);
+});
+
+async function dashboardPost(t, directory) {
+  const server = createDashboardServer(directory);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  return async (path, data, expected=200) => {
+    const response = await fetch(origin + '/api/' + path, {
+      method:'POST', headers:{ 'Content-Type':'application/json', Origin:origin }, body:JSON.stringify(data),
+    });
+    const snapshot = await response.json();
+    assert.equal(response.status, expected, snapshot.error);
+    return snapshot;
+  };
+}
+
+test('跨平台投递按面试去重，拒绝异岗、异地和重复关联，分别保留原平台投递', async t => {
+  const {db,directory} = fixture(t);
+  const post = await dashboardPost(t,directory);
+  const jobs = [listing, {...listing,platform:'51job',company:'甲 公 司'}, {...listing,platform:'liepin'},
+    {...listing,id:'other',title:'测试'}, {...listing,id:'city',location:'广州'}, {...listing,id:'company',company:'乙公司'}];
+  saveJobs(db,jobs);
+  syncHistory(db,jobs.map(job=>({...history,platform:job.platform,jobId:job.id,threadId:'thread-'+job.id})));
+  const initial = readSnapshot(directory);
+  const [boss,other,extra,different,city,company] = jobs.map(job =>
+    initial.workplaceJobs.find(r=>r.platform===job.platform && r.id===job.id).recordKey);
+  const first = {date:'2026-12-01',time:'16:00',mode:'现场面试',place:'A 栋',note:'项目演示'};
+  const body = {recordKeys:[boss,other],status:'scheduled',rounds:[first]};
+  for (const key of [different,city,company,boss]) {
+    await post('interview',{...body,recordKeys:[boss,key]},400);
+  }
+  assert.equal(readSnapshot(directory).interviews.length,0);
+  const linked = await post('interview',body);
+  assert.equal(linked.summary.interviews,1);
+  assert.equal(linked.interviews.length,1);
+  const [item] = linked.interviews;
+  assert.equal(item.group,'upcoming');
+  assert.deepEqual(new Set(item.recordKeys),new Set([boss,other]));
+  assert.equal(linked.records.filter(r=>r.interview?.id===item.id).length,2);
+  assert.equal(linked.records.filter(r=>r.interview && r.followupReady).length,0);
+  assert.deepEqual(linked.effectiveness.funnel,{sent:5,replies:1,interviews:1,offers:0,onboarded:0});
+  assert.ok(!Object.hasOwn(item,'targets') && !Object.hasOwn(item,'target'));
+  await post('interview',{status:'offer',recordKeys:[other]},409);
+  const attach = {id:item.id,version:item.version,status:'awaiting_result',recordKeys:[extra]};
+  const waiting = await post('interview',attach);
+  assert.equal(waiting.interviews[0].group,'waiting');
+  assert.deepEqual(new Set(waiting.interviews[0].recordKeys),new Set([boss,other,extra]));
+  assert.deepEqual(waiting.interviews[0].rounds,[first]);
+  await post('interview',attach,409);
+  let updated = waiting;
+  for (const status of ['offer','accepted','onboarded']) {
+    updated = await post('interview',{id:item.id,version:updated.interviews[0].version,status});
+    assert.equal(updated.interviews[0].group,status==='onboarded'?'done':'offer');
+  }
+  assert.equal(updated.records.length,6);
+  assert.equal(listHistory(db,null,null,[]).length,6);
+  assert.deepEqual(updated.effectiveness.funnel,{sent:4,replies:1,interviews:1,offers:1,onboarded:1});
+});
+
+test('旧版单一投递关联能补充来源，面试来信只标记当前平台的最近一条', async t => {
+  const {db,directory} = fixture(t);
+  const post = await dashboardPost(t,directory);
+  saveJobs(db,[listing,{...listing,platform:'51job'}]);
+  syncHistory(db,[history,{...history,platform:'51job'}]);
+  saveSetting(db,'interviews',[{id:'old',version:1,company:listing.company,title:listing.title,
+    status:'scheduled',target:interviewTarget(thread),updatedAt:ago(4),note:'原始备注'}]);
+  const incoming = {...thread,id:'hr',direction:'incoming',sentAt:ago(3),text:'测试来信正文'};
+  saveMessages(db,[incoming,{...incoming,platform:'51job'}]);
+  const initial = readSnapshot(directory);
+  assert.equal(initial.interviews[0].recordKeys.length,1);
+  const added = await post('interview',{id:'old',version:1,recordKeys:[initial.records.find(r=>r.platform==='51job').key],status:'scheduled'});
+  assert.equal(added.interviews[0].recordKeys.length,2);
+  assert.equal(added.interviews[0].note,'原始备注');
+  assert.ok(!JSON.stringify(added).includes(incoming.text));
+  const boss = added.records.find(r=>r.platform==='boss');
+  const mark = {action:'handled',key:boss.key,messageKey:boss.messageKey};
+  saveMessages(db,[{...incoming,id:'new',sentAt:ago(2)}]);
+  await post('record',mark,409);
+  const latest = readSnapshot(directory).records.find(r=>r.platform==='boss');
+  const result = await post('record',{...mark,messageKey:latest.messageKey});
+  assert.equal(result.records.find(r=>r.platform==='boss').needsReply,false);
+  assert.equal(result.records.find(r=>r.platform==='51job').needsReply,true);
+  assert.equal(result.interviews[0].group,'upcoming');
+  assert.equal(listHistory(db,null,null,[]).length,2);
+});
+
+test('手动登记已有投递不会覆盖凭据或重复登记，结束沟通后新来信恢复待办', async t => {
+  const {db,directory} = fixture(t);
+  const post = await dashboardPost(t,directory);
+  saveJobs(db,[listing,{...listing,id:'manual'}]);
+  const apply = {platform:'boss',id:'manual',action:'applied',date:ago(3).slice(0,10),company:listing.company};
+  await post('listing',apply,400);
+  syncHistory(db,[history]);
+  await post('listing',{...apply,date:'2099-01-01'},400);
+  const added = await post('listing',apply);
+  assert.equal(added.records.length,2);
+  assert.ok(added.records.every(r=>r.applied));
+  await post('listing',apply,409);
+  const row = added.records.find(r=>r.hasThread);
+  const end = {key:row.key,action:'archive',archived:true,messageKey:row.messageKey};
+  const archived = await post('record',end);
+  assert.equal(archived.records.find(r=>r.key===row.key).currentStage,'archived');
+  assert.equal(archived.records.filter(r=>r.currentStage==='archived').length,1);
+  await post('record',{...end,archived:false});
+  assert.ok(!rows(db).some(r=>r.currentStage==='archived'));
+  await post('record',end);
+  saveMessages(db,[{...thread,id:'hr',direction:'incoming',sentAt:ago(1),text:'可以约个时间吗'}]);
+  assert.equal(rows(db).find(r=>r.jobId==='job').needsReply,true);
+  await post('record',end,409);
+  assert.equal(listHistory(db,null,null,[]).length,2);
+});
+
+test('未关联来信只能按原账号和公司补关联，投递与聊天都保留且不虚构平台状态', async t => {
+  const {db,directory} = fixture(t);
+  saveJobs(db,[listing,{...listing,id:'different',company:'另一家公司'}]);
+  syncHistory(db,[{...history,threadId:null},{...history,account:'other',threadId:null},
+    {...history,jobId:'different',threadId:null}]);
+  const incoming = {...base,threadId:'hr-inbox',company:listing.company,
+    messages:[{id:'recent',direction:'incoming',text:'本周可以面试吗'}]};
+  saveChat(db,incoming);
+  const server = createDashboardServer(directory);
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const url=origin+'/api/profile/chats';
+  const headers={'X-JobTrail-Profile':'1','Content-Type':'application/json', Origin:origin};
+  const [chat]=await (await fetch(url,{headers})).json();
+  assert.equal(chat.unlinkedReview,true);
+  const {messageKey,choices}=await (await fetch(url+'?pending='+chat.key,{headers})).json();
+  assert.equal(choices.length,1);
+  const link={key:chat.key,messageKey,action:'link',recordKey:choices[0].key};
+  const post=body=>fetch(url,{method:'POST',headers,body:JSON.stringify(body)});
+  const invalid=readSnapshot(directory).records.find(r=>r.key!==choices[0].key);
+  assert.equal((await post({...link,recordKey:invalid.key})).status,409);
+  assert.equal((await post({...link,messageKey:'stale'})).status,409);
+  const saved=await (await post(link)).json();
+  assert.equal(saved.summary.unlinkedReview,0);
+  assert.equal(saved.records.length,3);
+  const linked=saved.records.find(r=>r.chatKey===chat.key);
+  assert.equal(linked.needsReply,true);
+  assert.equal(linked.applied,true);
+  assert.equal(linked.stage,'unknown');
+  assert.equal((await post(link)).status,409);
+  assert.equal(listHistory(db,null,null,[]).length,3);
+});
+
+test('手动登记面试后停止投递跟进，分轮保存时间与备注，接受 Offer 后入职', t => {
+  const { db, directory } = fixture(t);
+  saveJobs(db,[listing]);
+  syncHistory(db,[history]);
+  saveJobProgress(db,[{ ...saved, stage:'talking' }]);
+  saveMessages(db,[out]);
+  assert.equal(rows(db)[0].followupReady,true);
+  const first = { date:'2026-11-02', time:'14:30', note:'线上初面' };
+  const second = { date:'2026-11-06', time:'09:00', note:'线下复试' };
+  let item = saveInterview(db,{status:'awaiting_result', ...first},rows(db)[0]);
+  assert.equal(rows(db)[0].followupReady,false);
+  assert.equal(rows(db,{stage:'talking'}).length,0);
+  assert.equal(rows(db,{stage:'awaiting_result'}).length,1);
+  assert.throws(() => reserveAction(db,message), /面试流程/);
+  const update = (status, changes = {}) => {
+    item = saveInterview(db,{id:item.id,version:item.version,status,...changes},rows(db)[0]);
+  };
+  update('scheduled',{rounds:[first,second]});
+  assert.equal(insights(db).summary.interviews,1);
+  assert.equal(insights(db).effectiveness.total.interviews,1);
+  assert.throws(() => update('scheduled',{rounds:[first]}), /轮次/);
+  assert.throws(() => update('scheduled',{rounds:[first,{...second,time:'25:01'}]}), /时间/);
+  for (const status of ['interviewing','passed','offer','accepted','onboarded']) update(status);
+  const snapshot = readSnapshot(directory);
+  assert.equal(snapshot.interviews.length,1);
+  const [entry] = snapshot.interviews;
+  assert.equal(entry.ended,true);
+  assert.deepEqual(entry.rounds,[first,second]);
+  assert.deepEqual(entry.history.map(event => event.round),[1,1,2,2,2,2,2,2]);
+  assert.equal(snapshot.records[0].currentStage,'onboarded');
+  assert.equal(snapshot.platformStats.boss.stages.onboarded,1);
+  assert.equal(snapshot.records[0].followupReady,false);
+  assert.equal(snapshot.workplaceJobs[0].interviewExcluded,false);
+  update('accepted');
+  assert.equal(readSnapshot(directory).interviews[0].ended,false);
+});
+
+test('旧版面试转入首轮，补录下一轮时保留旧日期、备注与历史时间', t => {
+  const { db, directory } = fixture(t);
+  const at = ago(20);
+  saveSetting(db,'interviews',[{id:'old',version:1,company:'甲公司',title:'开发',status:'passed',
+    date:'2026-10-01',note:'首轮反馈',history:[{status:'passed',at}],updatedAt:at}]);
+  const [entry] = readSnapshot(directory).interviews;
+  assert.deepEqual(entry.rounds,[{date:'2026-10-01',time:null,note:'首轮反馈'}]);
+  saveInterview(db,{...entry,status:'scheduled',rounds:[...entry.rounds,{date:'2026-10-07'}]});
+  const [updated] = readSnapshot(directory).interviews;
+  assert.deepEqual(updated.history[0],{status:'passed',at});
+  assert.equal(updated.rounds[0].note,entry.note);
+  assert.equal(updated.rounds[1].date,'2026-10-07');
+  assert.throws(() => saveInterview(db,{company:'甲 公司',title:'开发',status:'scheduled'}),/已有记录/);
+  saveJobs(db,[listing]);
+  syncHistory(db,[history]);
+  const connected = saveInterview(db,{id:updated.id,version:updated.version,status:updated.status},rows(db)[0]);
+  assert.equal(rows(db)[0].interview.id,updated.id);
+  assert.equal(readSnapshot(directory).interviews.length,1);
+  assert.deepEqual(connected.rounds,updated.rounds);
+});
+
+test('长期未回复只归档对应岗位，末次跟进仍有等待期，收到回信自动恢复', t => {
+  const { db, directory } = fixture(t);
+  saveJobs(db,[listing,{...listing,id:'another'}]);
+  syncHistory(db,[{...history,eventAt:ago(15)}]);
+  saveJobProgress(db,[{...saved,checkedAt:ago(12)}]);
+  saveMessages(db,[{...out,sentAt:ago(12)}]);
+  for (const [anchor,days] of [['sent',8],['follow1',4]]) {
+    const action = reserveAction(db,{...message,operation:'follow-up:'+anchor});
+    finishAction(db,{id:action.id,status:'verified',eventAt:ago(days),evidence:'已跟进'});
+    saveMessages(db,[{...out,id:days === 8 ? 'follow1' : 'follow2',sentAt:ago(days)}]);
+  }
+  assert.equal(readSnapshot(directory).summary.unanswered,1);
+  assert.equal(rows(db,{stage:'unanswered'})[0].jobId,'job');
+  assert.equal(rows(db,{override:{maxFollowups:3}})[0].followupReady,false);
+  assert.equal(jobs(db).find(job => job.id === 'another').screen.status,'eligible');
+  savePreferences(db,{followupDays:5});
+  assert.equal(rows(db)[0].currentStage,'waiting');
+  savePreferences(db,{followupDays:3,maxFollowups:0});
+  assert.equal(rows(db)[0].currentStage,'waiting');
+  savePreferences(db,{maxFollowups:2});
+  saveJobProgress(db,[{...saved,stage:'talking',checkedAt:ago(3),readWithoutReply:false}]);
+  assert.equal(rows(db)[0].currentStage,'talking');
+  saveJobProgress(db,[{...saved,checkedAt:ago(2)}]);
+  assert.equal(rows(db)[0].currentStage,'unanswered');
+  saveMessages(db,[{...out,id:'late',direction:'incoming',sentAt:ago(1)}]);
+  const [reopened] = rows(db);
+  assert.equal(reopened.currentStage,'talking');
+  assert.equal(reopened.needsReply,true);
+  assert.equal(readSnapshot(directory).summary.unanswered,0);
 });
 
 test('可接受作息多选与首选排序独立，含糊描述和旧非双休标记待核实', t => {

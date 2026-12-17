@@ -8,6 +8,7 @@ import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs
 import { chatKey } from '../.agents/skills/job-search/scripts/messages.mjs';
 import { workplacePlaces } from '../.agents/skills/job-search/scripts/locations.mjs';
 import { buildInsights, selectJobs } from '../.agents/skills/job-search/scripts/insights.mjs';
+import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/job-search/scripts/interviews.mjs';
 import {
   currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
 } from '../.agents/skills/job-search/scripts/store.mjs';
@@ -34,7 +35,7 @@ function addIndex(index, id, entry) {
 function summarizePlatforms(jobs, records, events, latest) {
   const summary = Object.fromEntries(Object.entries(platforms).map(([platform, { name }]) => [platform, {
     name, savedJobs: 0, tracked: 0, resumesSent: 0, contactOnly: 0, readWithoutReply: 0, pendingApplications: 0,
-    stages: Object.fromEntries([...progressStages, 'unknown'].map(stage => [stage, 0])),
+    stages: Object.fromEntries([...progressStages, ...interviewStatuses, 'unanswered', 'archived', 'unknown'].map(stage => [stage, 0])),
     lastCheckedAt: latest[platform] ?? null,
   }]));
   for (const job of jobs) {
@@ -48,8 +49,7 @@ function summarizePlatforms(jobs, records, events, latest) {
     if (sent) counts.resumesSent += 1;
     if (!sent && record.contacted) counts.contactOnly += 1;
     if (record.read === true) counts.readWithoutReply += 1;
-    const stage = Object.hasOwn(counts.stages, record.stage) ? record.stage : 'unknown';
-    counts.stages[stage] += 1;
+    counts.stages[record.currentStage] += 1;
   }
   for (const event of events) {
     if (event.kind === 'apply' && event.result === 'pending' && Object.hasOwn(summary, event.platform)) {
@@ -67,7 +67,8 @@ export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
     salary: job.salaryLabel || (job.monthlyMinCny ? job.monthlyMinCny + ' 元起' : null),
     workSchedule: workScheduleLabels[job.screen.workSchedule] ?? job.screen.priorityNote,
     match: job.matchStale ? null : job.match?.level ?? null,
-    favoriteAt: job.favoriteAt ?? null, blocked: job.screen.companyMode === 'blocked',
+    favoriteAt: job.favoriteAt ?? null, blocked: job.screen.companyMode === 'blocked', interviewExcluded: job.screen.interviewExcluded,
+    interviewId: job.screen.interviewId,
     status: job.screen.status, reasons: job.screen.reasons, distanceKm: job.screen.distanceKm,
     tracked, inScope, newMatched, newEligible,
   };
@@ -76,6 +77,24 @@ export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
 export const recordKey = entry => createHash('sha256').update(JSON.stringify([
   entry.platform, entry.account, entry.jobId ?? null, entry.threadId ?? null,
 ])).digest('hex');
+
+export const messageKey = row => row.latestMessageId
+  ? createHash('sha256').update(JSON.stringify([recordKey(row),row.latestMessageId])).digest('hex') : null;
+
+function interviewOrder(entry) {
+  if (entry.ended) return 3;
+  if (entry.status === 'scheduled' && entry.date) return 0;
+  return entry.status === 'needs_review' ? 2 : 1;
+}
+
+function compareInterviews(a, b) {
+  const priority = interviewOrder(a) - interviewOrder(b);
+  if (priority) return priority;
+  if (interviewOrder(a) === 0) {
+    return a.date.localeCompare(b.date) || (a.time || '24:00').localeCompare(b.time || '24:00');
+  }
+  return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
+}
 
 function buildSnapshot(db) {
   const savedJobs = listJobs(db, undefined, {}, []);
@@ -97,13 +116,14 @@ function buildSnapshot(db) {
     const job = jobs.get(jobKey(entry.platform, entry.jobId));
     const match = job?.match;
     const record = {
-      key: recordKey(entry), hasThread: Boolean(entry.threadId),
+      key: recordKey(entry), messageKey: messageKey(entry), hasThread: Boolean(entry.threadId),
       chatKey: entry.threadId ? chatKey(entry) : null,
       needsReply: entry.needsReply, followupReady: entry.followupReady, followupReason: entry.followupReason,
       followupCount: entry.followupCount, stopped: entry.stopped, lastInboundAt: entry.lastInboundAt,
       lastSyncAt: entry.lastSyncAt, sentAt: entry.lastOutboundAt, hasDetail: Boolean(job?.description),
       availability: job?.availability?.status ?? 'unknown', availabilityAt: job?.availability?.checkedAt,
-      detailAt: job?.detailCheckedAt, companyMode: entry.companyMode,
+      detailAt: job?.detailCheckedAt, companyMode: entry.companyMode, interviewExcluded: entry.interviewExcluded,
+      interview: entry.interview, currentStage: entry.currentStage,
       distanceKm: job?.screen.distanceKm ?? null, salary: job?.salaryLabel ?? null,
       matchStale: job?.matchStale, match: !match || job.matchStale ? null : {
         level: match.level, reason: proof(match.reason), advice: proof(match.advice),
@@ -179,6 +199,11 @@ function buildSnapshot(db) {
       record.lastDay = day.format(new Date(record.lastInboundAt));
       record.lastAt = record.lastInboundAt;
     }
+    const update = record.interview?.updatedAt;
+    if (update && day.format(new Date(update)) >= (record.lastDay ?? '') && update > (record.lastAt ?? '')) {
+      record.lastDay = day.format(new Date(update));
+      record.lastAt = update;
+    }
     delete record.lastOutboundAt;
     record.events = record.events.map(event => event.id);
   }
@@ -187,12 +212,34 @@ function buildSnapshot(db) {
   }
 
   const platformStats = summarizePlatforms(savedJobs, records, events, latest);
+  const byListing = new Map();
+  for (const row of records) {
+    if (!row.listingId) continue;
+    const id = jobKey(row.platform,row.listingId);
+    if (!byListing.has(id)) byListing.set(id,row.key);
+  }
+  const interviews = readInterviews(db).map(({ target, targets, ...entry }) => {
+    const linked = records.filter(row => row.interview?.id === entry.id);
+    return {
+      ...entry, ...entry.rounds.at(-1), linked: Boolean(target || targets?.length),
+      group: interviewGroup(entry.status), city:entry.city || linked.find(r => r.city)?.city || null,
+      recordKey: linked[0]?.key ?? null, recordKeys: linked.map(r => r.key),
+      ended: interviewEnded(entry.status),
+    };
+  });
+  for (const row of records.filter(row => row.currentStage === 'interview' && row.company)) {
+    interviews.push({
+      recordKey: row.key, recordKeys:[row.key], group:"upcoming", linked: true, platform: row.platform, company: row.company, city: row.city,
+      title: row.title, status: 'scheduled', updatedAt: row.stageAt, rounds: [{date:null,time:null,note:''}],
+    });
+  }
   return {
     generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
-    platformStats, records, events,
+    platformStats, records, events, interviews: interviews.sort(compareInterviews), interviewLabels,
     setup: { resume: Boolean(currentResumeRow(db)), locations: !!prefs.locations.length,
       roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null || prefs.monthlyMaxCny != null, platforms: !!prefs.platforms.length },
-    workplaceJobs: selection.map(row => ({ ...jobCard(row), places: workplacePlaces(row.job) })),
+    workplaceJobs: selection.map(row => ({ ...jobCard(row), places: workplacePlaces(row.job),
+      recordKey: byListing.get(jobKey(row.job.platform,row.job.id)) ?? null })),
     ...buildInsights(db, savedJobs, pipeline, actions, prefs, now, selection),
   };
 }

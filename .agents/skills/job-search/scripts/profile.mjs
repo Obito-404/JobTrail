@@ -2,9 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { normalizeGreeting } from './greetings.mjs';
-import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, nonnegativeInteger, platformId, requiredString, saveSetting, setting, stringList, transaction } from './core.mjs';
+import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, employerKey, nonnegativeInteger, platformId, requiredString, saveSetting, setting, stringList, transaction } from './core.mjs';
 import { platforms } from './platforms.mjs';
 import { legacyWeekendMode, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
+import { interviewCompanyRules, interviewExclusions } from './interviews.mjs';
 
 const activeResumeSetting = 'activeResumeId';
 
@@ -45,7 +46,7 @@ function kilometers(value) {
   throw new Error('距离应为正数，单位为公里。清除时用 null');
 }
 
-export const employerKey = name => name?.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+export { employerKey } from './core.mjs';
 
 function companies(input) {
   if (!Array.isArray(input)) throw new Error('公司偏好应为列表');
@@ -53,8 +54,17 @@ function companies(input) {
   for (const item of input) {
     const name = requiredString(item?.name, '公司名称');
     const mode = choice(item.mode, ['blocked', 'avoid', 'prefer', 'remove'], '公司偏好');
-    if (mode === 'remove') rules.delete(employerKey(name));
-    else rules.set(employerKey(name), { name, mode });
+    const key = employerKey(name);
+    if (mode === 'remove') {
+      rules.delete(key);
+      continue;
+    }
+    const rule = { name, mode };
+    const reason = item.reason === undefined ? rules.get(key)?.reason : item.reason;
+    if (mode === 'blocked' && reason != null && reason !== '') {
+      rule.reason = choice(reason, ['declined', 'interview_failed'], '屏蔽原因');
+    }
+    rules.set(key, rule);
   }
   return [...rules.values()];
 }
@@ -111,7 +121,10 @@ export function effectivePrefs(db, override) {
   if (override?.greeting && typeof override.greeting === 'object' && !Array.isArray(override.greeting)) {
     prefs.greeting = { ...saved.greeting, ...override.greeting };
   }
-  return normalizePrefs(prefs);
+  const normalized = normalizePrefs(prefs);
+  const exclusions = interviewExclusions(db);
+  if (exclusions.length) normalized[interviewCompanyRules] = exclusions;
+  return normalized;
 }
 
 export function describeSearch(prefs) {

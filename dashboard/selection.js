@@ -2,13 +2,13 @@
   'use strict';
   const results = { eligible: '通过初筛', review: '待核实', excluded: '已排除' };
   const levels = { high: '高度匹配', medium: '部分匹配', low: '匹配度低' };
-  const filters = () => ({ query: '', platform: '', untracked: false, nearest: false, limit: 20 });
+  const filters = () => ({ query: '', city:'', platform: '', untracked: false, nearest: false, limit: 20 });
   window.JobTrailSelection = {
     props: {
       jobs: Array, platforms: Object, connected: Boolean, busy: Boolean, temporary: Boolean,
       initial: { type: String, default: 'eligible' },
     },
-    emits: ['change', 'profile'],
+    emits: ['change', 'profile', 'interview','track','applied'],
     data() { return { ...filters(), scope: this.initial, results, levels }; },
     computed: {
       groups() {
@@ -23,12 +23,12 @@
       },
       tabs() {
         if (this.temporary) return results;
-        return { eligible: '通过初筛', favorites: '我的收藏', all: '全部岗位', blocked: '已屏蔽' };
+        return { eligible: '通过初筛', favorites: '我的收藏', all: '全部岗位', blocked: '已跳过' };
       },
       rows() {
         const query = this.query.trim().toLowerCase();
         const items = this.groups[this.scope].filter(job =>
-          (!this.platform || job.platform === this.platform) && (!this.untracked || !job.tracked)
+          (!this.city || job.city===this.city) && (!this.platform || job.platform === this.platform) && (!this.untracked || !job.tracked)
           && (!query || [job.company,job.title,job.city].join(' ').toLowerCase().includes(query)));
         if (this.nearest) items.sort((a,b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
         else if (this.scope === 'eligible') items.sort((a,b) => Number(a.tracked) - Number(b.tracked));
@@ -37,14 +37,14 @@
       emptyText() {
         if (this.groups[this.scope].length) return '没有符合筛选条件的岗位。';
         if (this.scope === 'favorites') return '还没有收藏。在岗位旁点「收藏」，下次就能在这里找到。';
-        if (this.scope === 'blocked') return '本地岗位里没有已屏蔽的公司。';
+        if (this.scope === 'blocked') return '暂无因公司偏好或面试进展而跳过的岗位。';
         if (!this.jobs.length && !this.temporary) return '还没有收录岗位。对求职助手说「按我的偏好找岗位」即可开始。';
         return '当前范围没有岗位，试试调整求职偏好。';
       },
     },
     watch: {
       initial(scope) { this.select(scope); },
-      query() { this.limit = 20; }, platform() { this.limit = 20; }, untracked() { this.limit = 20; },
+      city(){ this.limit=20; }, query() { this.limit = 20; }, platform() { this.limit = 20; }, untracked() { this.limit = 20; },
     },
     methods: {
       select(scope) { Object.assign(this, filters(), { scope }); },
@@ -62,13 +62,14 @@
             <option value="">全部平台</option>
             <option v-for="(name,key) in platforms" :key="key" :value="key">{{ name }}</option>
           </select>
+          <select v-model="city" aria-label="筛选城市"><option value="">全部城市</option><option v-for="c in [...new Set(jobs.map(r=>r.city).filter(Boolean))]">{{c}}</option></select>
           <label><input type="checkbox" v-model="untracked">只看未跟踪</label>
           <label><input type="checkbox" v-model="nearest">离家近优先</label>
           <small aria-live="polite">{{ rows.length }} 个岗位</small>
         </div>
         <p v-if="scope === 'eligible'" class="result-count">按所选平台和可核实的硬条件初筛。岗位方向、项目经验和文字要求还需结合简历判断。</p>
         <p v-if="scope === 'favorites'" class="result-count">可对求职助手说「帮我看收藏里有哪些岗位适合投」。收藏不会触发投递。</p>
-        <p v-if="scope === 'blocked'" class="result-count">已按公司屏蔽以下岗位。所有公司的设置可在「简历与偏好」中修改。</p>
+        <p v-if="scope === 'blocked'" class="result-count">按公司偏好或面试进展跳过的岗位。</p>
         <div v-if="!rows.length" class="empty">{{ emptyText }}
           <button class="profile-link" v-if="groups[scope].length" type="button" @click="select(scope)">清除筛选</button>
           <button class="profile-link" v-else-if="scope === 'favorites'" type="button" @click="select('all')">去选岗位</button>
@@ -85,7 +86,7 @@
               <small>{{ platforms[job.platform] }} · {{ job.city || '地点待核实' }}<template v-if="job.distanceKm != null"> · {{ job.distanceKm.toFixed(1) }} km</template><template v-if="job.workSchedule"> · {{ job.workSchedule }}</template></small>
             </div>
             <div class="selection-fit">
-              <span class="pill" :class="{ talking: job.eligible && job.inScope }">{{ job.blocked ? '已屏蔽' : job.availability === 'closed' ? '已下架' : !job.inScope ? '未选平台' : results[job.status] }}</span>
+              <span class="pill" :class="{ talking: job.eligible && job.inScope }">{{ job.interviewExcluded ? '已跳过' : job.blocked ? '不再推荐' : job.availability === 'closed' ? '已下架' : !job.inScope ? '未选平台' : results[job.status] }}</span>
               {{ job.tracked ? '已跟踪' : '未跟踪' }}
               <small v-if="job.reasons?.length">{{ job.reasons.join('、') }}</small>
               <small v-else-if="job.match">{{ levels[job.match] }}</small>
@@ -93,8 +94,12 @@
             <div class="selection-actions" v-if="connected">
               <button class="button star" :aria-pressed="!!job.favoriteAt" type="button" :disabled="busy"
                 @click="$emit('change',job,'favorite')">{{ job.favoriteAt ? '★ 已收藏' : '☆ 收藏' }}</button>
-              <button v-if="!temporary" class="profile-link" type="button" :disabled="busy"
-                @click="$emit('change',job,'block')">{{ job.blocked ? '取消屏蔽' : '屏蔽公司' }}</button>
+              <button v-if="!temporary && job.recordKey" class="profile-link" type="button" @click="$emit('track',job)">查看进展</button>
+              <button v-else-if="!temporary && !job.tracked && !job.blocked" class="button" type="button" @click="$emit('applied',job)">登记已投</button>
+              <button v-if="job.interviewExcluded && !temporary && !job.recordKey" class="profile-link" type="button"
+                @click="$emit('interview',job.interviewId)">查看面试进展</button>
+              <button v-else-if="!temporary&&!job.interviewExcluded" class="profile-link" type="button" :disabled="busy"
+                @click="$emit('change',job,'block')">{{ job.blocked ? '恢复推荐' : '不再推荐' }}</button>
             </div>
           </li>
         </ul>
