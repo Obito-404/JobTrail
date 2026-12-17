@@ -32,6 +32,7 @@ function loadBoard(snapshot, hash = '') {
   runInNewContext(read('selection.js'), context);
   runInNewContext(read('nearby.js'), context);
   runInNewContext(read('profile.js'), context);
+  runInNewContext(read('resume.js'), context);
   runInNewContext(read('interviews.js'), context);
   runInNewContext(read('board.js'), context);
   return { component, window, location };
@@ -42,6 +43,7 @@ export async function renderView(snapshot, view, overrides = {}) {
   const app = createSSRApp({ ...component, template:root, data:()=>({...component.data(),view,...overrides}) });
   app.component('nearby-panel', window.JobTrailNearby);
   app.component('profile-panel', window.JobTrailProfile);
+  app.component('resume-editor', window.JobTrailResume);
   app.component('interview-panel', window.JobTrailInterviews);
   app.component('job-list', window.JobTrailSelection);
   app.component('chat-panel', window.JobTrailChats);
@@ -59,8 +61,8 @@ test('全新安装时不写数据库，doctor 本机模式列出四个平台', a
 test('Vue 模板可编译，空库的各个视图可渲染', async () => {
   compile(root);
   const window = {};
-  for (const script of ['nearby.js', 'profile.js', 'chats.js', 'selection.js', 'interviews.js']) runInNewContext(read(script), { window });
-  for (const panel of [window.JobTrailNearby, window.JobTrailProfile, window.JobTrailChats, window.JobTrailSelection, window.JobTrailInterviews]) {
+  for (const script of ['nearby.js', 'profile.js', 'resume.js', 'chats.js', 'selection.js', 'interviews.js']) runInNewContext(read(script), { window });
+  for (const panel of [window.JobTrailNearby, window.JobTrailProfile, window.JobTrailResume, window.JobTrailChats, window.JobTrailSelection, window.JobTrailInterviews]) {
     compile(panel.template);
   }
   const snapshot = readSnapshot(emptyDir);
@@ -71,10 +73,40 @@ test('Vue 模板可编译，空库的各个视图可渲染', async () => {
   assert.match(await renderView(snapshot,'records',{connected:false}),/当前筛选没有记录/);
   assert.match(await renderView(snapshot,'interviews'),/添加面试记录.*还没有面试记录/s);
   assert.match(await renderView(snapshot,'jobs'),/还没有收录岗位/);
-  assert.match(await renderView(snapshot,'profile'),/简历与偏好/);
+  assert.match(await renderView(snapshot,'resume'),/我的简历.*导出 PDF/s);
+  assert.match(await renderView(snapshot,'preferences'),/求职偏好/);
+  assert.doesNotMatch(await renderView(snapshot,'preferences'),/导出 PDF|简历正文/);
+  for(const [hash,target] of Object.entries({'#profile':'resume','#resume':'resume','#preferences':'preferences','#greetings':'preferences','#companies':'preferences'})){
+    assert.equal(loadBoard(snapshot,hash).component.data().view,target);
+  }
   assert.match(await renderView(snapshot,'analysis'),/已核实样本回复率/);
   assert.match(await renderView(snapshot,'analysis',{dimension:'copy'}),/还没有带分类/);
   assert.match(await renderView(snapshot,'nearby'),/暂无工作地点|当前筛选没有工作地点/);
+});
+
+test('从简历预览定位后插入分页保留选区正文，支持撤销、重做和逐行编辑',async()=>{
+  const {window}=loadBoard(readSnapshot(emptyDir));
+  const component=window.JobTrailResume;
+  const editor={...component.data(),...component.methods};
+  const original='姓名\n项目经历\n示例项目';
+  editor.resume.content=original;
+  const box={
+    get value(){return editor.resume.content;},
+    focus(){},setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
+  };
+  editor.$refs={resumeBody:box};
+  editor.$nextTick=async()=>{};
+  box.setSelectionRange(3,7);
+  await editor.format('break');
+  assert.equal(box.value,'姓名\n---\n项目经历\n示例项目');
+  assert.equal(box.value.slice(box.selectionStart,box.selectionEnd),'项目经历');
+  await editor.undo();
+  assert.equal(box.value,original);
+  await editor.undo(true);
+  assert.equal(box.value,'姓名\n---\n项目经历\n示例项目');
+  box.setSelectionRange(7,12);
+  await editor.format('heading');
+  assert.equal(box.value,'姓名\n---\n## 项目经历\n示例项目');
 });
 
 test('主导航按求职顺序排列，进入面试的投递移出沟通队列，趋势和转化集中在复盘', async () => {

@@ -3,9 +3,6 @@
 
   const clone = data => JSON.parse(JSON.stringify(data));
   const different = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
-  const emptyResume = () => ({ id: null, label: '', content: '', facts: [] });
-  const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium' });
-  const versionDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' });
   const degrees = { any: '不限', middle_school: '初中及以下', high_school: '高中及以下', associate: '大专及以下',
     bachelor: '本科及以下', master: '硕士及以下', doctorate: '博士及以下' };
   const companyModes = { prefer: '优先推荐', avoid: '降低推荐', blocked: '不再推荐' };
@@ -14,21 +11,23 @@
     required: '必须条件', preferred: '优先条件', maxDistanceKm: '最大距离', preferredDistanceKm: '优先距离',
     unknownDistance: '未知距离', preferredAreas: '优先区域', excludedAreas: '排除区域', companies: '公司推荐偏好',
     followupDays: '跟进间隔', maxFollowups: '跟进次数', greeting:'招呼文案' };
-  const headings = /^(?:个人信息|基本信息|个人简介|自我介绍|自我评价|个人优势|求职意向|工作经历|工作履历|工作经验|项目经历|项目经验|项目成果|专业技能|职业技能|技能特长|技术栈|教育经历|教育背景|资格证书|荣誉奖项|语言能力|培训经历|补充信息|其他信息)$/;
   const parseTags = text => text.split(/[,，、;；\n]/).map(s => s.trim()).filter(Boolean);
   const listFields = ['locations','roles','preferredAreas','excludedAreas'];
-  const fields = ['label','content','facts'];
 
   async function request(data, path = '') {
     const headers = { 'X-JobTrail-Profile': '1' };
     const options = { headers, cache: 'no-store' };
-    if (data) {
+    if(path==='/import-pdf'){
+      headers['Content-Type']='application/pdf';
+      options.method='POST';
+      options.body=data;
+    } else if (data) {
       headers['Content-Type'] = 'application/json';
       options.method = 'POST';
       options.body = JSON.stringify(data);
     }
     const response = await fetch('./api/profile' + path, options);
-    if (response.ok && path.includes('/attachment?')) return response.blob();
+    if (response.ok && (path.includes('/attachment?') || path==='/resume-pdf')) return response.blob();
     const payload = await response.json();
     if (!response.ok) {
       const error = new Error(payload.error || '无法读取本地档案。');
@@ -38,13 +37,7 @@
     return payload;
   }
 
-  function download(blob, name) {
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-  }
+  window.JobTrailProfileRequest=request;
 
   const TagField = {
     props: ['label', 'items', 'pending', 'placeholder'],
@@ -66,25 +59,20 @@
 
   window.JobTrailProfile = {
     components: { 'tag-field': TagField },
-    props: { active: Boolean, connected: Boolean, platforms: Object, initialPane: String, jobs: Array,
+    props: { active: Boolean, connected: Boolean, platforms: Object, jobs: Array,
       busy: Boolean, listingNotice: String },
     emits: ['saved', 'draft', 'map', 'change'],
     data() {
       return {
-        source: null, resume: emptyResume(), prefs: {}, pending: {}, salaryMode: 'unset',
-        sizeMode: 'unset', sizeMin: '', sizeMax: '', editing: false, focusPane: this.initialPane || 'resume',
-        loading: false, saving: false, extracting: false, pdfDraft: null, error: '', notice: '', conflicts: [],
+        source: null, prefs: {}, pending: {}, salaryMode: 'unset',
+        sizeMode: 'unset', sizeMin: '', sizeMax: '',
+        loading: false, saving: false, error: '', notice: '', conflicts: [],
         preview: null, previewError: '', previewTimer: null, previewSeq: 0, previewing: false,
-        historyId: '', historical: null, historyError: '', historySeq: 0,
         degrees, companyModes, titles,
+        sections:{basics:'岗位条件',salary:'薪资与作息',companies:'公司偏好',conditions:'其他条件',distance:'距离与区域',greetings:'招呼文案',follow:'跟进规则'},
       };
     },
     computed: {
-      resumeChanged() {
-        if (!this.source) return false;
-        const original = this.source.resume || emptyResume();
-        return fields.some(k => different(this.resume[k], original[k]));
-      },
       edits() {
         if (!this.source) return {};
         const changes = {};
@@ -106,7 +94,7 @@
         }
         return changes;
       },
-      dirty() { return this.resumeChanged || Object.keys(this.edits).length > 0; },
+      dirty() { return Object.keys(this.edits).length > 0; },
       screeningInput() {
         if (!this.source) return '';
         const changes = this.preferenceChanges();
@@ -134,20 +122,7 @@
         const marks = new Map((this.jobs || []).map(j => [j.platform + '/' + j.id, j.favoriteAt]));
         return (this.preview?.jobs ?? []).map(job => ({ ...job, favoriteAt: marks.get(job.platform + '/' + job.id) }));
       },
-      versionChanges() {
-        const current = this.source?.resume;
-        if (!this.historical || !current) return [];
-        const names = { label:'名称', facts:'简历要点', content:'正文', attachment:'原件', fileOutdated:'附件状态' };
-        return Object.keys(names).filter(key => different(current[key], this.historical[key])).map(key => names[key]);
-      },
-      updateCount() { return Number(this.resumeChanged) + Object.keys(this.edits).length; },
-      resumeDate() { return this.resume.createdAt ? date.format(new Date(this.resume.createdAt)) : ''; },
-      bodyLines() {
-        return this.resume.content.split(/\r?\n/).map(line => {
-          const heading = line.trim().replace(/^#{1,5}\s+|^【|[】：:]$/g, '');
-          return { text: line, heading: headings.test(heading) || /^#{1,5}\s+/.test(line) };
-        });
-      },
+      updateCount(){return Object.keys(this.edits).length;},
       distanceSummary() {
         const p = this.prefs;
         return [p.preferredDistanceKm && p.preferredDistanceKm + ' 公里优先',
@@ -178,20 +153,13 @@
         }
         return size + ' · ' + this.prefs.companies.length + ' 家有推荐偏好';
       },
-      hasPdf() { return /\.pdf$/i.test(this.resume.attachment || ''); },
-      canExtractPdf() { return !this.resume.content.trim() && this.hasPdf; },
-      outdated() {
-        const transcribed = this.pdfDraft && !this.pdfDraft.unreadablePages.length ? this.pdfDraft.content : null;
-        const original = transcribed ?? this.source.resume?.content ?? '';
-        return this.resume.fileOutdated || (this.resume.attachment && this.resume.content.trim() !== original);
-      },
     },
     watch: {
       async active(visible) {
         if (visible && this.dirty && this.source) {
           // A map edit may have happened while a draft was open.
           try {
-            this.source.homeLabel = (await request()).homeLabel;
+            this.source.homeLabel = (await request(null,'/preferences')).homeLabel;
             this.schedulePreview();
           } catch { this.error = '住址暂时无法刷新，修改仍在本页。'; }
         }
@@ -208,7 +176,6 @@
     beforeUnmount() {
       clearTimeout(this.previewTimer);
       this.previewSeq++;
-      this.historySeq++;
       window.removeEventListener('beforeunload', this.guard);
       window.removeEventListener('keydown', this.shortcut);
     },
@@ -219,14 +186,11 @@
       shortcut(event) {
         if (!this.active || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
         event.preventDefault();
-        if (this.dirty && !this.saving && !this.extracting && !this.$el.querySelector('dialog[open]')) this.review();
+        if (this.dirty && !this.saving && !this.$el.querySelector('dialog[open]')) this.review();
       },
       fill(profile) {
         this.source = profile;
-        this.resume = clone(profile.resume || emptyResume());
-        this.pdfDraft = null;
         this.fillPreferences(profile.preferences);
-        this.editing = !profile.resume;
         this.error = '';
         this.notice = '';
         this.conflicts = [];
@@ -270,72 +234,18 @@
         this.fillPreferences({ ...this.source.preferences, followupDays, maxFollowups, greeting });
         this.notice = '已退出本次试算，正在显示已保存的条件。';
       },
-      versionLabel(item) {
-        return (item.current ? '当前 · ' : '') + versionDate.format(new Date(item.createdAt)) + ' · ' + item.label;
-      },
-      showHistory() {
-        this.historyId = (this.source.history.find(item => !item.current) ?? this.source.history[0]).id;
-        this.loadVersion();
-        this.$refs.history.showModal();
-      },
-      async loadVersion() {
-        const seq = ++this.historySeq;
-        this.historical = null;
-        this.historyError = '';
-        try {
-          const data = await request(null, '/version?id=' + encodeURIComponent(this.historyId));
-          if (seq === this.historySeq) this.historical = data;
-        } catch (error) { if (seq === this.historySeq) this.historyError = error.message; }
-      },
-      appendFacts() {
-        const current = new Set(this.resume.facts.map(f => f.trim()));
-        const extra = this.historical.facts.filter(f => !current.has(f.trim()));
-        if (!extra.length) { this.historyError = '这些要点已经在当前简历中。'; return; }
-        this.resume.facts.push(...extra);
-        this.editing = true;
-        this.$refs.history.close();
-        this.$nextTick(() => { this.notice = '已在草稿中补充 ' + extra.length + ' 条要点，请核对后保存。'; });
-      },
-      async downloadVersion() {
-        const version = this.historical;
-        try { download(await request(null, '/version/attachment?id=' + encodeURIComponent(version.id)), version.attachment); }
-        catch (error) { this.historyError = error.message; }
-      },
-      async restore() {
-        if (this.saving || !this.historical || this.resumeChanged || this.historical.id === this.resume.id) return;
-        this.saving = true;
-        this.historyError = '';
-        try {
-          const data = await request({ currentId: this.resume.id, id: this.historical.id, confirm: true }, '/restore');
-          this.$refs.history.close();
-          if (this.dirty) {
-            this.source.history = data.history;
-            this.source.resume = data.resume;
-            this.resume = clone(data.resume);
-            this.pdfDraft = null;
-            this.editing = false;
-            this.schedulePreview();
-          } else this.fill(data);
-          this.notice = '已切换当前简历，原版本仍可在历史版本中找到。';
-          this.$emit('saved');
-        } catch (error) {
-          this.historyError = error.message;
-          this.conflicts = error.conflicts || [];
-        } finally { this.saving = false; }
-      },
       async load() {
         if (this.dirty && !window.confirm('重新读取会丢弃本页未保存的修改，确定继续吗？')) return;
         this.loading = true;
         this.error = '';
         try {
-          this.fill(await request());
+          this.fill(await request(null,'/preferences'));
           if (['#greetings','#companies'].includes(location.hash)) this.openPreferenceSection(location.hash.slice(1));
         }
         catch (error) { this.error = error.message || '读取失败，请检查本地看板是否正在运行。'; }
         finally { this.loading = false; }
       },
       openPreferenceSection(key, block = 'start') {
-        this.focusPane = 'preferences';
         this.$nextTick(() => {
           const field = this.$refs[key];
           for (let section = field?.closest('details'); section; section = section.parentElement?.closest('details')) {
@@ -360,9 +270,6 @@
         this.prefs[key] = this.tagValues(key);
         this.pending[key] = '';
       },
-      moveFact(i, step) {
-        this.resume.facts.splice(i + step, 0, this.resume.facts.splice(i, 1)[0]);
-      },
       async addLine(items, key, value = '') {
         items.push(value);
         await this.$nextTick();
@@ -381,62 +288,8 @@
         this.prefs.greeting.template=box.value;
         box.focus();
       },
-      async importText(event) {
-        const [file] = event.target.files;
-        event.target.value = '';
-        if (!file) return;
-        this.error = '';
-        if (!/\.(txt|md)$/i.test(file.name) || file.size > 400 * 1024) {
-          this.error = '请选择 400 KB 以内的 UTF-8 文本或 Markdown 文件。';
-          return;
-        }
-        try {
-          const content = new TextDecoder('utf-8', { fatal:true }).decode(await file.arrayBuffer()).trim();
-          if (!content || content.includes('\u0000')) throw new Error();
-          if (this.resume.content && !window.confirm('用文件内容替换编辑区里的简历正文？保存前仍可撤销。')) return;
-          if (!this.resume.label) this.resume.label = file.name.replace(/\.[^.]+$/, '');
-          this.resume.content = content;
-          this.notice = '已读入正文，请一并核对简历要点。';
-        } catch { this.error = '未能读出正文，请使用 UTF-8 文本或直接粘贴。'; }
-      },
-      async extractCurrentPdf() {
-        if (this.extracting || !this.canExtractPdf) return;
-        this.error = '';
-        this.notice = '';
-        this.extracting = true;
-        let draftNote;
-        try {
-          const result = await request(null, '/pdf-text?id=' + encodeURIComponent(this.resume.id));
-          if (this.resume.id !== result.id || this.resume.content.trim()) return;
-          this.pdfDraft = result;
-          this.resume.content = result.content;
-          this.editing = true;
-          this.focusPane = 'resume';
-          draftNote = result.unreadablePages.length
-            ? '已提取可读页面。第 ' + result.unreadablePages.join('、') + ' 页需对照原件补充。'
-            : '已从原件提取正文，可以编辑并保存。';
-        } catch (error) { this.error = error.message; }
-        finally { this.extracting = false; }
-        if (draftNote) {
-          await this.$nextTick();
-          this.notice = draftNote;
-          this.$refs.resumeBody?.focus();
-        }
-      },
-      downloadText() {
-        download(new Blob([this.resume.content], {type:'text/plain;charset=utf-8'}), (this.resume.label || '简历') + '.txt');
-      },
-      async downloadAttachment() {
-        try { download(await request(null, '/attachment?id=' + encodeURIComponent(this.resume.id)), this.resume.attachment); }
-        catch (error) { this.error = error.message; }
-      },
       invalid(preferencesOnly = false) {
         const p = this.prefs;
-        if (!preferencesOnly && this.resumeChanged) {
-          if (!this.resume.label.trim()) return ['resume','请填写简历名称。'];
-          if (!this.resume.content.trim()) return ['resume','请填写简历正文。'];
-          if (!this.resume.facts.some(s => s.trim())) return ['resume','请添加至少一条简历要点。'];
-        }
         if (this.salaryMode === 'range') {
           const min = p.monthlyMinCny;
           const max = p.monthlyMaxCny;
@@ -472,32 +325,20 @@
         if (problem) {
           const [key, text] = problem;
           this.error = text;
-          if (key === 'resume') {
-            this.editing = true;
-            this.focusPane = 'resume';
-            this.$nextTick(() => this.$refs.resume?.scrollIntoView({ block:'start' }));
-          } else this.openPreferenceSection(key, 'center');
+          this.openPreferenceSection(key,'center');
           return;
         }
         if (!this.dirty) return;
-        if (!this.resumeChanged) return this.save();
-        this.$refs.confirm.showModal();
-        this.$refs.confirm.scrollTop = 0;
+        return this.save();
       },
       async save() {
         if (this.saving) return;
-        this.$refs.confirm?.close();
         const changes = this.preferenceChanges();
         const payload = { preferences: changes, versions: this.source.versions };
-        if (this.resumeChanged) {
-          const { id, label, content, facts } = this.resume;
-          payload.resume = { id, label, content, facts: facts.filter(s => s.trim()) };
-          if (this.pdfDraft) payload.resume.pdfDraft = true;
-        }
         this.saving = true;
         try {
-          this.fill(await request(payload));
-          this.notice = '已保存，新的求职对话会使用这份档案。';
+          this.fill(await request(payload,'/preferences'));
+          this.notice = '已保存求职偏好。';
           this.$emit('saved');
         } catch (error) {
           this.conflicts = error.conflicts || [];
@@ -506,128 +347,27 @@
       },
     },
     template: `
-      <section class="profile-page" aria-label="简历与偏好">
+      <section class="profile-page" aria-label="求职偏好">
         <div class="profile-top">
           <div class="page-heading">
-            <div><h1>简历与偏好</h1><p>与求职助手共用本机档案，保存后生效。</p></div>
+            <div><h1>求职偏好</h1><p>调整条件时可试算本地岗位，保存后用于后续求职。</p></div>
             <div v-if="connected" class="profile-actions">
               <span class="change-count" v-if="dirty">已改 {{ updateCount }} 项</span>
-              <button type="button" class="button" v-if="dirty" :disabled="saving || loading || extracting" @click="reset">撤销修改</button>
-              <button type="button" class="button" v-if="!dirty || conflicts.length" :disabled="saving || loading || extracting" @click="load">重新读取</button>
-              <button type="button" class="button primary" :disabled="saving || loading || extracting || !dirty" @click="review">{{ saving ? '正在保存…' : trialChanged && !resumeChanged ? '保存为长期偏好' : '保存修改' }}</button>
+              <button type="button" class="button" v-if="dirty" :disabled="saving || loading" @click="reset">撤销修改</button>
+              <button type="button" class="button" v-if="!dirty || conflicts.length" :disabled="saving || loading" @click="load">重新读取</button>
+              <button type="button" class="button primary" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : trialChanged ? '保存为长期偏好' : '保存修改' }}</button>
             </div>
           </div>
-          <p class="status-line" v-if="!connected">请运行「打开投递看板」后再查看或编辑档案。离线快照不包含简历。</p>
+          <p class="status-line" v-if="!connected">请运行「打开投递看板」后再查看或编辑档案。离线快照不包含偏好。</p>
           <p class="status-line" v-else-if="loading" role="status">正在读取本地档案…</p>
-          <p class="status-line" v-else-if="extracting" role="status">正在从 PDF 读取正文…</p>
           <p class="status-line error" v-else-if="error" role="alert">{{ error }}
             <template v-if="conflicts.length">发生冲突的项目为{{ conflicts.map(k => titles[k]).join('、') }}。请保留需要的草稿，再重新读取。</template>
           </p>
           <p class="profile-saved" role="status" v-else-if="notice">{{ notice }}</p>
-          <div class="pane-switch" v-if="source">
-            <button type="button" v-for="(title,id) in {resume:'我的简历',preferences:'求职偏好'}" :key="id"
-              :aria-pressed="focusPane === id" @click="focusPane = id">{{ title }}</button>
-          </div>
-          <div class="trial-strip" :class="{ 'on-resume': focusPane === 'resume' }" v-if="source">
-            <p v-if="criteria" class="trial-criteria">
-              <b>{{ criteria.label }}</b>{{ criteria.summary || '尚未设置' }}
-              <span v-if="criteria.missing?.length"> · 待补 {{ criteria.missing.join('、') }}</span>
-            </p>
-            <div aria-live="polite">
-              <span v-if="previewError">{{ previewError }}</span>
-              <span v-else-if="previewing || !preview">正在试算本地岗位…</span>
-              <span v-else-if="!prefs.platforms.length">请先选择求职平台。</span>
-              <span v-else-if="!jobs.length">在对话中让求职助手找岗位后，这里会实时显示筛选结果。</span>
-              <template v-else>
-                <span>本地 {{ preview.after.total }} 个</span>
-                <strong>通过初筛 <template v-if="trialChanged && preview.before.eligible !== preview.after.eligible">{{ preview.before.eligible }} → </template>{{ preview.after.eligible }}</strong>
-                <span>其中未跟踪 {{ preview.after.untracked }}</span>
-                <span>待核实 {{ preview.after.review }}</span>
-                <span>已排除 {{ preview.after.excluded }}</span>
-                <span v-if="!preview.after.eligible && preview.exclusions?.length">
-                  主要排除原因 {{ preview.exclusions.slice(0,2).map(item => item.reason + ' ' + item.count + ' 个').join('、') }}
-                </span>
-              </template>
-            </div>
-            <button class="profile-link" v-if="jobs.length" type="button" :disabled="previewing || !preview || !!previewError || !prefs.platforms.length || saving"
-              @click="$refs.trial.showModal()">{{ trialChanged ? '仅本次筛选' : '查看岗位' }}</button>
-          </div>
         </div>
 
-        <fieldset class="profile-layout" v-if="source" :disabled="saving || loading || extracting">
-          <article ref="resume" class="panel profile-paper" :class="{ 'pane-active': focusPane === 'resume' }">
-            <div class="paper-head">
-              <div class="paper-title">
-                <span class="sheet-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h5"/></svg></span>
-                <div><h2>{{ source.resume ? '当前简历' : '添加简历' }}</h2>
-                  <small v-if="resumeDate">{{ resumeDate }} 保存的版本</small><small v-else>粘贴简历或导入文本</small>
-                </div>
-              </div>
-              <div class="profile-actions">
-                <button class="profile-link" type="button" v-if="source.history?.length" @click="showHistory">历史版本</button>
-                <button class="button" type="button" @click="editing = !editing">{{ editing ? '预览简历' : '编辑简历' }}</button>
-              </div>
-            </div>
-            <div class="paper-content">
-              <div v-if="!editing" class="resume-name">{{ resume.label || '未命名简历' }}</div>
-              <div class="resume-links" v-if="resume.content || resume.attachment">
-                <button v-if="resume.content" class="profile-link" type="button" @click="downloadText">下载文本</button>
-                <button v-if="resume.attachment" class="profile-link" type="button" :title="resume.attachment" @click="downloadAttachment">
-                  {{ hasPdf ? '下载 PDF 原件' : '下载原件' }}
-                </button>
-              </div>
-              <p v-if="outdated" class="profile-help attachment-note">正文已更新。使用附件投递前，请用求职助手更新原件。</p>
-
-              <template v-if="editing">
-                <label>简历名称<input v-model="resume.label" type="text" placeholder="例如 AI 应用开发"></label>
-                <div class="profile-subhead">
-                  <h3>简历正文</h3>
-                  <div class="resume-links">
-                    <button v-if="canExtractPdf" type="button" class="profile-link" @click="extractCurrentPdf">提取 PDF 正文</button>
-                    <button class="profile-link" type="button" @click="$refs.file.click()">导入 TXT / MD</button>
-                  </div>
-                  <input type="file" hidden ref="file" accept=".txt,.md" @change="importText">
-                </div>
-                <textarea ref="resumeBody" class="resume-input" rows="15" aria-label="简历正文"
-                  v-model="resume.content" placeholder="粘贴简历正文，可按工作经历、项目经历、教育经历分段"></textarea>
-                <div class="text-foot"><small>{{ resume.content.length.toLocaleString('zh-CN') }} 字符</small></div>
-
-                <div class="profile-subhead"><h3>简历要点</h3>
-                  <button type="button" class="profile-link" @click="addLine(resume.facts,'facts')">＋ 添加要点</button>
-                </div>
-                <p class="profile-help">供岗位匹配和招呼文案使用，至少填写一条。</p>
-                <div v-for="(fact,i) in resume.facts" :key="i" class="fact-line">
-                  <textarea rows="2" ref="facts" :aria-label="'简历要点 ' + (i + 1)" v-model="resume.facts[i]" placeholder="你做了什么，带来了哪些结果"></textarea>
-                  <div class="fact-tools">
-                    <button class="icon-action" type="button" :disabled="!i" @click="moveFact(i,-1)" :aria-label="'上移要点 ' + (i + 1)">↑</button>
-                    <button class="icon-action" type="button" :disabled="i === resume.facts.length - 1" @click="moveFact(i,1)" :aria-label="'下移要点 ' + (i + 1)">↓</button>
-                    <button class="icon-action remove" type="button" @click="resume.facts.splice(i,1)" :aria-label="'移除要点 ' + (i + 1)">×</button>
-                  </div>
-                </div>
-              </template>
-              <template v-else>
-                <div class="profile-subhead"><h3>简历正文</h3></div>
-                <div v-if="resume.content" class="resume-text resume-preview" role="region" aria-label="简历正文" tabindex="0">
-                  <template v-for="(line,i) in bodyLines" :key="i">
-                    <h4 v-if="line.heading">{{ line.text }}</h4>
-                    <p v-else>{{ line.text }}</p>
-                  </template>
-                </div>
-                <div v-else-if="canExtractPdf" class="resume-empty">
-                  <p class="profile-help">当前简历已保存 PDF，可以把原件文字提取到编辑区。</p>
-                  <button type="button" class="button" @click="extractCurrentPdf">提取 PDF 正文</button>
-                </div>
-                <p v-else class="profile-help">点击「编辑简历」补充正文。</p>
-                <details class="resume-facts" v-if="resume.facts.some(f => f.trim())">
-                  <summary>简历要点<span>{{ resume.facts.filter(f => f.trim()).length }} 条</span></summary>
-                  <ul><li v-for="(fact,i) in resume.facts.filter(f => f.trim())" :key="i">{{ fact }}</li></ul>
-                </details>
-              </template>
-            </div>
-          </article>
-
-          <aside class="panel preferences" :class="{ 'pane-active': focusPane === 'preferences' }">
-            <div class="paper-head"><h2>求职偏好</h2></div>
+        <fieldset class="profile-layout" v-if="source" :disabled="saving || loading">
+          <div class="panel preferences">
             <details open ref="basics">
               <summary>岗位筛选<span>{{ salarySummary }}</span></summary>
               <div class="pref-fields">
@@ -767,6 +507,39 @@
                 <p v-else class="profile-help">次数设为 0 可暂停跟进。间隔或次数为 0 时暂停自动归档。</p>
               </section>
             </details>
+          </div>
+          <aside class="pref-side">
+            <div class="panel pref-jump">
+              <h2>偏好设置</h2>
+              <button v-for="(item,key) in sections" type="button" :key="key" @click="openPreferenceSection(key)">
+                {{item}} <span aria-hidden="true">›</span>
+              </button>
+            </div>
+            <div class="panel pref-counts" aria-label="筛选结果">
+              <h2>{{trialChanged?'试算结果':'岗位匹配'}}</h2>
+            <p v-if="criteria" class="trial-criteria">
+              <b>{{ criteria.label }}</b> {{ criteria.summary || '尚未设置' }}
+              <span v-if="criteria.missing?.length"> · 待补 {{ criteria.missing.join('、') }}</span>
+            </p>
+            <div aria-live="polite">
+              <span v-if="previewError">{{ previewError }}</span>
+              <span v-else-if="previewing || !preview">正在试算本地岗位…</span>
+              <span v-else-if="!prefs.platforms.length">请先选择求职平台。</span>
+              <span v-else-if="!jobs.length">在对话中让求职助手找岗位后，这里会实时显示筛选结果。</span>
+              <template v-else>
+                <span>本地 {{ preview.after.total }} 个</span>
+                <strong>通过初筛 <template v-if="trialChanged && preview.before.eligible !== preview.after.eligible">{{ preview.before.eligible }} → </template>{{ preview.after.eligible }}</strong>
+                <span>其中未跟踪 {{ preview.after.untracked }}</span>
+                <span>待核实 {{ preview.after.review }}</span>
+                <span>已排除 {{ preview.after.excluded }}</span>
+                <span v-if="!preview.after.eligible && preview.exclusions?.length">
+                  主要排除原因 {{ preview.exclusions.slice(0,2).map(item => item.reason + ' ' + item.count + ' 个').join('、') }}
+                </span>
+              </template>
+            </div>
+            <button v-if="jobs.length" type="button" :disabled="previewing || !preview || !!previewError || !prefs.platforms.length || saving"
+              class="button" @click="$refs.trial.showModal()">{{ trialChanged ? '仅本次筛选' : '查看岗位' }}</button>
+          </div>
           </aside>
         </fieldset>
 
@@ -783,49 +556,6 @@
           <div class="confirm-actions">
             <button type="button" class="button" @click="$refs.trial.close()">返回调整</button>
             <button type="button" v-if="trialChanged" class="button primary" @click="finishTrial">结束并撤销试算</button>
-          </div>
-        </dialog>
-        <dialog ref="history" v-if="source" class="resume-confirm history-dialog" aria-labelledby="history-title"
-          @close="historySeq++; historical = null">
-          <div class="confirm-heading">
-            <h2 id="history-title">简历历史版本</h2>
-            <p>{{ source.history?.length === 1 ? '目前只有一个版本。下次保存修改后，可以在这里恢复旧版。' : '选择版本预览。恢复后仅切换本地当前简历，已投递的记录会保留。' }}</p>
-            <select aria-label="选择简历版本" v-model="historyId" :disabled="saving" @change="loadVersion">
-              <option v-for="item in source.history" :key="item.id" :value="item.id">{{ versionLabel(item) }}</option>
-            </select>
-            <p v-if="historyError" class="status-line error" role="alert">{{ historyError }}</p>
-          </div>
-          <div class="confirm-body" v-if="historical" :key="historical.id">
-            <p class="profile-help" v-if="versionChanges.length">和当前版本有差异的部分为{{ versionChanges.join('、') }}。</p>
-            <h3>{{ historical.label }}</h3>
-            <ul><li v-for="(fact,i) in historical.facts" :key="i">{{ fact }}</li></ul>
-            <button class="profile-link" type="button" v-if="historical.attachment" @click="downloadVersion">下载原件 · {{ historical.attachment }}{{ historical.fileOutdated ? '（需要更新）' : '' }}</button>
-            <p class="resume-text" v-if="historical.content">{{ historical.content }}</p>
-            <p class="profile-help" v-else-if="historical.attachment">这个版本没有保存正文，恢复前可以先下载原件核对。</p>
-            <p class="profile-help" v-else>这个版本仅保留了要点。你可以把要点加入当前简历的草稿，原有内容会保留。</p>
-          </div>
-          <div class="confirm-body" v-else>{{ historyError ? '' : '正在读取简历…' }}</div>
-          <div class="confirm-actions">
-            <small v-if="resumeChanged && (historical?.content || historical?.attachment)">切换版本前，请先保存或撤销简历修改。</small>
-            <button type="button" class="button" :disabled="saving" @click="$refs.history.close()">关闭</button>
-            <button type="button" class="button primary" v-if="historical && !historical.content && !historical.attachment && historyId !== resume.id"
-              :disabled="saving || !historical.facts.length" @click="appendFacts">将要点加入草稿</button>
-            <button type="button" class="button primary" v-else-if="historyId !== resume.id" :disabled="saving || !historical || resumeChanged" @click="restore">确认恢复此版本</button>
-          </div>
-        </dialog>
-        <dialog ref="confirm" class="resume-confirm" aria-labelledby="profile-confirm-title" v-if="source">
-          <div class="confirm-heading"><h2 id="profile-confirm-title">确认当前简历</h2>
-            <p>保存后求职助手将使用这份简历，历史投递保留原版本。招聘网站的简历不会自动修改。</p>
-          </div>
-          <div class="confirm-body">
-            <h3>{{ resume.label }}</h3>
-            <ul><li v-for="(fact,i) in resume.facts.filter(f => f.trim())" :key="i">{{ fact }}</li></ul>
-            <p class="resume-text">{{ resume.content }}</p>
-          </div>
-          <div class="confirm-actions">
-            <small v-if="Object.keys(edits).length">同时保存 {{ Object.keys(edits).length }} 项偏好</small>
-            <button type="button" class="button" @click="$refs.confirm.close()">返回编辑</button>
-            <button type="button" class="button primary" @click="save">确认保存</button>
           </div>
         </dialog>
       </section>

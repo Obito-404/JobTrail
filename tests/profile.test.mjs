@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createDashboardServer } from '../dashboard/serve.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
 import { readDashboardProfile, saveDashboardProfile } from '../dashboard/profile-service.mjs';
+import { layoutResume } from '../dashboard/resume-layout.mjs';
+import { extractPdfText } from '../dashboard/resume-pdf.mjs';
 import {
   openStore, saveResume, readProfile, savePreferences, saveSetting, saveJobs, reserveAction,
   finishAction, listJobs, saveMatches, saveCompany, syncHistory, saveChat, greetingDraft,
@@ -42,6 +44,73 @@ async function http(t, directory) {
   });
   return { get, post, origin, send: (path, body) => post(body, origin, path) };
 }
+
+test('独立偏好页不返回简历或版本，提交偏好不保存简历草稿',async t=>{
+  const {db,directory}=fixture(t);
+  saveResume(db,directory,draft);
+  const {get,send}=await http(t,directory);
+  const path='/api/profile/preferences';
+  const current=await (await get(path)).json();
+  assert.ok(!('resume' in current || 'history' in current));
+  const result=await (await send(path,{versions:current.versions,preferences:{locations:['佛山']},
+    resume:{...draft,content:'未保存的草稿'}})).json();
+  assert.deepEqual(result.preferences.locations,['佛山']);
+  assert.ok(!('resume' in result || 'history' in result));
+  const after=readDashboardProfile(directory);
+  assert.equal(after.resume.content,draft.content);
+  assert.equal(after.history.length,1);
+});
+
+test('导出草稿与预览共用中文 A4 分页，原件、要点和数据库不变',async t=>{
+  const {db,directory}=fixture(t);
+  saveResume(db,directory,draft);
+  const before=readDashboardProfile(directory);
+  const {send,post,origin}=await http(t,directory);
+  const data={content:'李小文\nAI 应用开发\n工作经历\n### 应用工程师 2022.08 - 至今\n- 工单效率提高 **30%**。\n---\n## 教育经历\n计算机应用',
+    theme:'green',density:'compact',size:10};
+  const path='/api/profile/resume-pdf';
+  assert.equal((await post(data,'https://example.com',path)).status,403);
+  assert.equal((await send(path,{content:'   '})).status,400);
+  assert.equal((await send(path,{...data,theme:'invalid'})).status,400);
+  assert.equal((await send(path,{...data,size:0})).status,400);
+  const layout=await (await send('/api/profile/resume-layout',data)).json();
+  assert.equal(layout.pages.length,2);
+  assert.ok(layout.pages[0].runs.some(r=>r.text==='30%' && r.bold));
+  assert.ok(layout.pages[1].runs.some(r=>r.text==='教育经历'));
+  const pdf=await send(path,data);
+  assert.equal(pdf.headers.get('content-type'),'application/pdf');
+  assert.equal(pdf.headers.get('cache-control'),'no-store');
+  const bytes=Buffer.from(await pdf.arrayBuffer());
+  assert.ok(bytes.toString('latin1').startsWith('%PDF-'));
+  assert.ok(bytes.toString('latin1').includes('/FontFile'));
+  const text=await extractPdfText(bytes);
+  assert.equal(text.pageCount,layout.pages.length);
+  assert.match(text.content,/李小文.*工单效率提高\s*30%.*教育经历.*计算机应用/s);
+  assert.doesNotMatch(text.content,/支持内部检索|测试简历|负责知识库试点|\*\*/);
+  const upload=body=>fetch(origin+'/api/profile/import-pdf',{method:'POST',
+    headers:{Origin:origin,'Content-Type':'application/pdf','X-JobTrail-Profile':'1'},body});
+  assert.equal((await upload('not a PDF')).status,400);
+  assert.deepEqual(await (await upload(bytes)).json(),text);
+  assert.deepEqual(readDashboardProfile(directory),before);
+});
+
+test('PDF 清理可关闭，原页码和重复页眉不影响新分页，日期与章节保留',()=>{
+  const content=['林小云','应用开发工程师','工作经历','负责多部门工单系统开发及上线后日常运维，','完成多系统集成。',
+    '1 / 2','','林小云 应用开发工程师 工作经历（续）','项目经历','平台建设','教育经历','信息工程','2020.09 - 2024.06','2 / 2'].join('\n');
+  const blocks=clean=>layoutResume({content,clean}).pages.flatMap(p=>p.runs);
+  const cleaned=blocks(true);
+  assert.ok(cleaned.some(r=>r.index===3 && r.end===4));
+  assert.ok(cleaned.some(r=>r.text==='工作经历（续）' && r.bold));
+  assert.ok(!cleaned.some(r=>r.text==='1 / 2'));
+  assert.ok(blocks(false).some(r=>r.text==='1 / 2'));
+  const date=cleaned.find(r=>r.text==='2020.09 - 2024.06');
+  assert.equal(date.y,cleaned.find(r=>r.text==='信息工程').y);
+  assert.ok(date.x>300);
+  const long=layoutResume({content:'## 项目经历\n'+'中文开发工作'.repeat(900)+'\n'+'A'.repeat(200)});
+  assert.ok(long.pages.length>1);
+  assert.ok(long.pages.every(p=>p.runs.length>1 && p.runs.every(r=>r.y>0 && r.y<long.height)));
+  assert.equal(long.pages.flatMap(p=>p.runs).filter(r=>r.index===2).map(r=>r.text).join(''),'A'.repeat(200));
+});
 
 test('实时试算只读所选平台，区分已跟踪和未知条件，返回值不包含档案与岗位原文', async t => {
   const {db,directory}=fixture(t);

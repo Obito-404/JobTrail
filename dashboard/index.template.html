@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="./node_modules/leaflet.markercluster/dist/MarkerCluster.css">
   <link rel="stylesheet" href="./board.css">
   <link rel="stylesheet" href="./profile.css">
+  <link rel="stylesheet" href="./resume.css">
   <link rel="stylesheet" href="./selection.css">
   <link rel="stylesheet" href="./chats.css">
   <link rel="stylesheet" href="./overview.css">
@@ -28,6 +29,7 @@
   <script defer src="./selection.js"></script>
   <script defer src="./chats.js"></script>
   <script defer src="./profile.js"></script>
+  <script defer src="./resume.js"></script>
   <script defer src="./interviews.js"></script>
   <script defer src="./board.js"></script>
 </head>
@@ -68,8 +70,13 @@
           </button>
         </nav>
         <div class="header-actions">
-          <button type="button" class="profile-entry" :aria-pressed="view==='profile'" @click="chooseView('profile')">
-            <svg class="icon" aria-hidden="true"><use href="#i-user-round"></use></svg>简历与偏好<span v-if="draftOpen" class="draft-dot" aria-label="有未保存的修改"></span>
+          <button type="button" class="profile-entry" aria-label="简历" :aria-pressed="view==='resume'" @click="chooseView('resume')">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H5V2z M14 2v6h5M9 12h6M9 16h5"/></svg>
+            简历<span v-if="drafts.resume" class="draft-dot" aria-label="有未保存的简历"></span>
+          </button>
+          <button type="button" class="profile-entry" aria-label="偏好" :aria-pressed="view==='preferences'" @click="chooseView('preferences')">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+            偏好<span v-if="drafts.preferences" class="draft-dot" aria-label="有未保存的偏好"></span>
           </button>
           <button class="icon-btn refresh" v-if="connected" type="button" :disabled="refreshing || saving" @click="reloadDashboard"
             aria-label="刷新本地快照" title="重新读取本地数据"><svg aria-hidden="true" class="icon"><use href="#i-refresh-cw"></use></svg></button>
@@ -83,11 +90,12 @@
       <p v-if="loadError" class="status-line" role="alert">{{ loadError }}
         <button type="button" class="profile-link" @click="reloadDashboard">重试</button>
       </p>
-      <profile-panel v-if="view === 'profile' || draftOpen" v-show="view === 'profile'" ref="profile"
-        :active="view === 'profile'" :connected="connected" :platforms="platforms"
-        :initial-pane="initialPane" :busy="saving" :jobs="snapshot.workplaceJobs" :listing-notice="listingNotice"
-        @change="changeListing"
-        @draft="draftOpen = $event" @saved="reloadDashboard" @map="chooseView('nearby')"></profile-panel>
+      <resume-editor v-if="view==='resume' || drafts.resume" v-show="view==='resume'" :active="view==='resume'"
+        :connected="connected" @draft="drafts.resume=$event" @saved="reloadDashboard"></resume-editor>
+      <profile-panel v-if="view==='preferences' || drafts.preferences" v-show="view==='preferences'" ref="profile"
+        :active="view==='preferences'" :connected="connected" :platforms="platforms"
+        :busy="saving" :jobs="snapshot.workplaceJobs" :listing-notice="listingNotice"
+        @change="changeListing" @draft="drafts.preferences=$event" @saved="reloadDashboard" @map="chooseView('nearby')"></profile-panel>
       <interview-panel ref="interviews" :active="view==='interviews'" :communications="view==='records' && !expandedRecords"
         :snapshot="snapshot" :connected="connected" :platforms="platforms" @saved="interviewSaved"
         @detail="showDetail($event,'records')" @locate="openInterviews" @jobs="chooseView('jobs')" @records="showWork()" @chats="$refs.chats.open()"></interview-panel>
@@ -98,12 +106,12 @@
             <button type="button" class="button" @click="switchMap">
               <svg aria-hidden="true" class="icon"><use :href="view==='jobs'?'#i-map-pin':'#i-list-filter'"></use></svg>
               {{view==='jobs'?'地图':'列表'}}</button>
-            <button type="button" v-if="connected" class="button" @click="chooseView('profile','preferences')">调整偏好</button>
+            <button type="button" v-if="connected" class="button" @click="chooseView('preferences')">调整偏好</button>
           </div>
         </div>
         <p v-if="listingNotice" class="profile-saved" role="status">{{ listingNotice }}</p>
         <job-list v-if="view==='jobs'" ref="jobs" :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected" :busy="saving" :initial="jobScope"
-          @change="changeListing" @profile="chooseView('profile','preferences')" @track="openListing" @applied="register"
+          @change="changeListing" @profile="chooseView('preferences')" @track="openListing" @applied="register"
           @interview="id => openInterviews(snapshot.interviews.find(row => row.id === id))"></job-list>
         <nearby-panel v-else ref="map" :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected"
           :busy="saving" @change="changeListing" @location-change="reloadDashboard"></nearby-panel>
@@ -111,7 +119,7 @@
       <section v-else-if="view === 'analysis'" class="analysis">
         <div class="page-heading">
           <div><h1>求职复盘</h1><p>同一面试关联多份投递时，转化只算一次。各平台明细保留原始投递。</p></div>
-          <button type="button" class="button" @click="chooseView('profile','preferences')">调整求职偏好</button>
+          <button type="button" class="button" @click="chooseView('preferences')">调整求职偏好</button>
         </div>
         <section v-if="snapshot.effectiveness?.funnel" class="panel funnel">
           <h2>从投递到入职</h2>
@@ -226,7 +234,7 @@
                 </tr>
               </tbody>
             </table>
-            <p v-else class="empty">{{ dimension === 'copy' ? '还没有带分类的招呼。在「简历与偏好」里选好招呼文案，确认发出后就能在这里比较。' : '还没有已确认的投递记录。' }}</p>
+            <p v-else class="empty">{{ dimension === 'copy' ? '还没有带分类的招呼。在「求职偏好」里选好招呼文案，确认发出后就能在这里比较。' : '还没有已确认的投递记录。' }}</p>
             <button v-if="breakdown.length > insightLimit" class="button more" type="button" @click="insightLimit += 20">查看更多</button>
           </section>
         </template>
@@ -242,13 +250,13 @@
             <div><h2>准备简历</h2>
               <p>{{ snapshot.setup.resume ? '已保存一份当前简历。' : '在这里粘贴简历，或在对话里上传文件、选择已登录平台的在线简历。' }}</p>
             </div>
-            <button class="button" :class="{ primary: !snapshot.setup.resume }" type="button" @click="chooseView('profile')">{{ snapshot.setup.resume ? '查看简历' : '添加简历' }}</button>
+            <button class="button" :class="{ primary: !snapshot.setup.resume }" type="button" @click="chooseView('resume')">{{ snapshot.setup.resume ? '查看简历' : '添加简历' }}</button>
           </li>
           <li :class="{ ready: !missingPreferences.length }">
             <div><h2>设置求职偏好</h2>
               <p>{{ missingPreferences.length ? '待补充' + missingPreferences.join('、') + '。薪资可以待定，其他条件随时能改。' : '已保存基本偏好，后续找岗位会自动沿用。' }}</p>
             </div>
-            <button class="button" :class="{ primary: snapshot.setup.resume && missingSetup.length }" type="button" @click="chooseView('profile','preferences')">设置偏好</button>
+            <button class="button" :class="{ primary: snapshot.setup.resume && missingSetup.length }" type="button" @click="chooseView('preferences')">设置偏好</button>
           </li>
           <li>
             <div><h2>回到对话找岗位</h2>
@@ -267,7 +275,7 @@
         </div>
         <div v-if="connected && missingSetup.length" class="home-band setup-hint">
           <p>补充{{ missingSetup.join('、') }}后，可按偏好筛选岗位。</p>
-          <button type="button" class="profile-link" @click="chooseView('profile',snapshot.setup.resume?'preferences':'resume')">完善档案</button>
+          <button type="button" class="profile-link" @click="chooseView(snapshot.setup.resume?'preferences':'resume')">完善档案</button>
         </div>
         <div class="panel daily-paper">
           <section v-for="group in dailyGroups" :key="group.key" class="daily-group">
@@ -336,7 +344,7 @@
           <p class="result-count" v-if="filters.flag === 'followup' && snapshot.summary">距上次发信至少 {{ snapshot.summary.followupDays }} 天，已跟进少于 {{ snapshot.summary.maxFollowups }} 次。发信前仍需核对原会话。</p>
           <p class="result-count" v-if="filters.stage === 'unanswered' && snapshot.summary">
             <template v-if="snapshot.summary.maxFollowups && snapshot.summary.followupDays">跟进满 {{ snapshot.summary.maxFollowups }} 次后再等 {{ snapshot.summary.followupDays }} 天，仍无回复的岗位会收在这里。同步到新回复后自动恢复。</template>
-            <template v-else>自动归档已关闭。可以在「简历与偏好」里设置跟进次数和间隔。</template>
+            <template v-else>自动归档已关闭。可以在「求职偏好」里设置跟进次数和间隔。</template>
           </p>
           <table v-if="rows.length" :aria-label="mode === 'records' ? '岗位明细' : '操作历史'">
             <thead><tr><th scope="col">岗位和公司</th><th scope="col">平台与城市</th><th scope="col">动作</th><th scope="col">{{ mode === 'records' ? '进展' : '结果' }}</th><th scope="col">时间</th></tr></thead>

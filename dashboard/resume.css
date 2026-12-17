@@ -1,0 +1,127 @@
+@font-face {font-family:"JobTrail Noto";src:url("./assets/noto-sans-sc/400.woff") format("woff");font-weight:400;font-display:swap}
+@font-face {font-family:"JobTrail Noto";src:url("./assets/noto-sans-sc/700.woff") format("woff");font-weight:700;font-display:swap}
+.cv {padding:23px 0 16px;--guide:#526482}
+.cv :where(.cv-heading,.cv-heading>div,.cv-plain,.cv-file,.cv-tabs,.cv-toolbar,.cv-bottom,.cv-viewbar,.cv-pager,.cv-large>div) {
+  display:flex;align-items:center;gap:10px;
+}
+.cv :where(button,.cv-plain) {white-space:nowrap}
+.cv svg:not(.cv-paper) {width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.cv-heading {justify-content:space-between;margin-bottom:20px}
+.cv-heading>div:first-child {flex-wrap:wrap;gap:6px 15px}
+.cv-state {color:var(--muted);font-size:13px}
+.cv-state.unsaved, .cv-warning {color:var(--waiting)}
+.cv-plain {font-size:14px;gap:6px;color:var(--guide);justify-content:center;min-height:36px;padding:0 6px;border-radius:6px}
+.cv :where(.cv-plain,.cv-toolbar button,.cv-pager button,.cv-menu button):not(:disabled):hover,
+.cv-plain[aria-expanded=true]{background:var(--tint);color:var(--accent)}
+.cv-heading .button:not(.primary) {background:white}
+.cv-notice {font-size:13px;color:var(--talking);margin:-6px 0 12px}
+.cv-mobile {display:none}
+.cv-desk {display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:20px;align-items:stretch}
+.cv-editor,.cv-preview {border:1px solid var(--line-strong);margin:0;padding:0;border-radius:13px;min-width:0;min-height:0;
+  display:flex;flex-direction:column;background:var(--paper);position:relative}
+.cv-editor {min-height:540px}
+.cv-file {padding:14px 17px 10px;gap:7px}
+.cv-file label {flex:1;min-width:0;font-size:12px;gap:1px}
+.cv-file input[type=text],.cv-file label input {font-size:17px;font-weight:650;min-height:32px;line-height:1.4;width:100%;padding:3px 6px;
+  border:1px solid transparent;border-radius:5px;margin-left:-6px;color:var(--ink);text-overflow:ellipsis}
+.cv-file label input:hover {border-color:var(--line)}
+.cv-icon {font-weight:600;letter-spacing:1px}
+.cv-tabs {padding:0 17px;gap:22px;min-height:46px;border-bottom:1px solid var(--line);color:var(--muted);font-size:14px}
+.cv-tabs button {align-self:stretch;position:relative}
+.cv-tabs button span {font-size:12px}
+.cv-tabs button[aria-pressed=true] {color:var(--accent);font-weight:650}
+.cv-tabs button[aria-pressed=true]::after {content:'';position:absolute;bottom:-1px;height:3px;left:0;right:0;background:currentColor;border-radius:3px}
+.cv-tabs select {margin-left:auto;max-width:102px;min-height:32px;font-size:13px;border:0;color:var(--muted);padding:0 3px}
+.cv-text {flex:1;min-height:0;display:flex;flex-direction:column}
+.cv-toolbar {gap:4px;background:#f7f9fd;padding:6px 10px;border-bottom:1px solid var(--line)}
+.cv-toolbar button {display:grid;place-items:center;min-height:31px;min-width:31px;padding:2px 6px;
+  font-size:13px;border-radius:5px;color:#374964}
+.cv-toolbar b {font:700 17px Arial,sans-serif}
+.cv-toolbar i {height:15px;border-left:1px solid var(--line-strong);margin:0 5px}
+.cv-input {flex:1 1 0;width:100%;min-height:295px;padding:17px 20px;resize:none;overflow:auto;line-height:1.9;font-size:14px;
+  color:var(--ink);background:var(--paper);border:none;overflow-wrap:break-word;white-space:pre-wrap;scrollbar-width:thin;tab-size:2}
+.cv-input::placeholder {color:#8390a5}
+.cv-input:focus {outline:2px solid #91b7ff;outline-offset:-2px}
+.cv-bottom {min-height:45px;justify-content:space-between;color:var(--muted);border-top:1px solid var(--line);padding:7px 17px;font-size:12px}
+.cv-bottom small {font-size:12px}
+.cv-warning {font-size:12px;padding:0 17px 12px}
+.cv-extract {margin:12px auto}
+.cv-facts {padding:0 18px 18px;overflow:auto;max-height:72dvh}
+.cv-facts textarea {min-width:0;border:1px solid var(--line-strong);border-radius:7px;padding:10px;font-size:14px;
+  line-height:1.6;min-height:85px;resize:vertical;field-sizing:content}
+.cv-facts .button {margin-top:18px}
+.cv-pop {position:relative}
+.cv-menu {position:absolute;right:0;top:calc(100% + 4px);display:grid;gap:4px;background:white;
+  z-index:5;border:1px solid var(--line);padding:6px;min-width:150px;box-shadow:0 10px 28px #22394f20;border-radius:10px}
+.cv-menu button {font-size:13px;padding:8px 12px;text-align:left;border-radius:6px}
+.cv-options {padding:16px;width:254px;gap:12px}
+.cv-options label {display:flex;align-items:center;justify-content:space-between;color:var(--ink);font-size:13px}
+.cv-options label:has(input) {justify-content:flex-start;cursor:pointer;gap:8px}
+.cv-options input {min-height:auto;margin:0;accent-color:var(--accent)}
+.cv-options select {width:132px;min-height:34px}
+.cv-options small {font-size:12px;line-height:1.65;color:var(--muted)}
+.cv-preview {background:#e8eef7}
+.cv-viewbar {padding:8px 15px;min-height:55px;background:white;border-radius:12px 12px 0 0;border-bottom:1px solid var(--line-strong);gap:7px}
+.cv-viewbar h2 {font-size:15px;margin-right:auto}
+.cv-pager {gap:4px;font-size:13px;font-variant-numeric:tabular-nums;color:var(--guide)}
+.cv-pager button {border-radius:6px;font:22px/1 Arial;width:30px;height:32px}
+.cv-canvas {flex:1;display:grid;place-items:center;padding:20px 24px 0}
+.cv-paper {display:block;width:100%;height:auto;aspect-ratio:210/297;max-width:clamp(380px,calc((100dvh - 294px) * .707),800px);
+  margin:auto;background:#fff;box-shadow:0 2px 3px #23374b12,0 6px 18px #23374b12;overflow:hidden}
+.cv-paper text {white-space:pre}
+.cv-paper .locatable {cursor:text}
+.cv-paper .locatable:hover {fill:var(--accent);text-decoration:underline}
+.cv-empty {display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;padding:20px;color:var(--muted)}
+.cv .cv-empty svg {color:#83a2d9;height:50px;width:44px;stroke-width:1.5;margin-bottom:18px}
+.cv-empty h3 {color:var(--ink);font-size:17px}
+.cv-empty p,.cv-hint {font-size:12px;margin-top:7px}
+.cv-hint {text-align:center;padding:5px 12px 12px;color:var(--guide)}
+.cv-large {width:min(940px,96vw);max-height:94dvh;background:var(--wash);overflow:auto}
+.cv-large>div {position:sticky;top:0;left:0;z-index:1;padding:10px 16px;border-bottom:1px solid var(--line);background:white}
+.cv-large span {font-size:13px;color:var(--muted);margin-right:auto}
+.cv-large .cv-paper {width:calc(100% - 44px);margin:16px auto;max-width:none}
+.cv-zoom {display:flex;align-items:center;margin-right:6px}
+.cv-zoom button {min-width:30px;height:36px;border:1px solid var(--line);background:white;font-size:16px}
+.cv-zoom button:nth-child(2) {font-size:13px;padding:0 6px;border-inline:0}
+.cv-zoom button:hover {color:var(--accent)}
+@media(max-width:1080px){
+  .cv-desk{grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+  .cv-canvas{padding:14px 14px 0}
+  .cv-toolbar{gap:1px}
+}
+@media(max-width:820px){
+  .cv {padding-top:16px}
+  .cv-heading {flex-wrap:wrap;gap:12px;margin-bottom:14px}
+  .cv-heading>div:first-child {gap:10px}
+  .cv-heading h1 {font-size:23px}
+  .cv-heading .button {padding:6px 11px;font-size:13px;min-height:39px}
+  .cv-mobile {display:grid;grid-template-columns:1fr 1fr;padding:4px;border-radius:9px;background:#e2eaf6;margin-bottom:12px}
+  .cv-mobile button {min-height:36px;color:var(--guide);font-size:14px;border-radius:6px}
+  .cv-mobile button[aria-pressed=true] {background:white;color:var(--accent);font-weight:650;box-shadow:0 1px 4px #23374b18}
+  .cv-desk {display:block}
+  .cv-desk[data-mobile=edit] .cv-preview,.cv-desk[data-mobile=preview] .cv-editor {display:none}
+  .cv-editor {min-height:max(490px,calc(100dvh - 282px))}
+  .cv-paper {max-width:540px}
+  .cv-toolbar {flex-wrap:wrap}
+  .cv-facts .fact-tools {flex-direction:column}
+}
+@media(max-width:540px){
+  .cv-actions {width:100%;justify-content:flex-end;gap:8px}
+  .cv-actions .cv-plain {margin-right:auto;padding:0;font-size:13px}
+  .cv-file {padding:10px 13px 5px}
+  .cv-input {padding:12px 14px;line-height:1.8}
+  .cv-tabs {gap:14px;padding:0 12px}
+  .cv-tabs select {max-width:84px}
+  .cv-toolbar {padding:6px 5px}
+  .cv-toolbar button {min-width:27px;padding:2px 5px}
+  .cv-toolbar i {margin:0 3px}
+  .cv-viewbar {padding-inline:11px;gap:2px}
+  .cv-pager {gap:1px}
+  .cv-options {right:-25px}
+  .cv-large .cv-paper {width:100%;margin:8px auto}
+  .cv-large>div {padding:8px;font-size:13px;gap:6px}
+  .cv-large .button {padding:5px 8px;font-size:12px}
+  .cv-large span,.cv-large strong {display:none}
+  .cv-zoom {margin-right:auto}
+  .cv-zoom button {min-width:25px}
+}

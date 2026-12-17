@@ -5,7 +5,7 @@
 .monogram {display:grid;place-items:center;width:42px;height:42px;border-radius:12px;font-size:16px;font-weight:620;color:var(--channel,var(--accent));background:color-mix(in srgb,var(--channel,var(--accent)) 11%,white)}
 .today-dot {width:6px;height:6px;border-radius:50%;background:#ed7841;position:absolute;right:-4px;top:calc(50% - 10px)}
 .profile-entry, .job-tools {display:flex;align-items:center;gap:9px}
-.profile-entry {color:#4e5c74;white-space:nowrap;min-height:40px;font-size:14px}
+.profile-entry {gap:5px;color:#4e5c74;white-space:nowrap;min-height:40px;font-size:14px}
 .profile-entry:hover, .profile-entry[aria-pressed=true] {color:var(--accent)}
 .refresh .icon {width:16px;height:16px}
 .refresh:disabled .icon {animation:spin .9s infinite linear}
@@ -126,4 +126,5 @@
   .brand {font-size:20px}
   .offline-tag {display:inline-flex}
   .profile-entry .icon {display:none}
+  .header-actions {gap:12px}
 }

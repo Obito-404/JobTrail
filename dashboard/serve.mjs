@@ -10,6 +10,8 @@ import { saveThreadSettings, setArchived } from '../.agents/skills/job-search/sc
 import { saveCompany } from '../.agents/skills/job-search/scripts/profile.mjs';
 import { InterviewError, saveInterview } from '../.agents/skills/job-search/scripts/interviews.mjs';
 import { dashboardTemplate, dataDirectory, readSnapshot, recordKey, messageKey } from './snapshot.mjs';
+import { layoutResume, exportResumePdf } from './resume-layout.mjs';
+import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
 import { createMapService, MapError } from './map-service.mjs';
 import { readChatDirectory, readPendingChat, updatePendingChat } from './chat-service.mjs';
 import {
@@ -36,6 +38,10 @@ const assets = {
   '/board.js': ['board.js', 'text/javascript'],
   '/interviews.js': ['interviews.js', 'text/javascript'],
   '/interviews.css': ['interviews.css', 'text/css'],
+  '/resume.js': ['resume.js', 'text/javascript'],
+  '/resume.css': ['resume.css', 'text/css'],
+  '/assets/noto-sans-sc/400.woff': ['assets/noto-sans-sc/400.woff', 'font/woff'],
+  '/assets/noto-sans-sc/700.woff': ['assets/noto-sans-sc/700.woff', 'font/woff'],
   '/profile.js': ['profile.js', 'text/javascript'],
   '/profile.css': ['profile.css', 'text/css'],
   '/selection.js': ['selection.js', 'text/javascript'],
@@ -56,10 +62,7 @@ for (const face of ['mona-sans', 'geist-mono']) {
   assets['/' + path] = [path, 'font/woff2'];
 }
 
-async function jsonBody(req, limit = 16_384) {
-  if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
-    throw new MapError('需要 JSON 数据。', 415);
-  }
+async function readBody(req, limit) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -67,8 +70,16 @@ async function jsonBody(req, limit = 16_384) {
     if (size > limit) throw new MapError('提交的数据过长。', 413);
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+
+async function jsonBody(req, limit = 16_384) {
+  if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+    throw new MapError('需要 JSON 数据。', 415);
+  }
+  const bytes = await readBody(req, limit);
   try {
-    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const value = JSON.parse(bytes.toString('utf8'));
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   } catch {
     // Invalid request data is reported by the handler.
@@ -205,6 +216,10 @@ export function createDashboardServer(directory) {
           || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
           return json(res, { error: '请从本机看板打开档案。' }, 403);
         }
+        if (req.method === 'GET' && path === '/api/profile/preferences') {
+          const {resume,history,...preferences}=readDashboardProfile(directory);
+          return json(res,preferences);
+        }
         if (req.method === 'GET' && path === '/api/profile') return json(res, readDashboardProfile(directory));
         if (req.method === 'GET' && path === '/api/profile/chats') {
           if (url.searchParams.has('pending')) return json(res,readPendingChat(directory,url.searchParams.get('pending')));
@@ -222,7 +237,22 @@ export function createDashboardServer(directory) {
           return res.end(bytes);
         }
         if (req.method === 'POST' && req.headers.origin === origin) {
+          if (path === '/api/profile/import-pdf') {
+            if (req.headers['content-type']!=='application/pdf') throw new ProfileError('请选择 PDF 文件。',415);
+            return json(res,await extractPdfText(await readBody(req,12*1024*1024)));
+          }
           const input = await jsonBody(req, 512 * 1024);
+          if (path === '/api/profile/resume-layout') return json(res,layoutResume(input));
+          if (path === '/api/profile/resume-pdf') {
+            const bytes=await exportResumePdf(input);
+            res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,
+              'Content-Disposition':'attachment; filename="resume.pdf"'});
+            return res.end(bytes);
+          }
+          if (path === '/api/profile/preferences') {
+            const {resume,history,...preferences}=saveDashboardProfile(directory,{preferences:input.preferences,versions:input.versions});
+            return json(res,preferences);
+          }
           if (path === '/api/profile/chats') {
             updatePendingChat(directory,input);
             return json(res,dashboard());
@@ -265,6 +295,7 @@ export function createDashboardServer(directory) {
       }
       return json(res, { error: '页面或数据入口不存在。' }, 404);
     } catch (error) {
+      if (error instanceof ResumePdfError) return json(res,{error:error.message},400);
       if (error instanceof ProfileError) return json(res, { error: error.message, conflicts: error.conflicts }, error.status);
       if (error instanceof MapError || error instanceof InterviewError) return json(res, { error: error.message }, error.status);
       return json(res, { error: '本地看板暂时无法读取数据，请重新打开。' }, 500);

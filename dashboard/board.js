@@ -41,8 +41,13 @@
       default: return false;
     }
   };
-  const requestedView = () => location.hash==='#chats' ? 'records' : ['#greetings','#companies'].includes(location.hash) ? 'profile' : ['profile','analysis','nearby','jobs','records','interviews'].includes(location.hash?.slice(1))
-    ? location.hash.slice(1) : 'progress';
+  const requestedView = () => {
+    const hash=location.hash?.slice(1);
+    if(hash==='chats')return 'records';
+    if(hash==='profile')return 'resume';
+    if(['greetings','companies'].includes(hash))return 'preferences';
+    return ['resume','preferences','analysis','nearby','jobs','records','interviews'].includes(hash)?hash:'progress';
+  };
 
   const navigation={progress:'今天',jobs:'找岗位',records:'投递与沟通',interviews:'面试',analysis:'复盘'};
   // Daily totals use the platform action day in China. Import time can be months later.
@@ -84,10 +89,10 @@
         snapshot: { ...defaults, ...JSON.parse(document.getElementById('jobtrail-data').textContent) },
         connected: location.protocol !== 'file:', loadError: '', refreshing: false, expandedTasks: {},
         navigation, period: 14, pointIndex: null, spotlightPlatform: '',
-        view: requestedView(), draftOpen: false, mode: 'records', filters: filters(), page: 0, pageSize: 20,
+        view: requestedView(), drafts:{resume:false,preferences:false}, mode: 'records', filters: filters(), page: 0, pageSize: 20,
         stages, stageFilters, recordStage, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
-        fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', listingNotice: '', initialPane: 'resume',
+        fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', listingNotice: '',
         dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
         companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '不再推荐' },
         matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低' },
@@ -251,10 +256,6 @@
       chooseView(view, scope = 'eligible') {
         this.listingNotice = '';
         if (view === 'jobs') this.jobScope = scope;
-        if (view === 'profile') {
-          this.initialPane = scope === 'preferences' ? 'preferences' : 'resume';
-          if (this.$refs.profile) this.$refs.profile.focusPane = this.initialPane;
-        }
         this.view = view;
         this.spotlightPlatform = '';
         if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
@@ -459,7 +460,7 @@
         this.$refs.detailDialog.showModal();
       },
     },
-  }).component('nearby-panel', window.JobTrailNearby).component('profile-panel', window.JobTrailProfile)
+  }).component('resume-editor',window.JobTrailResume).component('nearby-panel', window.JobTrailNearby).component('profile-panel', window.JobTrailProfile)
     .component('interview-panel', window.JobTrailInterviews)
     .component('chat-panel', window.JobTrailChats)
     .component('job-list', window.JobTrailSelection).mount('#app');
