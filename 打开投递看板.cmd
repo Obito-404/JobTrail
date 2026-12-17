@@ -9,6 +9,8 @@ if not exist "node_modules\leaflet.markercluster\dist\leaflet.markercluster.js" 
 if not exist "node_modules\gcoord\dist\gcoord.global.prod.js" set "install=1"
 if not exist "node_modules\pdfjs-dist\legacy\build\pdf.mjs" set "install=1"
 if not exist "node_modules\pdfkit\js\pdfkit.js" set "install=1"
+if not exist "node_modules\prosemirror-view\dist\index.js" set "install=1"
+if not exist "node_modules\esbuild\lib\main.js" set "install=1"
 if defined install (
   call npm ci --no-audit --no-fund
   if errorlevel 1 goto failed

@@ -6,8 +6,8 @@
   const emptyResume = () => ({ id: null, label: '', content: '', facts: [] });
   const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium' });
   const versionDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' });
-  const headings = /^(?:个人信息|基本信息|个人简介|自我介绍|自我评价|个人优势|求职意向|工作经历|工作履历|工作经验|项目经历|项目经验|项目成果|专业技能|职业技能|技能特长|核心技术|技术栈|代表项目|个人项目|实习经历|个人总结|技能清单|教育经历|教育背景|资格证书|荣誉奖项|语言能力|培训经历|补充信息|其他信息)$/;
-  const fields = ['label','content','facts'];
+  const fields=['label','content','facts','format'];
+  const styles={title:'姓名',role:'求职方向',contact:'联系方式',section:'章节标题',sub:'小标题',body:'正文',bullet:'项目列表'};
   function download(blob, name) {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
@@ -15,6 +15,7 @@
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   }
+  // Existing users may have local print settings from before styles were versioned.
   const layoutKey='jobtrail.resume.printStyle.v1';
   function savedLayout(content){
     const style=defaultLayout(content);
@@ -34,237 +35,189 @@
     return {theme:'blue',size:clean?10:10.5,density:clean?'compact':'normal',clean};
   }
 
-  const Page = {
-    props:{page:Object,layout:Object,interactive:Boolean},emits:['locate'],
-    template:`
-      <svg v-if="page" class="cv-paper" :viewBox="'0 0 '+layout.width+' '+layout.height" xmlns="http://www.w3.org/2000/svg"
-        :style="{fontFamily:layout.family+', Microsoft YaHei, sans-serif'}" role="img" aria-label="A4 简历预览">
-        <rect v-for="(r,i) in page.rules" :key="'r'+i" :x="r.x" :y="r.y" :width="r.w" :height="r.h" :fill="r.color"/>
-        <text v-for="(r,i) in page.runs" :key="i" :x="r.x" :y="r.y" :font-size="r.size" :fill="r.color"
-          :font-weight="r.bold?700:400" xml:space="preserve" :class="{locatable:interactive && r.index!=null}"
-          @click="interactive && r.index!=null && $emit('locate',r)">{{r.text}}</text>
-      </svg>`,
-  };
 
   window.JobTrailResume={
     props:{active:Boolean,connected:Boolean},
     emits:['saved','draft'],
-    components:{'cv-page':Page},
     data(){
       return {
         source:null, resume:emptyResume(), pdfDraft:null, loading:false, saving:false, extracting:false,
-        error:'', notice:'', conflicts:[], tab:'body', mobile:'edit', historyId:'', historical:null, historyError:'',historySeq:0,
-        style:defaultLayout(''), layout:null, page:0, rendering:false, renderError:'', timer:null, sequence:0, exporting:false,
-        past:[], future:[], lastChange:0, tools:false, layoutTools:false, zoom:100,
+        error:'',notice:'',conflicts:[],historyId:'',historical:null,historyError:'',historySeq:0,
+        savedTypography:null,style:defaultLayout(''),layout:null,rendering:false,renderError:'',timer:null,sequence:0,exporting:false,
+        mountEditor:null,editor:null,paper:{content:'',format:[],sections:[]},cursor:{kind:'body',index:0},
+        styles,menu:'',zoom:0,available:0,observer:null,originalText:true,showRaw:false,disposed:false,
+        suggestions:['个人简介','工作经历','项目经历','专业技能','教育经历','实习经历','荣誉奖项','自定义章节'],
       };
     },
     computed:{
       resumeChanged() {
         if (!this.source) return false;
         const original = this.source.resume || emptyResume();
-        return fields.some(k => different(this.resume[k], original[k]));
+        return different(this.typography,this.savedTypography) || fields.some(k => different(this.resume[k], original[k]));
       },
       versionChanges() {
         const current = this.source?.resume;
         if (!this.historical || !current) return [];
-        const names = { label:'名称', facts:'简历要点', content:'正文', attachment:'原件', fileOutdated:'附件状态' };
+        const names = { label:'名称', facts:'简历要点', content:'正文', format:'段落样式', typography:'排版', attachment:'原件', fileOutdated:'附件状态' };
         return Object.keys(names).filter(key => different(current[key], this.historical[key])).map(key => names[key]);
       },
       resumeDate() { return this.resume.createdAt ? date.format(new Date(this.resume.createdAt)) : ''; },
       hasPdf() { return /\.pdf$/i.test(this.resume.attachment || ''); },
       canExtractPdf() { return !this.resume.content.trim() && this.hasPdf; },
-      outdated() {
-        const transcribed = this.pdfDraft && !this.pdfDraft.unreadablePages.length ? this.pdfDraft.content : null;
-        const original = transcribed ?? this.source.resume?.content ?? '';
-        return this.resume.fileOutdated || (this.resume.attachment && this.resume.content.trim() !== original);
-      },
       busy(){return this.saving || this.loading || this.extracting;},
-      sections(){
-        const output=[];
-        this.resume.content.split('\n').forEach((line,index)=>{
-          const title=line.trim().replace(/^#{1,6}\s+|^【|[】：:]$/g,'');
-          if(title && (headings.test(title)||/^#{1,6}\s+/.test(line)))output.push({title,index});
-        });
-        return output;
+      sections(){return this.paper.sections;},
+      activeSection(){return this.sections.findLast(section=>section.index<=this.cursor.index)?.offset;},
+      count(){return this.layout?.pages.length || 1;},
+      typography(){
+        const {theme,density,size}=this.style;
+        return {theme,density,size};
       },
-      pdfInput(){return {content:this.resume.content,...this.style};},
-      currentPage(){return this.layout?.pages[this.page];},
-      count(){return this.layout?.pages.length || 0;},
+      pdfInput(){
+        const {content,format}=this.paper;
+        return {content,format,...this.typography};
+      },
+      hasText(){return !!this.paper.content.trim();},
+      canExport(){return !this.busy && !this.exporting && this.hasText && !this.rendering && !this.renderError;},
+      outline(){return this.available>=1110 && this.zoom<=100;},
+      reflow(){return this.available>0 && this.available<670 && this.zoom===0;},
+      scale(){
+        if(this.reflow || !this.available)return 1;
+        const fit=(this.available-8)/(595.28*4/3);
+        return this.zoom>0?this.zoom/100:Math.min(1,fit);
+      },
+      pageStyle(){
+        const {family='DengXian',accent='#214f9b',height=841.89,width=595.28,pageGap=18,margin=39}=this.layout||{};
+        return {'--paper-width':width+'pt','--paper-height':height+'pt','--paper-gap':pageGap+'pt',
+          '--paper-color':accent,'--paper-inset':margin+'pt','--paper-font':family+', Microsoft YaHei, sans-serif',
+          '--paper-size':this.style.size+'pt','--paper-leading':{compact:1.28,normal:1.51,loose:1.72}[this.style.density],
+          zoom:this.scale};
+      },
       filename(){return (this.resume.label.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g,'-').replace(/\.pdf$/i,'').slice(0,120) || '简历')+'.pdf';},
     },
     watch:{
       resumeChanged(value){this.$emit('draft',value);this.notice='';},
       pdfInput(){this.queueLayout();},
-      active(value){if(!value){this.tools=false;this.layoutTools=false;}},
+      busy(value){this.editor?.setEditable(!value);},
+      active(value){if(!value)this.menu='';},
     },
     mounted(){
       window.addEventListener('beforeunload',this.guard);
       window.addEventListener('keydown',this.shortcut);
+      document.addEventListener('pointerdown',this.dismiss);
       if(this.connected)this.load();
     },
     beforeUnmount(){
-      this.sequence++;this.historySeq++;clearTimeout(this.timer);
+      this.disposed=true;this.sequence++;this.historySeq++;clearTimeout(this.timer);
+      this.editor?.destroy();
+      this.observer?.disconnect();
+      document.removeEventListener('pointerdown',this.dismiss);
       window.removeEventListener('beforeunload',this.guard);
       window.removeEventListener('keydown',this.shortcut);
     },
     methods:{
       guard(e){if(this.resumeChanged){e.preventDefault();e.returnValue='';}},
+      dismiss(e){if(!e.target.closest('.cv-pop'))this.menu='';},
+      toggle(key){this.menu=this.menu===key?'':key;},
       shortcut(e){
         if(!this.active || this.$el.querySelector('dialog[open]'))return;
-        if(e.key==='Escape'){this.layoutTools=false;this.tools=false;}
-        if(!e.ctrlKey && !e.metaKey)return;
-        const key=e.key.toLowerCase();
-        if(key==='s'){e.preventDefault();this.review();}
-        if(e.target!==this.$refs.resumeBody || e.isComposing || this.busy)return;
-        if(key==='b'){e.preventDefault();this.format('bold');}
-        if(key==='z'||key==='y'){e.preventDefault();this.undo(key==='y'||e.shiftKey);}
-      },
-      fill(profile){
-        const first=!this.source;
-        this.source=profile;
-        this.resume=clone(profile.resume||emptyResume());
-        if(first || !this.resume.content)this.style=savedLayout(this.resume.content);
-        this.pdfDraft=null;this.error='';this.conflicts=[];this.notice='';
-        this.past=[];this.future=[];this.lastChange=0;
+        if(e.key==='Escape')this.menu='';
+        if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='s'){
+          e.preventDefault();this.review();
+        }
       },
       async load(){
+        if(this.busy)return;
         if(this.resumeChanged && !window.confirm('重新读取将放弃当前简历草稿，继续吗？'))return;
-        this.loading=true;this.error='';this.tools=false;
-        try{this.fill(await request());}
-        catch(error){this.error=error.message;}
-        finally{this.loading=false;}
+        this.loading=true;this.error='';this.menu='';
+        try{
+          const [profile,mod]=await Promise.all([request(),import('./resume-document.mjs')]);
+          if(this.disposed)return;
+          this.mountEditor=mod.mountDocument;
+          await this.fill(profile);
+        }catch(error){
+          this.error=error instanceof TypeError?'无法加载编辑器，请重新运行「打开投递看板」。':error.message;
+        }finally{this.loading=false;}
+      },
+      async fill(profile,keep=false){
+        this.source=profile;
+        this.resume=clone(profile.resume||emptyResume());
+        this.pdfDraft=null;this.error='';this.conflicts=[];this.notice='';
+        if(!keep)this.style={...savedLayout(this.resume.content),...this.resume.typography};
+        this.savedTypography=this.typography;
+        if(keep){this.editor.saved();this.originalText=true;return;}
+        this.showRaw=false;
+        await this.$nextTick();
+        if(this.disposed)return;
+        this.openEditor();
+        if(!this.observer){
+          this.observer=Vue.markRaw(new ResizeObserver(([entry])=>{
+            if(entry.contentRect.width>0)this.available=entry.contentRect.width;
+          }));
+          this.observer.observe(this.$refs.stage);
+        }
+      },
+      openEditor(){
+        this.editor?.destroy();
+        const {content,format}=this.resume;
+        this.editor=Vue.markRaw(this.mountEditor(this.$refs.host,{content,format,clean:this.style.clean&&!this.showRaw},{
+          onDocument:(data,original)=>{
+            this.originalText=original;
+            const value=original?(this.source.resume||emptyResume()):data;
+            this.resume.content=value.content;
+            this.resume.format=value.format;
+            this.paper=Vue.markRaw(data);
+            this.notice='';
+          },
+          onSelection:cursor=>{this.cursor=cursor;},
+        }));
+        this.editor.setEditable(!this.busy);
       },
       reset(){
-        if(this.resumeChanged && window.confirm('放弃未保存的修改，恢复上次保存的简历？')){
-          this.fill(this.source);this.page=0;
-        }
-        this.tools=false;
+        if(this.resumeChanged && window.confirm('放弃未保存的修改，恢复上次保存的简历？'))this.fill(this.source);
+        this.menu='';
+      },
+      format(action,value){
+        if(!this.busy)this.editor?.command(action,value);
+        this.menu='';
+      },
+      jump(section){this.editor.jump(section.offset);this.menu='';},
+      async showFacts(){
+        this.menu='';
+        this.$refs.factDialog.showModal();
+        if(!this.resume.facts.length)await this.addLine(this.resume.facts,'facts');
       },
       queueLayout(){
         clearTimeout(this.timer);
         const seq=++this.sequence;
         this.renderError='';
-        if(!this.resume.content.trim()){
-          this.layout=null;this.page=0;this.rendering=false;return;
+        if(!this.hasText){
+          this.layout=null;this.rendering=false;
+          this.editor?.paint([]);
+          return;
         }
         this.rendering=true;
         this.timer=setTimeout(async()=>{
           try{
-            const layout=await request(this.pdfInput,'/resume-layout');
+            const plan=await request(this.pdfInput,'/resume-layout');
             if(seq!==this.sequence)return;
-            this.layout=layout;
-            this.page=Math.min(this.page,layout.pages.length-1);
+            this.layout=Vue.markRaw(plan);
+            this.editor.paint(plan.flow,true);
           }catch(error){
-            if(seq===this.sequence){this.layout=null;this.renderError=error.message;}
-          }finally{
             if(seq===this.sequence){
-              this.rendering=false;
-              if(this.$refs.resumeBody===document.activeElement)this.trackCursor();
+              this.layout=null;this.renderError=error.message;this.editor?.paint([]);
             }
-          }
-        },230);
-      },
-      rememberStyle(reset=false){
-        const {theme,size,density}=this.style;
-        try{
-          if(reset)localStorage.removeItem(layoutKey);
-          else localStorage.setItem(layoutKey,JSON.stringify({theme,size,density}));
-        }catch{}
-      },
-      enlarge(){
-        this.zoom=100;
-        this.$refs.large.showModal();
-        this.$refs.large.scrollTop=0;
-        const sheets=this.$refs.large.querySelectorAll('.cv-paper');
-        if(this.page && sheets[this.page])this.$refs.large.scrollTop=sheets[this.page].offsetTop-76;
+          }finally{if(seq===this.sequence)this.rendering=false;}
+        },this.layout?190:0);
       },
       async exportPdf(){
-        if(this.exporting || !this.resume.content.trim() || this.rendering)return;
-        this.exporting=true;this.error='';this.notice='';this.layoutTools=false;
+        if(!this.canExport)return;
+        this.exporting=true;this.error='';this.notice='';this.menu='';
         try{
           const name=this.filename;
           download(await request(this.pdfInput,'/resume-pdf'),name);
-          this.notice='已导出 '+name+'，原件和已保存版本保持不变。';
+          this.notice='已导出 '+name+'。';
         }catch(error){this.error=error.message;}
         finally{this.exporting=false;}
-      },
-      async locate({index,end=index}){
-        if(this.busy)return;
-        this.mobile='edit';this.tab='body';this.layoutTools=false;
-        await this.$nextTick();
-        const box=this.$refs.resumeBody;
-        const lines=box.value.split('\n');
-        const found=this.layout?.pages.findIndex(p=>p.runs.some(r=>r.index<=index && r.end>=index));
-        if(found>=0)this.page=found;
-        const start=lines.slice(0,index).reduce((n,s)=>n+s.length+1,0);
-        const finish=start+lines.slice(index,end+1).join('\n').length;
-        box.focus({preventScroll:true});
-        box.setSelectionRange(start,finish);
-        const measure=document.createElement('div');
-        const styles=getComputedStyle(box);
-        Object.assign(measure.style,{position:'fixed',visibility:'hidden',whiteSpace:'pre-wrap',
-          overflowWrap:'break-word',width:box.clientWidth+'px',font:styles.font,padding:styles.padding,lineHeight:styles.lineHeight});
-        measure.textContent=box.value.slice(0,start)+'a';
-        document.body.appendChild(measure);
-        box.scrollTop=Math.max(0,measure.offsetHeight-90);
-        measure.remove();
-      },
-      trackCursor(){
-        if(!this.layout || this.rendering)return;
-        const box=this.$refs.resumeBody;
-        const index=box.value.slice(0,box.selectionStart).split('\n').length-1;
-        const page=this.layout.pages.findIndex(p=>p.runs.some(r=>r.index<=index && r.end>=index));
-        if(page>=0)this.page=page;
-      },
-      checkpoint(group=false){
-        const now=Date.now(), box=this.$refs.resumeBody;
-        if(!group || !this.past.length || now-this.lastChange>650){
-          this.past.push({text:this.resume.content,caret:box.selectionStart});
-          if(this.past.length>70)this.past.shift();
-        }
-        this.lastChange=group?now:0;this.future=[];this.notice='';
-      },
-      async undo(redo=false){
-        const stack=redo?this.future:this.past;
-        if(!stack.length || this.busy)return;
-        const box=this.$refs.resumeBody;
-        (redo?this.past:this.future).push({text:this.resume.content,caret:box.selectionStart});
-        const previous=stack.pop();
-        this.resume.content=previous.text;this.lastChange=0;
-        await this.$nextTick();
-        box.focus();box.setSelectionRange(previous.caret,previous.caret);
-      },
-      async format(kind){
-        const box=this.$refs.resumeBody;
-        let {value,selectionStart:start,selectionEnd:end}=box;
-        let replacement, offset=0, selected;
-        if(kind==='bold'){
-          const chosen=value.slice(start,end);
-          if(start>=2 && value.slice(start-2,start)==='**' && value.slice(end,end+2)==='**'){
-            start-=2;end+=2;replacement=chosen;
-          }else if(/^\*\*[^*]+\*\*$/.test(chosen))replacement=chosen.slice(2,-2);
-          else{replacement='**'+(chosen||'重点内容')+'**';offset=2;selected=replacement.length-4;}
-        }else if(kind==='break'){
-          // Clicking a preview line selects it. Insert a break before the
-          // selection without deleting the paragraph the user just located.
-          const marker=(start && value[start-1]!=='\n'?'\n':'')+'---\n';
-          replacement=marker+value.slice(start,end);offset=marker.length;
-        }else{
-          if(end>start && value[end-1]==='\n')end--;
-          start=start?value.lastIndexOf('\n',start-1)+1:0;
-          const next=value.indexOf('\n',end);
-          end=next<0?value.length:next;
-          const prefix={heading:'## ',sub:'### ',bullet:'- '}[kind];
-          const lines=value.slice(start,end).split('\n');
-          const unformat=lines.every(l=>l.startsWith(prefix));
-          replacement=lines.map(l=>unformat?l.slice(prefix.length):prefix+l.replace(/^(?:#{1,6}|[-*+])\s+/,'')).join('\n');
-          if(!unformat && lines.length===1)offset=prefix.length;
-        }
-        this.checkpoint();
-        this.resume.content=value.slice(0,start)+replacement+value.slice(end);
-        await this.$nextTick();
-        box.focus();
-        box.setSelectionRange(start+offset,start+offset+(selected??replacement.length-offset));
       },
       versionLabel(item) {
         return (item.current ? '当前 · ' : '') + versionDate.format(new Date(item.createdAt)) + ' · ' + item.label;
@@ -288,8 +241,8 @@
         const extra = this.historical.facts.filter(f => !current.has(f.trim()));
         if (!extra.length) { this.historyError = '这些要点已经在当前简历中。'; return; }
         this.resume.facts.push(...extra);
-        this.tab='facts';this.mobile='edit';
         this.$refs.history.close();
+        this.showFacts();
         this.$nextTick(() => { this.notice = '已在草稿中补充 ' + extra.length + ' 条要点，请核对后保存。'; });
       },
       async downloadVersion() {
@@ -304,8 +257,7 @@
         try {
           const data = await request({ currentId: this.resume.id, id: this.historical.id, confirm: true }, '/restore');
           this.$refs.history.close();
-          this.fill(data);this.style=savedLayout(this.resume.content);
-          this.page=0;
+          await this.fill(data);
           await this.$nextTick();
           this.notice = '已切换当前简历，原版本仍可在历史版本中找到。';
           this.$emit('saved');
@@ -330,15 +282,14 @@
         if(!/\.(txt|md|pdf)$/i.test(file.name) || file.size>(pdf?12*1024*1024:400*1024)){
           this.error='支持 12 MB 以内的 PDF 或 400 KB 以内的 UTF-8 文本、Markdown。';return;
         }
-        this.extracting=true;this.error='';this.tools=false;
+        if(this.hasText && !window.confirm('用文件中的文字替换这份简历？可以撤销，原件和已保存的版本会保留。'))return;
+        this.extracting=true;this.error='';this.menu='';
         try{
           const result=pdf?await request(file,'/import-pdf'):{content:new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())};
           const text=result.content.trim();
           if(!text || text.includes('\0'))throw new Error('请检查文件内容或直接粘贴文字。');
-          if(this.resume.content && !window.confirm('用文件中的文字替换编辑区正文？可以撤销，原件和已保存的版本会保留。'))return;
-          this.checkpoint();
-          this.resume.content=text;
-          this.style=savedLayout(text);this.pdfDraft=null;this.page=0;this.tab='body';this.mobile='edit';
+          this.style=savedLayout(text);this.pdfDraft=null;
+          this.editor.replace({content:text,clean:this.style.clean});
           if(!this.resume.label)this.resume.label=file.name.replace(/\.[^.]+$/,'');
           await this.$nextTick();
           this.notice=result.unreadablePages?.length?'第 '+result.unreadablePages.join('、')+' 页未读出文字，请核对原件。':'已导入正文，请核对内容和匹配要点。';
@@ -355,9 +306,8 @@
           const result = await request(null, '/pdf-text?id=' + encodeURIComponent(this.resume.id));
           if (this.resume.id !== result.id || this.resume.content.trim()) return;
           this.pdfDraft = result;
-          this.resume.content = result.content;
-          this.style=savedLayout(this.resume.content);
-          this.tab='body';this.mobile='edit';
+          this.style=savedLayout(result.content);
+          this.editor.replace({content:result.content,clean:this.style.clean});
           draftNote = result.unreadablePages.length
             ? '已提取可读页面。第 ' + result.unreadablePages.join('、') + ' 页需对照原件补充。'
             : '已从原件提取正文，可以编辑并保存。';
@@ -366,11 +316,11 @@
         if (draftNote) {
           await this.$nextTick();
           this.notice = draftNote;
-          this.$refs.resumeBody?.focus();
+          this.editor.focus();
         }
       },
       downloadText() {
-        download(new Blob([this.resume.content], {type:'text/plain;charset=utf-8'}), (this.resume.label || '简历') + '.txt');
+        download(new Blob([this.paper.content], {type:'text/plain;charset=utf-8'}), (this.resume.label || '简历') + '.txt');
       },
       async downloadAttachment() {
         try { download(await request(null, '/attachment?id=' + encodeURIComponent(this.resume.id)), this.resume.attachment); }
@@ -379,12 +329,11 @@
       async review(){
         if(this.busy||!this.resumeChanged)return;
         this.notice='';this.error='';
-        if(!this.resume.label.trim()){this.error='请填写简历名称。';this.mobile='edit';await this.$nextTick();this.$refs.name.focus();return;}
-        if(!this.resume.content.trim()){this.error='请填写简历正文。';this.mobile='edit';this.tab='body';await this.$nextTick();this.$refs.resumeBody.focus();return;}
+        if(!this.resume.label.trim()){this.error='请填写简历名称。';this.$refs.name.focus();return;}
+        if(!this.hasText){this.error='请填写简历正文。';this.editor.focus();return;}
         if(!this.resume.facts.some(f=>f.trim())){
-          this.tab='facts';this.mobile='edit';this.error='请至少填写一条用于匹配岗位的简历要点。';
-          if(!this.resume.facts.length)await this.addLine(this.resume.facts,'facts');
-          else{await this.$nextTick();this.$refs.facts[0].focus();}
+          await this.showFacts();
+          this.$refs.facts[0].focus();
           return;
         }
         this.$refs.confirm.showModal();
@@ -395,10 +344,10 @@
         this.$refs.confirm.close();
         this.saving=true;
         try{
-          const {id,label,content,facts}=this.resume;
-          const payload={id,label,content,facts:facts.filter(f=>f.trim())};
+          const {id,label,content,facts,format}=this.resume;
+          const payload={id,label,content,format,typography:this.typography,facts:facts.filter(f=>f.trim())};
           if(this.pdfDraft)payload.pdfDraft=true;
-          this.fill(await request({resume:payload}));
+          await this.fill(await request({resume:payload}),true);
           await this.$nextTick();
           this.notice='已保存为当前简历，可从历史版本恢复。';
           this.$emit('saved');
@@ -407,84 +356,144 @@
       },
     },
     template:`
-      <section class="cv" aria-label="我的简历" @click="tools=false;layoutTools=false">
+      <section class="cv" aria-label="我的简历">
+        <div class="cv-top">
         <div class="cv-heading">
-          <div><h1>我的简历</h1>
-            <span v-if="source" class="cv-state" :class="{unsaved:resumeChanged}">{{resumeChanged?'有未保存的修改':resumeDate?'保存于 '+resumeDate:'新建简历'}}</span>
+          <div class="cv-title">
+            <h1>我的简历</h1>
+            <label v-if="source" class="cv-name" title="修改简历名称和导出文件名">
+              <input ref="name" aria-label="简历名称" placeholder="填写简历名称" v-model="resume.label" maxlength="120" :disabled="busy">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l4 4M4 20l5-1L21 7a3 3 0 0 0-4-4L5 15z"/></svg>
+            </label>
+            <span v-if="source" class="cv-state" :class="{unsaved:resumeChanged}" :title="resumeDate?'保存于 '+resumeDate:''">
+              <i></i>{{resumeChanged?'未保存':resumeDate?'已保存':'新建简历'}}
+            </span>
           </div>
           <div class="cv-actions" v-if="connected">
-            <button type="button" v-if="source?.history?.length" class="cv-plain" :disabled="busy" @click="showHistory">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6m3-3v6l3 2"/></svg>历史版本
+            <button class="cv-plain" type="button" aria-label="导入" title="导入 PDF、TXT 或 Markdown" :disabled="!editor || busy" @click="$refs.file.click()">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>导入
             </button>
-            <button type="button" class="button" title="Ctrl + S" :disabled="busy||!resumeChanged" @click="review">{{saving?'保存中…':'保存简历'}}</button>
-            <button type="button" class="button primary" :disabled="busy||exporting||rendering||!resume.content.trim()||!!renderError" @click="exportPdf">
+            <input type="file" hidden ref="file" accept=".txt,.md,.pdf" @change="importText">
+            <button type="button" v-if="source?.history?.length" class="cv-plain" :disabled="busy" @click="showHistory" aria-label="历史版本">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6m3-3v6l3 2"/></svg><span>历史版本</span>
+            </button>
+            <div v-if="source" class="cv-pop">
+              <button type="button" class="cv-tool" :disabled="busy" aria-label="更多简历操作" title="更多简历操作" :aria-expanded="menu==='file'" @click="toggle('file')">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="4" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="20" cy="12" r="1"/></svg>
+              </button>
+              <div v-if="menu==='file'" class="cv-menu" @click="menu=''">
+                <button v-if="!outline" @click="showFacts">匹配要点</button>
+                <button v-if="resume.attachment" @click="downloadAttachment">{{hasPdf?'下载 PDF 原件':'下载原件'}}</button>
+                <button v-if="hasText" @click="downloadText">下载正文 TXT</button>
+                <button v-if="resumeChanged" @click="reset">放弃草稿</button>
+                <button @click="load">重新读取</button>
+              </div>
+            </div>
+            <button type="button" class="button" aria-label="保存简历" title="Ctrl + S" :disabled="busy||!resumeChanged" @click="review">{{saving?'保存中…':'保存简历'}}</button>
+            <button type="button" class="button primary" :disabled="!canExport" @click="exportPdf">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>{{exporting?'导出中…':'导出 PDF'}}
             </button>
           </div>
         </div>
         <p class="status-line" v-if="!connected">请运行「打开投递看板」来编辑和导出简历。离线快照不包含个人简历。</p>
         <p class="status-line" role="status" v-else-if="loading||extracting">{{loading?'正在读取本地简历…':'正在提取文件中的文字…'}}</p>
-        <p class="status-line error" role="alert" v-else-if="error">{{error}}
-          <button v-if="!source || conflicts.length" class="profile-link" @click="load">重新读取</button>
+        <p class="status-line error" role="alert" v-else-if="error||renderError">{{error||renderError}}
+          <button v-if="!editor || conflicts.length" class="profile-link" @click="load">重新读取</button>
         </p>
         <p v-else-if="notice" class="cv-notice" role="status">{{notice}}</p>
-        <div v-if="source" class="cv-mobile" role="group" aria-label="简历视图">
-          <button :aria-pressed="mobile==='edit'" @click="mobile='edit'">编辑</button>
-          <button :aria-pressed="mobile==='preview'" @click="mobile='preview'">预览 PDF</button>
-        </div>
-        <div class="cv-desk" v-if="source" :data-mobile="mobile">
-          <fieldset class="cv-editor" :disabled="busy">
-            <div class="cv-file">
-              <label>简历名称<input ref="name" maxlength="120" v-model="resume.label" placeholder="例如 AI 应用开发" title="用作版本名和导出文件名"></label>
-              <button class="cv-plain" type="button" title="从 PDF、TXT 或 Markdown 导入正文" @click="$refs.file.click()">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>导入
+        <template v-if="source">
+          <div class="cv-ribbon" role="group" aria-label="简历编辑工具" @mousedown="$event.target.closest('button') && $event.preventDefault()">
+            <div class="cv-pop" v-if="!outline">
+              <button class="cv-tool" title="简历目录" aria-label="简历目录" :aria-expanded="menu==='index'" @click="toggle('index')">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM10 5v14"/></svg>
               </button>
-              <input type="file" hidden ref="file" accept=".txt,.md,.pdf" @change="importText">
-              <div class="cv-pop" @click.stop>
-                <button type="button" class="cv-plain cv-icon" :aria-expanded="tools" aria-label="更多简历操作" @click="tools=!tools;layoutTools=false">•••</button>
-                <div class="cv-menu" v-if="tools" @click="tools=false">
-                  <button v-if="resume.attachment" @click="downloadAttachment">{{hasPdf?'下载 PDF 原件':'下载原件'}}</button>
-                  <button v-if="resume.content" @click="downloadText">下载正文 TXT</button>
-                  <button @click="load">重新读取</button>
-                  <button v-if="resumeChanged" @click="reset">放弃草稿</button>
+              <div class="cv-menu cv-index" v-if="menu==='index'">
+                <button v-for="s in sections" :key="s.offset" @click="jump(s)">{{s.title}}</button>
+                <button @click="showFacts">匹配要点</button>
+              </div>
+            </div>
+            <button class="cv-tool" title="撤销 (Ctrl + Z)" aria-label="撤销" :disabled="!cursor.undo" @click="format('undo')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5-6 6 6 6M3 11h10q7 0 7 8"/></svg></button>
+            <button class="cv-tool" title="重做 (Ctrl + Y)" aria-label="重做" :disabled="!cursor.redo" @click="format('redo')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 6 6-6 6m6-6H11q-7 0-7 8"/></svg></button>
+            <i></i>
+            <select class="cv-kind" aria-label="段落样式" :value="cursor.kind" @change="format('kind',$event.target.value)">
+              <option v-for="(title,key) in styles" :value="key">{{title}}</option>
+            </select>
+            <button class="cv-tool" title="加粗 (Ctrl + B)" aria-label="加粗" :aria-pressed="cursor.bold" @click="format('bold')"><b>B</b></button>
+            <button class="cv-tool" title="项目列表" aria-label="项目列表" :aria-pressed="cursor.kind==='bullet'" @click="format('bullet')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></svg>
+            </button>
+            <button class="cv-tool" title="在光标处分页或取消分页 (Ctrl + Enter)" aria-label="分页" :aria-pressed="cursor.pageBreak" @click="format('pageBreak')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8V3h14v5m0 8v5H5v-5M2 12h3m5 0h4m5 0h3"/></svg><span>分页</span>
+            </button>
+            <i></i>
+            <div class="cv-pop">
+              <button class="cv-tool" title="添加章节" aria-label="添加章节" :aria-expanded="menu==='insert'" @click="toggle('insert')">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg><span>添加章节</span>
+              </button>
+              <div class="cv-menu cv-insert" v-if="menu==='insert'">
+                <button v-for="item in suggestions" @click="format('section',item)">{{item}}</button>
+              </div>
+            </div>
+            <div class="cv-grow"></div>
+            <div class="cv-pop">
+              <button class="cv-tool" title="排版" aria-label="排版" :aria-expanded="menu==='style'" @click="toggle('style')">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span>排版</span>
+              </button>
+              <div class="cv-menu cv-options" v-if="menu==='style'">
+                <label>主题色<select v-model="style.theme"><option value="blue">深蓝</option><option value="ink">墨黑</option><option value="green">松绿</option></select></label>
+                <label>正文字号<select v-model.number="style.size"><option v-for="size in [9.5,10,10.5,11,12]" :value="size">{{size}} pt</option></select></label>
+                <label>行距<select v-model="style.density"><option value="compact">紧凑</option><option value="normal">标准</option><option value="loose">宽松</option></select></label>
+                <label v-if="available<640">显示比例<select aria-label="缩放" v-model.number="zoom">
+                  <option :value="0">自适应</option><option :value="-1">A4 纸张宽度</option>
+                  <option v-for="value in [75,100,125,150]" :value="value">{{value}}%</option>
+                </select></label>
+                <small v-if="available<640">导出为 {{count}} 页 A4 简历</small>
+                <label v-if="originalText && !resume.format && style.clean"><input type="checkbox" v-model="showRaw" @change="openEditor()">保留原 PDF 断行和页码</label>
+                <button class="button" @click="style=defaultLayout(resume.content)">恢复默认排版</button>
+              </div>
+            </div>
+            <i></i>
+            <span class="cv-pages">A4 · {{count}} 页</span>
+            <select class="cv-scale" aria-label="缩放" v-if="available>=640" v-model.number="zoom">
+              <option :value="0">适合宽度</option>
+              <option v-for="value in [75,90,100,110,125,150]" :value="value">{{value}}%</option>
+            </select>
+          </div>
+        </template>
+        </div>
+        <template v-if="source">
+          <div class="cv-stage" ref="stage">
+            <aside v-if="outline" class="cv-outline" aria-label="简历目录">
+              <h2>简历目录</h2>
+              <nav aria-label="定位到章节">
+                <button @click="jump({offset:0})" :aria-current="activeSection==null">基本信息</button>
+                <button v-for="s in sections" :key="s.offset" @click="jump(s)" :aria-current="activeSection===s.offset">{{s.title}}</button>
+              </nav>
+              <button class="cv-fact-button" aria-label="匹配要点" @click="showFacts">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16" opacity=".3"/><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/></svg>
+                匹配要点 <small>{{resume.facts.filter(f=>f.trim()).length}}</small>
+              </button>
+            </aside>
+            <div class="cv-scroll" ref="scroll">
+              <div class="cv-stack" :class="{'cv-reflow':reflow || !!renderError,'cv-empty':!hasText}" :style="pageStyle">
+                <div class="cv-sheets" aria-hidden="true">
+                  <div v-for="n in count" :key="n"><span v-if="count>1">{{n}} / {{count}}</span></div>
+                </div>
+                <div class="cv-host" ref="host"></div>
+                <div class="cv-start" v-if="!hasText">
+                  <p>在这里输入姓名</p>
+                  <small>按 Enter 继续填写求职方向和联系方式，也可以粘贴整份简历。</small>
+                  <button class="button" @click="canExtractPdf?extractCurrentPdf():$refs.file.click()">{{canExtractPdf?'从 PDF 原件提取正文':'导入已有简历'}}</button>
                 </div>
               </div>
             </div>
-            <div class="cv-tabs">
-              <button :aria-pressed="tab==='body'" @click="tab='body'">简历正文</button>
-              <button :aria-pressed="tab==='facts'" @click="tab='facts'">匹配要点 <span>{{resume.facts.filter(f=>f.trim()).length}}</span></button>
-              <select v-if="tab==='body' && sections.length" aria-label="定位简历章节" @change="locate({index:Number($event.target.value)});$event.target.value=''">
-                <option value="" disabled selected>定位章节</option><option v-for="s in sections" :value="s.index">{{s.title}}</option>
-              </select>
+          </div>
+          <dialog ref="factDialog" class="resume-confirm" aria-labelledby="cv-facts-title" @close="resume.facts=resume.facts.filter(f=>f.trim())">
+            <div class="confirm-heading">
+              <h2 id="cv-facts-title">匹配要点</h2>
+              <p>至少填写一条，用于岗位匹配和招呼文案。导出的 PDF 只包含简历上的内容。</p>
             </div>
-            <div class="cv-text" v-show="tab==='body'">
-              <div class="cv-toolbar" role="group" aria-label="正文排版" @mousedown.prevent>
-                <button title="撤销 (Ctrl + Z)" aria-label="撤销" :disabled="!past.length" @click="undo()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5-6 6 6 6M3 11h10q7 0 7 8"/></svg></button>
-                <button title="重做 (Ctrl + Y)" aria-label="重做" :disabled="!future.length" @click="undo(true)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 6 6-6 6m6-6H11q-7 0-7 8"/></svg></button>
-                <i></i>
-                <button title="将当前行设为章节标题" @click="format('heading')">标题</button>
-                <button title="将当前行设为小标题" @click="format('sub')">小标题</button>
-                <button aria-label="加粗" title="加粗选中的内容 (Ctrl + B)" @click="format('bold')"><b>B</b></button>
-                <button aria-label="项目列表" title="将选中行转换为列表" @click="format('bullet')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></svg></button>
-                <i></i><button title="从下一页开始" @click="format('break')">分页</button>
-              </div>
-              <button v-if="canExtractPdf" class="profile-link cv-extract" @click="extractCurrentPdf">从已保存的 PDF 原件提取正文</button>
-              <textarea ref="resumeBody" class="cv-input" v-model="resume.content" aria-label="简历正文" spellcheck="false"
-                placeholder="第一行填写姓名，接着写求职方向和联系方式。&#10;&#10;工作经历&#10;公司、职位和任职时间&#10;用项目成果说明你解决了什么问题。&#10;&#10;项目经历&#10;&#10;专业技能&#10;&#10;教育经历"
-                @beforeinput="!$event.isComposing && checkpoint(true)" @compositionstart="checkpoint()"
-                @keyup="trackCursor" @click="trackCursor"></textarea>
-              <div class="cv-bottom">
-                <small>{{ resume.content.length.toLocaleString('zh-CN') }} 字符</small>
-                <button v-if="resume.attachment" class="profile-link" @click="downloadAttachment">{{hasPdf?'下载 PDF 原件':'下载原件'}}</button>
-                <span v-else>可导入 PDF、TXT 或 MD</span>
-              </div>
-              <p class="cv-warning" v-if="outdated">正文和原件可能不同。导出 PDF 会使用当前正文。</p>
-            </div>
-            <div class="cv-facts" v-show="tab==='facts'">
-              <div class="profile-subhead"><h3>匹配要点</h3>
-                <button type="button" class="profile-link" @click="addLine(resume.facts,'facts')">＋ 添加要点</button>
-              </div>
-              <p class="profile-help">至少填写一条，用于岗位匹配和招呼文案。导出的 PDF 只包含简历正文。</p>
+            <div class="confirm-body cv-facts">
                 <div v-for="(fact,i) in resume.facts" :key="i" class="fact-line">
                   <textarea rows="2" ref="facts" :aria-label="'简历要点 ' + (i + 1)" v-model="resume.facts[i]" placeholder="你做了什么，带来了哪些结果"></textarea>
                   <div class="fact-tools">
@@ -493,60 +502,14 @@
                     <button class="icon-action remove" type="button" @click="resume.facts.splice(i,1)" :aria-label="'移除要点 ' + (i + 1)">×</button>
                   </div>
                 </div>
-              <button v-if="!resume.facts.length" class="button" @click="addLine(resume.facts,'facts')">添加第一条要点</button>
+              <button type="button" class="profile-link" @click="addLine(resume.facts,'facts')">＋ 添加要点</button>
             </div>
-          </fieldset>
-          <section class="cv-preview" aria-label="简历预览">
-            <div class="cv-viewbar">
-              <h2>A4 预览</h2>
-              <div class="cv-pager" v-if="count">
-                <button aria-label="上一页" :disabled="!page" @click="page--">‹</button>
-                <span>{{page+1}} / {{count}}</span>
-                <button aria-label="下一页" :disabled="page+1>=count" @click="page++">›</button>
-              </div>
-              <div class="cv-pop" @click.stop>
-                <button class="cv-plain" :aria-expanded="layoutTools" @click="layoutTools=!layoutTools;tools=false">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>排版
-                </button>
-                <div class="cv-menu cv-options" v-if="layoutTools" @change="rememberStyle()">
-                  <label>主题色<select v-model="style.theme"><option value="blue">深蓝</option><option value="ink">墨黑</option><option value="green">松绿</option></select></label>
-                  <label>正文字号<select v-model.number="style.size"><option v-for="size in [9.5,10,10.5,11,12]" :value="size">{{size}} pt</option></select></label>
-                  <label>行距<select v-model="style.density"><option value="compact">紧凑</option><option value="normal">标准</option><option value="loose">宽松</option></select></label>
-                  <label><input type="checkbox" v-model="style.clean">整理 PDF 断行和原页码</label>
-                  <small>仅影响预览和导出，保留编辑区原文。</small>
-                  <button class="button" @click="style=defaultLayout(resume.content);rememberStyle(true)">恢复默认排版</button>
-                </div>
-              </div>
-              <button class="cv-plain" title="放大预览全部页面" aria-label="放大预览" :disabled="!count||rendering" @click="enlarge">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
-              </button>
+            <div class="confirm-actions">
+              <small>保存简历时一起生效</small>
+              <button class="button primary" @click="$refs.factDialog.close()">完成</button>
             </div>
-            <div class="cv-canvas" :aria-busy="rendering">
-              <cv-page v-if="currentPage" :layout="layout" :page="currentPage" interactive @locate="locate"></cv-page>
-              <div v-else class="cv-paper cv-empty">
-                <svg viewBox="0 0 48 56" aria-hidden="true"><path d="M6 2h24l12 12v40H6zM30 2v13h12M14 24h20m-20 8h20m-20 8h12"/></svg>
-                <h3>{{renderError?'排版未完成':rendering?'正在排版…':'在这里查看简历'}}</h3>
-                <p>{{renderError|| (rendering?'':'粘贴正文或导入文件后，就能预览每一页。')}}</p>
-              </div>
-            </div>
-            <p class="cv-hint">{{rendering?'正在更新预览…':currentPage?'点击预览文字，定位到对应的正文。':'导出 PDF 时使用当前编辑内容。'}}</p>
-          </section>
-        </div>
-        <dialog ref="large" class="cv-large" aria-label="放大预览" @click.self="$refs.large.close()">
-          <div><strong>简历预览</strong><span>A4 · {{count}} 页</span>
-            <div class="cv-zoom">
-              <button type="button" aria-label="缩小" :disabled="zoom<=100" @click="zoom-=25">−</button>
-              <button type="button" aria-label="适应页面宽度" @click="zoom=100">{{zoom}}%</button>
-              <button type="button" aria-label="放大" :disabled="zoom>=275" @click="zoom+=25">＋</button>
-            </div>
-            <button type="button" class="button" @click="$refs.large.close()">返回编辑</button>
-            <button type="button" class="button primary" :disabled="exporting" @click="exportPdf">导出 PDF</button>
-          </div>
-          <p v-if="error" role="alert">{{error}}</p>
-          <section :style="{width:zoom+'%'}">
-            <cv-page v-for="(p,i) in layout?.pages" :key="i" :layout="layout" :page="p"></cv-page>
-          </section>
-        </dialog>
+          </dialog>
+        </template>
         <dialog ref="history" v-if="source" class="resume-confirm history-dialog" aria-labelledby="history-title"
           @close="historySeq++; historical = null">
           <div class="confirm-heading">
@@ -582,7 +545,8 @@
           <div class="confirm-body">
             <h3>{{ resume.label }}</h3>
             <ul><li v-for="(fact,i) in resume.facts.filter(f => f.trim())" :key="i">{{ fact }}</li></ul>
-            <p class="resume-text">{{ resume.content }}</p>
+            <p v-if="!originalText && !source.resume?.format && style.clean && !showRaw" class="profile-help">将保存整理断行和页码后的正文，原版本和附件可在历史版本中查看。</p>
+            <p class="resume-text">{{ originalText ? resume.content : paper.content }}</p>
           </div>
           <div class="confirm-actions">
             <button type="button" class="button" @click="$refs.confirm.close()">返回编辑</button>

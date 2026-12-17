@@ -28,6 +28,8 @@ export function readProfile(db, override) {
   if (row) {
     const resume = JSON.parse(row.body);
     delete resume.online;
+    delete resume.format; // The dashboard keeps styling separate from the text used for matching.
+    delete resume.typography;
     resumes.push({ ...resume, id: row.id });
   }
   const preferences = effectivePrefs(db);

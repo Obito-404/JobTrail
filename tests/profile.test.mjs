@@ -61,7 +61,48 @@ test('独立偏好页不返回简历或版本，提交偏好不保存简历草�
   assert.equal(after.history.length,1);
 });
 
-test('导出草稿与预览共用中文 A4 分页，原件、要点和数据库不变',async t=>{
+test('简历编辑器保留段落和样式，匹配只读正文，版本恢复和导出使用同一份数据',async t=>{
+  const {directory,db}=fixture(t);
+  const first=saveResume(db,directory,draft);
+  const {post,send,get}=await http(t,directory);
+  const editor=await get('/resume-document.mjs');
+  assert.equal(editor.status,200);
+  assert.match(editor.headers.get('content-type'),/javascript/);
+  assert.match(await editor.text(),/mountDocument/);
+  const content='林一航\n项目经历\n响应效率提升 32%\n\n教育经历\n示例大学';
+  const format=[{kind:'title'},{kind:'section'},{kind:'bullet',bold:[[7,10]]},{kind:'body'},
+    {kind:'section',pageBreak:true},{kind:'sub'}];
+  const typography={theme:'ink',density:'compact',size:10};
+  const resume={...draft,id:first.id,content,format,typography};
+  for(const invalid of [[],[{kind:'img'},...format.slice(1)],[{kind:'title',bold:[[0,99]]},...format.slice(1)],
+    [{kind:'body',html:'<b>test</b>'},...format.slice(1)]]){
+    assert.equal((await post({resume:{...resume,format:invalid}})).status,400);
+    assert.equal((await send('/api/profile/resume-layout',{content,format:invalid})).status,400);
+  }
+  assert.equal((await post({resume:{...resume,typography:{...typography,theme:'url(x)'}}})).status,400);
+  assert.equal(readDashboardProfile(directory).history.length,1);
+  const stored=await (await post({resume})).json();
+  assert.deepEqual(stored.resume.format,format);
+  assert.deepEqual(stored.resume.typography,typography);
+  const match=readProfile(db).resumes[0];
+  assert.equal(match.content,content);
+  assert.ok(!('format' in match || 'typography' in match));
+  const input={content,format,...typography};
+  const plan=layoutResume(input);
+  assert.equal(plan.flow.length,6);
+  assert.equal(plan.pages.length,2);
+  assert.equal(plan.pages[1].runs[0].text,'教育经历');
+  assert.ok(plan.pages[0].runs.some(r=>r.text==='32%' && r.bold));
+  const bytes=await (await send('/api/profile/resume-pdf',input)).arrayBuffer();
+  const pdf=await extractPdfText(Buffer.from(bytes));
+  assert.equal(pdf.pageCount,2);
+  assert.match(pdf.content,/林一航.*响应效率提升\s*32%.*示例大学/s);
+  await send('/api/profile/restore',{id:first.id,currentId:stored.resume.id,confirm:true});
+  const restored=await (await send('/api/profile/restore',{currentId:first.id,id:stored.resume.id,confirm:true})).json();
+  assert.deepEqual(restored.resume,stored.resume);
+});
+
+test('导出草稿与编辑器共用中文 A4 分页，原件、要点和数据库不变',async t=>{
   const {db,directory}=fixture(t);
   saveResume(db,directory,draft);
   const before=readDashboardProfile(directory);

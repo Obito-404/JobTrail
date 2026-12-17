@@ -8,11 +8,18 @@
   "dependencies": {
     "@fontsource-variable/geist-mono": "5.3.1",
     "@fontsource-variable/mona-sans": "5.3.1",
+    "esbuild": "0.25.12",
     "gcoord": "1.0.8",
     "leaflet": "1.9.4",
     "leaflet.markercluster": "1.5.3",
     "pdfjs-dist": "6.5.438",
     "pdfkit": "0.21.0",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.25.13",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.44.4",
     "vue": "3.5.47"
   }
 }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { companyRule, effectivePrefs, listPipeline, openStore, saveFavorite, syncHistory } from '../.agents/skills/job-search/scripts/store.mjs';
@@ -21,6 +21,18 @@ import {
 
 export const dashboardPort = 47680;
 export const databaseIdentity = directory => createHash('sha256').update(directory).digest('hex').slice(0, 20);
+
+// Bundle only when the editor is opened. All code and fonts stay on this
+// machine, and the offline statistics snapshot needs no editor runtime.
+let editorBundle;
+async function editorScript(){
+  const { build }=await import('esbuild');
+  const result=await build({
+    entryPoints:[fileURLToPath(new URL('./resume-document.mjs',import.meta.url))],
+    bundle:true,platform:'browser',format:'esm',target:'es2022',write:false,minify:true,
+  });
+  return result.outputFiles[0].contents;
+}
 
 const assets = {
   '/': ['index.html', 'text/html'],
@@ -271,6 +283,12 @@ export function createDashboardServer(directory) {
         if (path === '/api/health') return json(res, { app: 'jobtrail-dashboard', database: databaseIdentity(directory) });
         if (path === '/api/dashboard') return json(res, dashboard());
         if (path === '/api/map') return json(res, map.state());
+        if(path==='/resume-document.mjs'){
+          editorBundle??=editorScript().catch(error=>{editorBundle=null;throw error;});
+          const body=await editorBundle;
+          res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'});
+          return res.end(body);
+        }
         const asset = Object.hasOwn(assets, path) ? assets[path] : null;
         if (asset) {
           const [name, type] = asset;

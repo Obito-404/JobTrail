@@ -9,6 +9,7 @@ import {
 import { previewSelection } from '../.agents/skills/job-search/scripts/insights.mjs';
 import { describeSearch } from '../.agents/skills/job-search/scripts/profile.mjs';
 import { jobCard } from './snapshot.mjs';
+import { formattedBlocks, validTypography } from './resume-format.mjs';
 import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
 import { greetingFields, greetingStyles } from '../.agents/skills/job-search/scripts/greetings.mjs';
 import { workScheduleLabels } from '../.agents/skills/job-search/scripts/work-schedule.mjs';
@@ -46,6 +47,8 @@ function resumeView(directory, row) {
   return stored ? {
     id: row.id, label: stored.label, facts: stored.facts ?? [], content: stored.content ?? '',
     createdAt: row.createdAt,
+    ...(stored.format ? {format:stored.format} : {}),
+    ...(stored.typography ? {typography:stored.typography} : {}),
     attachment: localAttachment(directory, stored) ? basename(stored.originalName || '简历附件') : null,
     fileOutdated: Boolean(stored.fileOutdated),
   } : null;
@@ -134,13 +137,30 @@ function validatedPreferences(db, changes) {
 }
 
 function revisedResume(db, input, fromPdf) {
-  onlyKeys(input, ['id','content','label','facts','pdfDraft']);
+  onlyKeys(input, ['id','content','label','facts','pdfDraft','format','typography']);
   if (typeof input.content !== 'string') throw new ProfileError('请填写简历正文。');
   const previous = currentResumeRow(db);
   const original = previous ? JSON.parse(previous.body) : {};
   const content = input.content.trim();
   if (!content) throw new ProfileError('请保留简历正文。');
   const next = resumeText({ ...input, content });
+  if(input.format!==undefined){
+    formattedBlocks(input.content,input.format);
+    // Keep intentional empty lines in sync with their paragraph styles.
+    next.content=input.content;
+    next.format=input.format;
+  }else if(original.format && original.content===input.content){
+    next.format=original.format;
+    next.content=input.content;
+  }
+  if (input.typography!==undefined) {
+    onlyKeys(input.typography,['theme','density','size']);
+    if(!validTypography(input.typography))throw new ProfileError('请核对字号、行距和配色。');
+    const {theme,density,size}=input.typography;
+    next.typography={theme,density,size};
+  }else if(original.typography){
+    next.typography=original.typography;
+  }
   if (original.file) {
     // The file path must always come from the active local record, never the browser.
     for (const key of ['file','originalName','sha256']) next[key] = original[key];

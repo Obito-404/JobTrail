@@ -1,6 +1,7 @@
 const pdfAssets = folder => new URL('./node_modules/pdfjs-dist/' + folder + '/', import.meta.url).href;
 
-export class ResumePdfError extends Error {}
+import { ResumePdfError } from './resume-format.mjs';
+export { ResumePdfError };
 
 export async function extractPdfText(bytes) {
   if (!bytes || !Buffer.from(bytes.subarray(0, 1024)).includes('%PDF-')) {

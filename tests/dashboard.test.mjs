@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { documentData, documentFrom, editorState, insertSection, pageBreak, setKind } from '../dashboard/resume-document.mjs';
 import { createDashboardServer } from '../dashboard/serve.mjs';
 import { readDashboardProfile } from '../dashboard/profile-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
@@ -63,7 +64,7 @@ test('Vue 模板可编译，空库的各个视图可渲染', async () => {
   const window = {};
   for (const script of ['nearby.js', 'profile.js', 'resume.js', 'chats.js', 'selection.js', 'interviews.js']) runInNewContext(read(script), { window });
   for (const panel of [window.JobTrailNearby, window.JobTrailProfile, window.JobTrailResume, window.JobTrailChats, window.JobTrailSelection, window.JobTrailInterviews]) {
-    compile(panel.template);
+    assert.doesNotThrow(()=>new Function("Vue",compile(panel.template).code));
   }
   const snapshot = readSnapshot(emptyDir);
   const welcome = await renderView(snapshot,'progress');
@@ -84,29 +85,38 @@ test('Vue 模板可编译，空库的各个视图可渲染', async () => {
   assert.match(await renderView(snapshot,'nearby'),/暂无工作地点|当前筛选没有工作地点/);
 });
 
-test('从简历预览定位后插入分页保留选区正文，支持撤销、重做和逐行编辑',async()=>{
+test('简历只用一个富文本编辑区，旧标题、加粗和列表可无损保存，分页不改选中文字',()=>{
   const {window}=loadBoard(readSnapshot(emptyDir));
-  const component=window.JobTrailResume;
-  const editor={...component.data(),...component.methods};
-  const original='姓名\n项目经历\n示例项目';
-  editor.resume.content=original;
-  const box={
-    get value(){return editor.resume.content;},
-    focus(){},setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},
-  };
-  editor.$refs={resumeBody:box};
-  editor.$nextTick=async()=>{};
-  box.setSelectionRange(3,7);
-  await editor.format('break');
-  assert.equal(box.value,'姓名\n---\n项目经历\n示例项目');
-  assert.equal(box.value.slice(box.selectionStart,box.selectionEnd),'项目经历');
-  await editor.undo();
-  assert.equal(box.value,original);
-  await editor.undo(true);
-  assert.equal(box.value,'姓名\n---\n项目经历\n示例项目');
-  box.setSelectionRange(7,12);
-  await editor.format('heading');
-  assert.equal(box.value,'姓名\n---\n## 项目经历\n示例项目');
+  const template=window.JobTrailResume.template;
+  assert.equal((template.match(/ref="host"/g)||[]).length,1);
+  assert.doesNotMatch(template,/cv-preview|<cv-page\b|ref="resumeBody"|预览 PDF/);
+  const doc=documentFrom({content:'姓名\n## 项目经历\n- 示例**项目**\n---\n教育经历'});
+  const data=documentData(doc);
+  assert.equal(data.content,'姓名\n项目经历\n示例项目\n教育经历');
+  assert.equal(data.format[1].kind,'section');
+  assert.deepEqual(data.format[2],{kind:'bullet',bold:[[2,4]]});
+  assert.equal(data.format[3].pageBreak,true);
+  assert.ok(documentFrom(data).eq(doc));
+  let state=editorState(doc);
+  const dispatch=tr=>{state=state.apply(tr);};
+  const from=data.sections[0].offset+1;
+  dispatch(state.tr.setSelection(state.selection.constructor.create(doc,from,from+4)));
+  pageBreak(state,dispatch);
+  assert.equal(state.doc.textContent,doc.textContent);
+  assert.equal(documentData(state.doc).format[1].pageBreak,true);
+  assert.equal(state.doc.textBetween(state.selection.from,state.selection.to),'项目经历');
+  const key=key=>state.plugins.some(p=>p.props.handleKeyDown?.({state,dispatch},{key,ctrlKey:true}));
+  assert.equal(key('z'),true);
+  assert.ok(state.doc.eq(doc));
+  assert.equal(key('y'),true);
+  assert.equal(state.doc.child(1).attrs.pageBreak,true);
+  insertSection('技能清单')(state,dispatch);
+  setKind('bullet')(state,dispatch);
+  dispatch(state.tr.insertText('中文与 ** 字符'));
+  const output=documentData(state.doc);
+  assert.equal(output.sections.at(-1).title,'技能清单');
+  assert.equal(output.format.at(-1).kind,'bullet');
+  assert.ok(documentFrom(output).eq(state.doc));
 });
 
 test('主导航按求职顺序排列，进入面试的投递移出沟通队列，趋势和转化集中在复盘', async () => {
