@@ -8,6 +8,7 @@ import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs
 import { chatKey } from '../.agents/skills/job-search/scripts/messages.mjs';
 import { workplacePlaces } from '../.agents/skills/job-search/scripts/locations.mjs';
 import { buildInsights, selectJobs } from '../.agents/skills/job-search/scripts/insights.mjs';
+import { dailyRoundReport } from '../.agents/skills/job-search/scripts/round-reports.mjs';
 import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/job-search/scripts/interviews.mjs';
 import {
   currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
@@ -236,6 +237,7 @@ function buildSnapshot(db) {
   return {
     generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
     platformStats, records, events, interviews: interviews.sort(compareInterviews), interviewLabels,
+    dailyReport: dailyRoundReport(db, day.format(now), { history: [...history.values()], actions, pipeline }),
     setup: { resume: Boolean(currentResumeRow(db)), locations: !!prefs.locations.length,
       roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null || prefs.monthlyMaxCny != null, platforms: !!prefs.platforms.length },
     workplaceJobs: selection.map(row => ({ ...jobCard(row), places: workplacePlaces(row.job),

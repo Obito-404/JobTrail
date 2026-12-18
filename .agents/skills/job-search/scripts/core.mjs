@@ -56,6 +56,12 @@ export function openStore(DatabaseSync, directory, write = false) {
           job_id TEXT, thread_id TEXT, body TEXT NOT NULL,
           PRIMARY KEY (platform, account, target)
         );
+        CREATE TABLE IF NOT EXISTS round_reports (
+          kind TEXT NOT NULL CHECK (kind IN ('search', 'apply')), round_id TEXT NOT NULL,
+          local_day TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL,
+          PRIMARY KEY (kind, round_id)
+        );
+        CREATE INDEX IF NOT EXISTS round_reports_day ON round_reports (local_day, kind, updated_at);
       `);
     }
     return db;

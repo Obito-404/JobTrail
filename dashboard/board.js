@@ -117,6 +117,28 @@
         const date=this.snapshot.summary?.day||wall.format(new Date()).slice(0,10);
         return Number(date.slice(5,7))+'月'+Number(date.slice(8))+'日　周'+'日一二三四五六'[new Date(date).getUTCDay()];
       },
+      dailyOverview() {
+        const report = this.snapshot.dailyReport;
+        if (!report) return null;
+        const searches = new Map(report.search.platforms.map(row => [row.platform, row]));
+        const applications = new Map(report.apply.platforms.map(row => [row.platform, row]));
+        const hasSearch = report.searchRounds > 0;
+        const hasApply = report.applyRounds > 0 || report.apply.total.outsidePlan > 0;
+        const overviewRow = (platform, name, search, apply) => ({
+          platform, name, found: search?.found ?? null, unique: search?.unique ?? null,
+          duplicates: search?.duplicates ?? null, missingId: search?.missingId ?? 0, matched: search?.final.matched ?? null,
+          sent: apply?.sent ?? null, contactOnly: apply?.contactOnly ?? null,
+          pending: apply ? apply.pending + apply.failed + apply.unprocessed : null,
+          pendingDetail: apply ? `待核实 ${number.format(apply.pending)} · 失败 ${number.format(apply.failed)} · 未处理 ${number.format(apply.unprocessed)}` : null,
+        });
+        return {
+          hasData: hasSearch || hasApply,
+          rows: [
+            ...Object.entries(this.platforms).map(([platform, name]) => overviewRow(platform, name, searches.get(platform), applications.get(platform))),
+            overviewRow(null, '合计', hasSearch ? report.search.total : null, hasApply ? report.apply.total : null),
+          ],
+        };
+      },
       dailyGroups(){
         const day=this.snapshot.summary?.day||wall.format(new Date()).slice(0,10);
         const meetings=this.snapshot.interviews;
@@ -141,7 +163,8 @@
       },
       gettingStarted() {
         const s = this.snapshot;
-        return this.connected && s.setup && !s.savedJobs && !s.records.length && !s.events.length && !s.interviews.length && !s.summary?.unlinkedReview;
+        return this.connected && s.setup && !s.savedJobs && !s.records.length && !s.events.length && !s.interviews.length
+          && !s.summary?.unlinkedReview && !s.dailyReport?.searchRounds && !s.dailyReport?.applyRounds && !s.dailyReport?.apply.total.outsidePlan;
       },
       breakdown() {
         const rows = this.snapshot.effectiveness?.[this.dimension] ?? [];

@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import {
   openStore, listPipeline, listJobs, saveJobs, saveResume, saveCompany, readProfile, savePreferences, saveGrant,
   saveMatches, reserveAction, finishAction, saveMessages, saveJobProgress, syncHistory, listHistory, saveSetting, saveFavorite,
@@ -13,6 +15,7 @@ import { bossImporter, bossTime } from '../.agents/skills/job-search/scripts/bos
 import { collectBossChats } from '../.agents/skills/job-search/scripts/boss-chat.mjs';
 import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
 import { insights } from '../.agents/skills/job-search/scripts/insights.mjs';
+import { dailyRoundReport, saveRoundReport } from '../.agents/skills/job-search/scripts/round-reports.mjs';
 import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
 import { saveInterview, interviewTarget } from '../.agents/skills/job-search/scripts/interviews.mjs';
 import { supplement } from '../.agents/skills/job-search/scripts/supplement.mjs';
@@ -34,6 +37,14 @@ function fixture(t) {
     }
   });
   return { db, directory };
+}
+
+function roundReport(directory, command, input) {
+  const script = fileURLToPath(new URL('../.agents/skills/job-search/scripts/jobs.mjs', import.meta.url));
+  return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, command,
+    '--data-dir', directory, '--input', '-'], {
+    input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
+  }));
 }
 
 const base = { platform: 'boss', account: 'A' };
@@ -353,6 +364,209 @@ test('新匹配排除已跟踪、过期和未选平台，摘要、看板与已�
   assert.equal(insights(db).summary.newEligible,1);
 });
 
+test('本轮找岗统计核对实际条目、入库回执、去重及初筛和最终匹配数量', t => {
+  const { db, directory } = fixture(t);
+  const cv = saveResume(db, directory, resume);
+  savePreferences(db, { locations: ['东莞'], platforms: ['boss'], monthlyMinCny: 10000 });
+  saveJobs(db, [{ ...listing, id: 'old' }, { ...listing, id: 'unrecorded' }]);
+  const first = saveJobs(db, [
+    { ...listing, id: 'old' }, { ...listing, id: 'a' }, { ...listing, id: 'a' },
+    { ...listing, id: 'hard-low', monthlyMinCny: 8000 }, { ...listing, id: 'hard-review', monthlyMinCny: null },
+    { ...listing, id: 'sem-excluded' }, { ...listing, id: 'sem-review' }, { ...listing, id: 'unassessed' },
+  ]);
+  assert.equal(first.receipts[0].wasNew, false);
+  assert.deepEqual(first.receipts.filter(row => row.id === 'a').map(row => row.wasNew), [true, false]);
+  const second = saveJobs(db, [
+    { platform: 'boss', id: 'a', description: '补充详情' },
+    { ...listing, platform: '51job', id: 'a', location: '深圳', url: null }, { ...listing, id: 'repair-only' },
+  ]);
+  saveMatches(db, [{ platform: 'boss', id: 'unassessed', resumeId: cv.id, role: '开发', level: 'high',
+    strengths: ['相关经验'], reason: '旧评估', advice: '查看' }]);
+
+  const check = (id, status, reason, platform = 'boss') => ({ platform, id, status, reason });
+  const input = {
+    observed: { boss: ['old', 'a', 'a', 'hard-low', 'hard-review', 'sem-excluded', 'sem-review', 'unassessed', 'unrecorded', null, 'a'],
+      '51job': ['a', 'a'], liepin: [] },
+    receipts: [...first.receipts, ...second.receipts],
+    assessments: [
+      check('old', 'matched', '职责匹配'), check('a', 'matched', '职责匹配'),
+      check('hard-low', 'matched', '职责匹配'), check('hard-review', 'matched', '职责匹配'),
+      check('sem-excluded', 'excluded', '岗位方向不符'), check('sem-review', 'review', '出差频率待核实'),
+      check('unrecorded', 'matched', '职责匹配'), check('a', 'matched', '职责匹配', '51job'),
+    ],
+    override: { locations: ['东莞', '深圳'], platforms: ['boss', '51job'] },
+  };
+  const report = roundReport(directory, 'search-report', input);
+  const { exclusionReasons, ...counts } = report.total;
+  assert.deepEqual(counts, {
+    found: 13, duplicates: 3, missingId: 1, unique: 9, added: 7, existing: 1, unrecorded: 1,
+    initial: { eligible: 6, review: 1, excluded: 1, unscreened: 1 },
+    final: { matched: 3, review: 2, excluded: 2, unassessed: 2 }, newMatched: 2,
+  });
+  assert.deepEqual(Object.fromEntries(exclusionReasons.map(({ reason, count }) => [reason, count])), {
+    薪资下限不足: 1, 岗位方向不符: 1,
+  });
+  assert.deepEqual(report.platforms.map(row => [row.platform, row.found, row.duplicates, row.final.matched]).sort(),
+    [['51job', 2, 1, 1], ['boss', 11, 2, 2], ['liepin', 0, 0, 0]]);
+  assert.deepEqual(readProfile(db).preferences.locations, ['东莞']);
+});
+
+test('本轮投递按平台和岗位汇总实际回执，重试、开聊和历史记录不重复计为新投递', t => {
+  const { db, directory } = fixture(t);
+  const cv = saveResume(db, directory, resume);
+  const ids = ['a', 'chat', 'hello', 'pending', 'fail', 'old', 'skip', 'wait', 'wrong'];
+  saveJobs(db, [...ids.map(id => ({ ...listing, id })), { ...listing, platform: '51job', id: 'a', url: null }]);
+  const reserve = (platform, jobId) => reserveAction(db, {
+    platform, jobId, account: 'test', kind: 'apply', authorization: 'selected', resumeId: cv.id,
+    resumeMethod: 'online', onlineResumeVersion: 'current',
+  });
+  const submit = (platform, id, status) => {
+    const event = reserve(platform, id);
+    assert.equal(event.proceed, true);
+    if (status !== 'pending') finishAction(db, { id: event.id, status, evidence: status === 'verified' ? '投递成功' : '平台拒绝提交' });
+    return event.id;
+  };
+  const firstFailed = submit('boss', 'a', 'failed');
+  const direct = submit('boss', 'a', 'verified');
+  const pending = submit('boss', 'pending', 'pending');
+  const failed = submit('boss', 'fail', 'failed');
+  const otherPlatform = submit('51job', 'a', 'verified');
+  const conversation = { platform: 'boss', account: 'test', jobId: 'chat', threadId: 'chat', evidence: '当前会话回执' };
+  const chatting = syncHistory(db, [{ ...conversation, kind: 'contact', initiatedByUser: true },
+    { ...conversation, kind: 'resume_sent' }]);
+  assert.equal(chatting.receipts.length, 2);
+  const alsoSent = syncHistory(db, [{ ...conversation, jobId: 'a', threadId: 'a', kind: 'resume_sent' }]).receipts[0].id;
+  syncHistory(db, [{ platform: 'boss', account: 'test', jobId: 'old', evidence: '历史投递成功', eventAt: ago(3) }]);
+  assert.equal(reserve('boss', 'old').proceed, false);
+
+  const greeting = { platform: 'boss', account: 'test', kind: 'message', authorization: 'selected', jobId: 'hello',
+    threadId: 'hello', text: '您好', operation: 'greet' };
+  const message = reserveAction(db, greeting);
+  finishAction(db, { id: message.id, status: 'verified', evidence: '已开聊' });
+  const unsuccessfulSend = reserveAction(db, { ...greeting, operation: 'send-resume' });
+  finishAction(db, { id: unsuccessfulSend.id, status: 'failed', evidence: '暂时无法发送简历' });
+  const input = { targets: {
+    boss: [
+      { id: 'a', actionIds: [firstFailed, direct] }, { id: 'a', actionIds: [alsoSent] },
+      { id: 'chat', actionIds: chatting.receipts.map(row => row.id) },
+      { id: 'hello', actionIds: [message.id, unsuccessfulSend.id] }, { id: 'pending', actionIds: [pending] },
+      { id: 'fail', actionIds: [failed] }, { id: 'old', status: 'already', reason: '岗位页确认以前已投' },
+      { id: 'skip', status: 'skipped', reason: '岗位下架' }, { id: 'wait' }, { id: 'wrong', actionIds: [otherPlatform] },
+    ], '51job': [{ id: 'a', actionIds: [otherPlatform] }], liepin: [],
+  } };
+  const report = roundReport(directory, 'apply-report', input);
+  assert.deepEqual(report.total, { planned: 10, applied: 2, resumeSent: 1, contactOnly: 1, already: 1,
+    pending: 2, failed: 1, skipped: 1, unprocessed: 1, sent: 3 });
+  assert.deepEqual(report.platforms.map(row => [row.platform, row.planned, row.sent]).sort(),
+    [['51job', 1, 1], ['boss', 9, 2], ['liepin', 0, 0]]);
+  assert.equal(report.attention.find(row => row.id === 'wrong').status, 'pending');
+  assert.equal(report.attention.find(row => row.id === 'hello').reason, '暂时无法发送简历');
+  finishAction(db, { id: pending, status: 'verified', evidence: '回执已核实' });
+  const updated = roundReport(directory, 'apply-report', input);
+  assert.equal(updated.total.sent, 4);
+  assert.equal(updated.total.pending, 1);
+});
+
+test('今日汇总保存同一批次最新版本，跨批次去重并更新未确认的投递结果', t => {
+  const { db, directory } = fixture(t);
+  const cv = saveResume(db, directory, resume);
+  saveJobs(db, [{ ...listing, id: 'b' }]);
+  const initial = { roundId: 'search-one', revision: 1, observed: { boss: [], '51job': [] }, receipts: [] };
+  const start = roundReport(directory, 'search-report', initial);
+  const first = saveJobs(db, [{ ...listing, id: 'a' }, { ...listing, id: 'b' }]);
+  const completed = roundReport(directory, 'search-report', { ...initial, revision: 2,
+    observed: { boss: ['a', 'a', 'b', null], '51job': [] }, receipts: first.receipts,
+    assessments: [{ platform: 'boss', id: 'a', status: 'matched', reason: '私有匹配依据' },
+      { platform: 'boss', id: 'b', status: 'excluded', reason: '方向不符' }],
+  });
+  assert.equal(completed.round.day, start.round.day);
+  assert.deepEqual(roundReport(directory, 'search-report', initial), completed);
+
+  const second = saveJobs(db, [{ ...listing,id:'a' }, { ...listing,id:'c' }, { ...listing,platform:'51job',id:'a',url:null }]);
+  saveRoundReport(db, 'search', { roundId: 'search-two', observed: { boss: ['a', 'c'], '51job': ['a','a'] },
+    receipts: second.receipts, assessments: [
+      { platform:'boss', id:'a', status:'review',reason:'要求待核实' }, { platform:'boss',id:'c',status:'matched',reason:'匹配' },
+      { platform:'51job',id:'a',status:'matched',reason:'匹配' },
+    ],
+  });
+  saveRoundReport(db, 'search', { roundId:'yesterday', observed:{boss:['past']}, receipts:[] });
+  db.prepare("UPDATE round_reports SET local_day='2000-01-01' WHERE round_id='yesterday'").run();
+  savePreferences(db, { locations:['北京'] });
+
+  const search = readSnapshot(directory).dailyReport;
+  assert.equal(search.searchRounds, 2);
+  assert.equal(search.day, completed.round.day);
+  assert.deepEqual(search.search.total, { found:8, duplicates:3, missingId:1, unique:4, added:3, existing:1, unrecorded:0,
+    initial:{eligible:4,review:0,excluded:0,unscreened:0}, final:{matched:2,review:1,excluded:1,unassessed:0}, newMatched:2 });
+  assert.equal(search.search.platforms.find(row=>row.platform==='boss').unique, 3);
+  assert.doesNotMatch(JSON.stringify(search), /私有匹配依据|方向不符/);
+
+  savePreferences(db, { locations:[] });
+  const reserve = (platform,jobId) => reserveAction(db, { platform,jobId,account:'test',kind:'apply',authorization:'selected',
+    resumeId:cv.id,resumeMethod:'online',onlineResumeVersion:'current' });
+  const plan = { roundId:'apply-one', revision:1, targets:{boss:[{id:'a'},{id:'c'}],liepin:[]} };
+  roundReport(directory,'apply-report',plan);
+  const pending = reserve('boss','a');
+  roundReport(directory,'apply-report',{...plan,revision:2,targets:{boss:[{id:'a',actionIds:[pending.id]},
+    {id:'c',status:'skipped',reason:'岗位下架'}],liepin:[]}});
+  assert.equal(readSnapshot(directory).dailyReport.apply.total.pending,1);
+  finishAction(db,{id:pending.id,status:'verified',evidence:'核实已投'});
+  assert.equal(readSnapshot(directory).dailyReport.apply.total.sent,1);
+
+  const other = reserve('51job','a');
+  finishAction(db,{id:other.id,status:'verified',evidence:'投递成功'});
+  saveRoundReport(db,'apply',{roundId:'apply-two',targets:{boss:[{id:'a',status:'already'}],
+    '51job':[{id:'a',actionIds:[other.id]}]}});
+  const daily = readSnapshot(directory).dailyReport;
+  assert.equal(daily.applyRounds,2);
+  assert.deepEqual(daily.apply.total,{planned:3,applied:2,resumeSent:0,contactOnly:0,already:0,pending:0,failed:0,skipped:1,unprocessed:0,sent:2,outsidePlan:0,planRecorded:true});
+  assert.equal(daily.apply.platforms.find(row=>row.platform==='liepin').planned,0);
+  assert.equal(dailyRoundReport(db,'2000-01-01').search.total.found,1);
+});
+
+test('今日统计同时计入真实发生于今天的历史动作，批次内外合并同岗位和会话', t => {
+  const { db, directory } = fixture(t);
+  const eventAt = new Date().toISOString();
+  const evidence = { account: 'A', eventAt, evidence: '平台已确认' };
+  const saved = syncHistory(db, [
+    { ...evidence, platform: '51job', kind: 'apply', jobId: 'formal' },
+    { ...evidence, platform: 'boss', kind: 'resume_sent', jobId: 'both', threadId: 'both' },
+    { ...evidence, platform: 'boss', kind: 'contact', jobId: 'both', threadId: 'both', initiatedByUser: true },
+    { ...evidence, platform: 'boss', kind: 'contact', jobId: 'only', threadId: 'only', initiatedByUser: true },
+    { ...evidence, platform: 'liepin', kind: 'resume_sent', threadId: 'unlinked' },
+    { ...evidence, platform: 'liepin', kind: 'contact', threadId: 'unlinked', initiatedByUser: true },
+    { ...evidence, platform: 'boss', kind: 'contact', jobId: 'linked', threadId: 'linked', initiatedByUser: true },
+    { ...evidence, platform: 'boss', kind: 'resume_sent', threadId: 'linked' },
+    { ...evidence, platform: 'liepin', kind: 'apply', jobId: 'past', eventAt: ago(2) },
+    { platform: 'liepin', account: 'A', kind: 'apply', jobId: 'unknown-date', evidence: '没有发生日期的历史记录' },
+  ]);
+  const cv = saveResume(db, directory, resume);
+  saveJobs(db, ['pending','failed'].map(id => ({ ...listing, platform:'liepin', id, url:null })));
+  const submit = jobId => reserveAction(db, { platform:'liepin', account:'A', kind:'apply', authorization:'selected',
+    jobId, resumeId:cv.id, resumeMethod:'online', onlineResumeVersion:'current' });
+  submit('pending');
+  finishAction(db,{id:submit('failed').id,status:'failed',evidence:'提交失败'});
+
+  const reply = reserveAction(db,{platform:'boss',account:'A',kind:'message',authorization:'selected',jobId:'reply-only',
+    threadId:'reply-only',operation:'reply:1',text:'已回复'});
+  finishAction(db,{id:reply.id,status:'verified',eventAt,evidence:'已发消息'});
+  const existing = readSnapshot(directory).dailyReport;
+  assert.equal(existing.applyRounds, 0);
+  assert.deepEqual(existing.apply.total,{planned:0,applied:1,resumeSent:3,contactOnly:1,already:0,pending:1,failed:1,
+    skipped:0,unprocessed:0,sent:4,outsidePlan:7,planRecorded:false});
+  assert.equal(existing.apply.platforms.find(row=>row.platform==='liepin').sent,1);
+  assert.equal(existing.apply.platforms.find(row=>row.platform==='boss').contactOnly,1);
+
+  const receipt = saved.receipts.find(row=>row.kind==='resume_sent' && row.target==='both');
+  saveRoundReport(db,'apply',{roundId:'recorded',targets:{boss:[{id:'both',actionIds:[receipt.id]},
+    {id:'planned-only',status:'skipped',reason:'本轮跳过'}]}});
+  const merged = readSnapshot(directory).dailyReport;
+  assert.deepEqual(merged.apply.total,{planned:2,applied:1,resumeSent:3,contactOnly:1,already:0,pending:1,failed:1,
+    skipped:1,unprocessed:0,sent:4,outsidePlan:6,planRecorded:true});
+  assert.equal(merged.apply.platforms.find(row=>row.platform==='boss').planRecorded,true);
+  assert.equal(merged.apply.platforms.find(row=>row.platform==='51job').planRecorded,false);
+});
+
 test('补录遇验证停止，已核实岗位保留，后续计划跳过已补记录', async t => {
   const { db, directory } = fixture(t);
   syncHistory(db,['a','b','c'].map(id=>({...history,jobId:id,threadId:id,company:listing.company,
@@ -380,18 +594,32 @@ test('备份带附件，恢复前保留回退点，拒绝损坏备份和未确�
   saveResume(db,directory,{...resume,file});
   saveJobs(db,[listing]);
   saveSetting(db,'dashboardHome',{lat:23,lng:114});
+  saveRoundReport(db,'search',{roundId:'backup-search',observed:{boss:[]},receipts:[]});
   const backup=await backupStore(directory);
   assert.equal(backup.attachments,1);
   await assert.rejects(restoreStore(directory,{id:backup.id}),/确认/);
   saveCompany(db,{name:'甲公司',mode:'blocked'});
+  saveRoundReport(db,'search',{roundId:'later-search',observed:{boss:[]},receipts:[]});
   const result=await restoreStore(directory,{id:backup.id,confirm:true});
   assert.ok(result.previousBackup);
   assert.equal(listBackups(directory).length,2);
   assert.equal(readProfile(db).preferences.companies.length,0);
   assert.equal(readFileSync(readProfile(db).resumes[0].file,'utf8'),'test');
+  assert.equal(readSnapshot(directory).dailyReport.searchRounds,1);
   writeFileSync(join(backup.path,'jobs.sqlite'),'bad');
   await assert.rejects(restoreStore(directory,{id:backup.id,confirm:true}),/校验/);
   assert.equal(jobs(db).length,1);
+});
+
+test('旧数据库和旧备份没有批次统计表时仍可查看和恢复今日页面', async t => {
+  const { db, directory } = fixture(t);
+  db.exec('DROP TABLE round_reports');
+  assert.equal(readSnapshot(directory).dailyReport.searchRounds,0);
+  const legacy = await backupStore(directory);
+  roundReport(directory,'search-report',{roundId:'after-migration',observed:{boss:[]},receipts:[]});
+  assert.equal(readSnapshot(directory).dailyReport.searchRounds,1);
+  await restoreStore(directory,{id:legacy.id,confirm:true});
+  assert.equal(readSnapshot(directory).dailyReport.searchRounds,0);
 });
 
 test('看板同源操作可保存公司和会话偏好，拒绝跨域请求', async t => {

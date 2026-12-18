@@ -277,6 +277,32 @@
           <p>补充{{ missingSetup.join('、') }}后，可按偏好筛选岗位。</p>
           <button type="button" class="profile-link" @click="chooseView(snapshot.setup.resume?'preferences':'resume')">完善档案</button>
         </div>
+        <section v-if="dailyOverview" class="panel daily-statistics" aria-label="今日求职统计">
+          <div class="section-heading">
+            <h2>今日求职统计</h2>
+          </div>
+          <p v-if="!dailyOverview.hasData" class="daily-report-empty">完成一轮找岗或投递后，这里会显示各平台的今日结果。</p>
+          <div class="daily-report-scroll">
+            <table aria-label="各平台今日求职统计">
+              <thead><tr>
+                <th scope="col">平台</th><th scope="col">搜到</th><th scope="col">去重后</th><th scope="col">符合条件</th>
+                <th scope="col">已发简历</th><th scope="col">仅沟通</th><th scope="col" title="待核实、失败和尚未处理的岗位">待处理</th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="row in dailyOverview.rows" :key="row.platform || 'total'" :class="{ 'total-row': !row.platform }">
+                  <th scope="row"><span :class="row.platform ? ['daily-report-platform', row.platform] : null">{{ row.name }}</span></th>
+                  <td data-label="搜到">{{ row.found == null ? '—' : number(row.found) }}<small v-if="row.missingId">待识别 {{ number(row.missingId) }}</small></td>
+                  <td data-label="去重后">{{ row.unique == null ? '—' : number(row.unique) }}<small v-if="row.duplicates != null">重复 {{ number(row.duplicates) }}</small></td>
+                  <td data-label="符合条件" class="important">{{ row.matched == null ? '—' : number(row.matched) }}</td>
+                  <td data-label="已发简历" class="important">{{ row.sent == null ? '—' : number(row.sent) }}</td>
+                  <td data-label="仅沟通">{{ row.contactOnly == null ? '—' : number(row.contactOnly) }}</td>
+                  <td data-label="待处理" :class="{ attention: row.pending > 0 }" :title="row.pendingDetail">{{ row.pending == null ? '—' : number(row.pending) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="dailyOverview.rows.some(row => row.found == null || row.sent == null)" class="daily-report-caption">— 表示该项今日暂无统计记录。</p>
+        </section>
         <div class="panel daily-paper">
           <section v-for="group in dailyGroups" :key="group.key" class="daily-group">
             <div class="section-heading"><h2>{{group.name}} <small>{{group.rows.length}}</small></h2>

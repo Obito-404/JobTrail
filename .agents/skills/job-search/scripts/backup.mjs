@@ -93,9 +93,11 @@ export async function restoreStore(directory, { id, confirm }) {
       for (const table of tables) {
         db.exec('DELETE FROM main.' + table + '; INSERT INTO main.' + table + ' SELECT * FROM saved.' + table);
       }
-      const hasLocations = schema => db.prepare("SELECT 1 FROM " + schema + ".sqlite_schema WHERE name=? AND type='table'").get(locations);
-      if (hasLocations('main')) db.exec('DELETE FROM main.' + locations);
-      if (hasLocations('saved')) {
+      const hasTable = (schema, table) => db.prepare("SELECT 1 FROM " + schema + ".sqlite_schema WHERE name=? AND type='table'").get(table);
+      db.exec('DELETE FROM main.round_reports');
+      if (hasTable('saved', 'round_reports')) db.exec('INSERT INTO main.round_reports SELECT * FROM saved.round_reports');
+      if (hasTable('main', locations)) db.exec('DELETE FROM main.' + locations);
+      if (hasTable('saved', locations)) {
         db.exec('CREATE TABLE IF NOT EXISTS main.' + locations + ' (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
         db.exec('INSERT INTO main.' + locations + ' SELECT * FROM saved.' + locations);
       }

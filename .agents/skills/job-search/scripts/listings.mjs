@@ -81,6 +81,7 @@ export function saveJobs(db, inputs) {
   return transaction(db, () => {
     let added = 0;
     const changed = [];
+    const receipts = [];
     const now = new Date().toISOString();
     for (const input of inputs) {
       const platform = platformId(input.platform);
@@ -147,6 +148,7 @@ export function saveJobs(db, inputs) {
       }
       const body = JSON.stringify(job);
       write.run(platform, id, body, now, now);
+      receipts.push({ platform, id, wasNew: !existing });
       if (!existing) {
         added += 1;
         changed.push({ platform, id, change: 'new' });
@@ -154,7 +156,7 @@ export function saveJobs(db, inputs) {
         changed.push({ platform, id, change: 'updated' });
       }
     }
-    return { seen: inputs.length, added, changed };
+    return { seen: inputs.length, added, changed, receipts };
   });
 }
 

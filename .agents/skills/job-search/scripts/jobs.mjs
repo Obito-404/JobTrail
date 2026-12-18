@@ -13,6 +13,9 @@ import { saveFavorite, saveMatches } from './listings.mjs';
 import { saveThreadSettings } from './followups.mjs';
 import { repairPlan, recordSync } from './repair.mjs';
 import { insights, previewSelection } from './insights.mjs';
+import { searchReport } from './search-report.mjs';
+import { applyReport } from './apply-report.mjs';
+import { saveRoundReport } from './round-reports.mjs';
 import { chats, saveChat } from './chats.mjs';
 import { greetingDraft } from './greetings.mjs';
 import { interviewStatuses } from './interviews.mjs';
@@ -23,7 +26,7 @@ const writers = new Set([
 ]);
 const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
   'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions',
-  'chats', 'greeting-draft', 'resume-text']);
+  'chats', 'greeting-draft', 'resume-text', 'search-report', 'apply-report']);
 
 function jsonInput(file) {
   const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -75,9 +78,10 @@ async function main() {
   if (!writers.has(command) && !readers.has(command)) throw new Error(`未知命令 ${command}`);
   if (selected.length > 1) throw new Error('该命令一次使用一个平台');
 
-  const writing = writers.has(command);
-  if (writing && !values.input) throw new Error('写入命令需要 --input 指定 UTF-8 JSON 文件');
+  if (writers.has(command) && !values.input) throw new Error('写入命令需要 --input 指定 UTF-8 JSON 文件');
   const input = values.input ? jsonInput(values.input) : {};
+  const savingReport = ['search-report', 'apply-report'].includes(command) && Object.hasOwn(input ?? {}, 'roundId');
+  const writing = writers.has(command) || savingReport;
   const { DatabaseSync } = await import('node:sqlite');
   const db = openStore(DatabaseSync, directory, writing);
   const [platform] = selected;
@@ -99,6 +103,16 @@ async function main() {
         db?.exec('BEGIN');
         const { before, after, search, exclusions } = previewSelection(db, input);
         return { before, after, search, exclusions };
+      }
+      case 'search-report': {
+        if (savingReport) return saveRoundReport(db, 'search', input);
+        db?.exec('BEGIN');
+        return searchReport(db, input);
+      }
+      case 'apply-report': {
+        if (savingReport) return saveRoundReport(db, 'apply', input);
+        db?.exec('BEGIN');
+        return applyReport(db, input);
       }
       case 'favorites': return listJobs(db, platform, input, values.job ?? []).filter(job => job.favoriteAt)
         .sort((a,b) => b.favoriteAt.localeCompare(a.favoriteAt));

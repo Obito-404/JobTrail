@@ -215,6 +215,7 @@ export function syncHistory(db, inputs, {insertOnly=false}={}) {
   return transaction(db, () => {
     let added = 0;
     let updated = 0;
+    const receipts = [];
     for (const input of inputs) {
       const kind = choice(input.kind ?? 'apply', historyKinds, '历史动作类型');
       const action = {
@@ -237,9 +238,11 @@ export function syncHistory(db, inputs, {insertOnly=false}={}) {
       }
       const evidence = requiredString(input.evidence, '平台求职历史凭据');
       const current = previousAction(db, action);
+      const reference = { platform: action.platform, account: action.account, kind, target: action.target };
       if (current && insertOnly) throw new Error('已有投递或待核实操作，请刷新查看。');
       if (!current) {
-        insertAction(db, { ...action, ...metadata }, 'verified', evidence);
+        const id = insertAction(db, { ...action, ...metadata }, 'verified', evidence);
+        receipts.push({ id, ...reference });
         added += 1;
         continue;
       }
@@ -284,7 +287,8 @@ export function syncHistory(db, inputs, {insertOnly=false}={}) {
           .run(body, proof, new Date().toISOString(), current.id);
         updated += 1;
       }
+      receipts.push({ id: current.id, ...reference });
     }
-    return { seen: inputs.length, added, updated };
+    return { seen: inputs.length, added, updated, receipts };
   });
 }

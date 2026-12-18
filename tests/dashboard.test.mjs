@@ -85,6 +85,42 @@ test('Vue 模板可编译，空库的各个视图可渲染', async () => {
   assert.match(await renderView(snapshot,'nearby'),/暂无工作地点|当前筛选没有工作地点/);
 });
 
+test('今天用一张平台总览显示找岗和实际投递，合并待处理数量', async () => {
+  const snapshot = readSnapshot(emptyDir);
+  snapshot.dailyReport.searchRounds = 1;
+  snapshot.dailyReport.applyRounds = 1;
+  Object.assign(snapshot.dailyReport.search.total, { found:7,duplicates:2,unique:5,
+    final:{matched:2,review:1,excluded:2,unassessed:0} });
+  Object.assign(snapshot.dailyReport.apply.total, { planned:8,applied:1,sent:1,contactOnly:1,pending:1,failed:2,unprocessed:3,planRecorded:true });
+  snapshot.dailyReport.search.platforms = [{ platform:'boss', name:'BOSS直聘', ...snapshot.dailyReport.search.total }];
+  snapshot.dailyReport.apply.platforms = [{ platform:'51job', name:'前程无忧', ...snapshot.dailyReport.apply.total }];
+  const overview = loadBoard(snapshot).component.computed.dailyOverview.call({ snapshot, platforms:{boss:'BOSS直聘','51job':'前程无忧'} });
+  assert.equal(overview.rows.find(row=>row.platform==='boss').unique,5);
+  assert.equal(overview.rows.find(row=>row.platform==='boss').duplicates,2);
+  assert.equal(overview.rows.find(row=>row.platform==='boss').matched,2);
+  assert.equal(overview.rows.find(row=>row.platform==='51job').sent,1);
+  assert.equal(overview.rows.find(row=>row.platform==='51job').pending,6);
+  assert.equal(overview.rows.at(-1).contactOnly,1);
+  const rendered = await renderView(snapshot,'progress');
+  assert.match(rendered,/今日求职统计/);
+  assert.equal((rendered.match(/aria-label="各平台今日求职统计"/g)||[]).length,1);
+  assert.match(rendered,/— 表示该项今日暂无统计记录/);
+  assert.match(rendered,/重复 2/);
+  assert.match(rendered,/符合条件/);
+  assert.match(rendered,/已发简历/);
+  assert.doesNotMatch(rendered,/计划投递|其他今日记录|此前已处理|今日找岗统计|今日投递统计|开始找工作/);
+  const empty = readSnapshot(emptyDir);
+  empty.savedJobs = 1;
+  const emptyToday = await renderView(empty,'progress');
+  assert.match(emptyToday,/完成一轮找岗或投递后/);
+  assert.match(emptyToday,/aria-label="各平台今日求职统计"/);
+  Object.assign(empty.dailyReport.apply.total,{applied:1,sent:1,outsidePlan:1,planRecorded:false});
+  empty.dailyReport.apply.platforms=[{platform:'51job',name:'前程无忧',...empty.dailyReport.apply.total}];
+  const historical = await renderView(empty,'progress');
+  assert.match(historical,/<td data-label="已发简历" class="important">1<\/td>/);
+  assert.doesNotMatch(historical,/完成一轮找岗或投递后|计划投递|其他今日记录/);
+});
+
 test('简历只用一个富文本编辑区，旧标题、加粗和列表可无损保存，分页不改选中文字',()=>{
   const {window}=loadBoard(readSnapshot(emptyDir));
   const template=window.JobTrailResume.template;
