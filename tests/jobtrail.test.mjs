@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import {
   openStore, listPipeline, listJobs, saveJobs, saveResume, saveCompany, readProfile, savePreferences, saveGrant,
   saveMatches, reserveAction, finishAction, saveMessages, saveJobProgress, syncHistory, listHistory, saveSetting, saveFavorite,
@@ -20,7 +21,7 @@ import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followu
 import { saveInterview, interviewTarget } from '../.agents/skills/job-search/scripts/interviews.mjs';
 import { supplement } from '../.agents/skills/job-search/scripts/supplement.mjs';
 import { repairPlan, recordSync } from '../.agents/skills/job-search/scripts/repair.mjs';
-import { monthlyFloor, detailPatch } from '../.agents/skills/job-search/scripts/detail-page.mjs';
+import { monthlyFloor, detailPatch, readDetail } from '../.agents/skills/job-search/scripts/detail-page.mjs';
 import { backupStore, restoreStore, listBackups } from '../.agents/skills/job-search/scripts/backup.mjs';
 import { createDashboardServer } from '../dashboard/serve.mjs';
 import { createMapService } from '../dashboard/map-service.mjs';
@@ -666,6 +667,21 @@ test('今日统计同时计入真实发生于今天的历史动作，批次内�
     skipped:1,unprocessed:0,sent:4,outsidePlan:6,planRecorded:true});
   assert.equal(merged.apply.platforms.find(row=>row.platform==='boss').planRecorded,true);
   assert.equal(merged.apply.platforms.find(row=>row.platform==='51job').planRecorded,false);
+});
+
+test('BOSS 详情使用实际沟通入口，通用职位标签不遮盖入口和关闭状态', () => {
+  const url = 'https://www.zhipin.com/job_detail/example.html';
+  const read = (status, operation) => {
+    const values = { '.job-status': status, '.job-op': operation, '.job-detail .job-sec-text': '岗位描述' };
+    const document = { title: '岗位详情', body: { innerText: '岗位详情' },
+      querySelector(selector) { return values[selector] ? { innerText: values[selector] } : null; } };
+    return runInNewContext('(' + readDetail.toString() + ')(url)', { URL, url, document, location: new URL(url) });
+  };
+  assert.equal(read('最新', '感兴趣 立即沟通\n完善在线简历').evidence, '立即沟通');
+  assert.equal(read('招聘中', '继续沟通').evidence, '继续沟通');
+  const closed = read('岗位已下架', '立即沟通');
+  assert.equal(closed.status, 'closed');
+  assert.equal(closed.evidence, '岗位已下架');
 });
 
 test('补录遇验证停止，已核实岗位保留，后续计划跳过已补记录', async t => {

@@ -37,7 +37,7 @@ export function readDetail(expectedUrl) {
       description: text('.job-detail .job-sec-text'), degree: text('.text-degree'),
       companyUrl: link('.sider-company a[href*="/gongsi/"]'),
       size: text('.sider-company')?.split('\n').find(line => /^\d+[-\d]+人/.test(line.trim())),
-      control: text('.job-status') || text('.job-op'),
+      control: [text('.job-op'), text('.job-status')].filter(Boolean).join('\n'),
     };
   } else if (url.hostname === 'www.liepin.com') {
     const fields = Object.fromEntries([...document.querySelectorAll('.label-box .label')].map(label =>
