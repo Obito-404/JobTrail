@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
-import { currentResumeRow, effectivePrefs } from './profile.mjs';
+import { assertActiveAccount, currentResumeRow, effectivePrefs } from './profile.mjs';
 import { companyRule, educationFit, screen } from './listings.mjs';
 import { locationContext } from './locations.mjs';
 import { threadSettings } from './followups.mjs';
@@ -56,6 +56,7 @@ export function reserveAction(db, input) {
   };
 
   return transaction(db, () => {
+    assertActiveAccount(db, action.platform, action.account);
     const time = now();
     const previous = previousAction(db, action);
     if (previous) return { id: previous.id, status: previous.status, evidence: previous.evidence, proceed: false };

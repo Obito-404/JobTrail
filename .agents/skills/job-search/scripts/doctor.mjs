@@ -125,7 +125,7 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
     ? { status: 'ready', version: egoOutput(ego).match(/^ego-browser\s+\S+/m)?.[0] }
     : { status: ego.error?.code === 'ENOENT' ? 'missing' : 'unavailable',
       message: ego.error?.code === 'ENOENT' ? '未找到 ego-browser 命令，请安装或检查 PATH' : 'ego-browser 命令无法运行' };
-  const { preferences, applyGrants, resumes } = saved.profile;
+  const { preferences, applyGrants, resumes, activeAccounts = [] } = saved.profile;
   const ids = requestedPlatforms.length ? requestedPlatforms : Object.keys(platforms);
   const browser = localOnly || !cliReady || !ids.length
     ? { status: 'not_checked', message: '本次未连接浏览器', logins: {} }
@@ -187,6 +187,7 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
         name: platforms[id].name,
         login: status,
         message: platformLabels[status],
+        activeAccount: activeAccounts.find(account => account.platform === id) ?? null,
         autoApply: unknownLocalData ? 'not_checked' : grants.length ? 'configured' : 'not_authorized',
         limits: grants.map(grant => grant.maxPerDay),
       };

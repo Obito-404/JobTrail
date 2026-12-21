@@ -14,6 +14,7 @@ import {
   currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { platforms } from '../.agents/skills/job-search/scripts/platforms.mjs';
+import { reviewCategories } from '../.agents/skills/job-search/scripts/review-reasons.mjs';
 
 export const dataDirectory = override => resolve(override ?? (process.env.LOCALAPPDATA
   ? join(process.env.LOCALAPPDATA, 'JobTrail') : join(homedir(), '.jobtrail')));
@@ -70,7 +71,8 @@ export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
     match: job.matchStale ? null : job.match?.level ?? null,
     favoriteAt: job.favoriteAt ?? null, blocked: job.screen.companyMode === 'blocked', interviewExcluded: job.screen.interviewExcluded,
     interviewId: job.screen.interviewId,
-    status: job.screen.status, reasons: job.screen.reasons, distanceKm: job.screen.distanceKm,
+    status: job.screen.status, reasons: job.screen.reasons,
+    reviewCategories: reviewCategories({ assessment: job.screen, screenReasons: job.screen.reasons }), distanceKm: job.screen.distanceKm,
     firstSeen: job.firstSeen, lastSeen: job.lastSeen,
     matchReason: job.matchStale ? null : proof(job.match?.reason),
     hasMatch: Boolean(job.match),
@@ -261,6 +263,7 @@ function buildSnapshot(db) {
     card.searchHistory.push({ date: row.date, record: row.record, initial: row.initial,
       status: row.assessment.status, reason: proof(row.assessment.reason),
       screenReasons: (row.screenReasons ?? []).map(proof),
+      reviewCategories: reviewCategories(row),
       matchReason: proof(row.matchAssessment?.reason),
       matchAssessed: Object.hasOwn(row, 'matchAssessment') ? Boolean(row.matchAssessment) : null });
   }

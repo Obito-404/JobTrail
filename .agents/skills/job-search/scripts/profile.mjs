@@ -2,12 +2,39 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { normalizeGreeting } from './greetings.mjs';
-import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, employerKey, nonnegativeInteger, platformId, requiredString, saveSetting, setting, stringList, transaction } from './core.mjs';
+import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, employerKey, nonnegativeInteger, platformId, requiredString, requiredWebUrl, saveSetting, setting, stringList, timestamp, transaction } from './core.mjs';
 import { platforms } from './platforms.mjs';
 import { legacyWeekendMode, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules, interviewExclusions } from './interviews.mjs';
 
 const activeResumeSetting = 'activeResumeId';
+
+export function activeAccounts(db) {
+  return setting(db, 'activeAccounts', []);
+}
+
+export function saveActiveAccount(db, input) {
+  const platform = platformId(input.platform);
+  const account = requiredString(input.account, '当前平台账号标识');
+  const record = { platform, account, label: requiredString(input.label ?? account, '账号显示名称'),
+    checkedAt: timestamp(input.checkedAt ?? new Date().toISOString(), '账号核对时间'),
+    evidence: requiredString(input.evidence, '当前登录账号核对依据') };
+  if (input.sourceUrl != null) record.sourceUrl = requiredWebUrl(input.sourceUrl, '账号核对来源');
+  return transaction(db, () => {
+    const accounts = activeAccounts(db);
+    const previous = accounts.find(item => item.platform === platform);
+    if (previous?.checkedAt > record.checkedAt) return previous;
+    saveSetting(db, 'activeAccounts', [...accounts.filter(item => item.platform !== platform), record]);
+    return record;
+  });
+}
+
+export function assertActiveAccount(db, platform, account) {
+  const current = activeAccounts(db).find(item => item.platform === platform);
+  if (current && current.account !== account) {
+    throw new Error(`当前平台账号标识为 ${current.account}，切换登录账号后先核实并用 account-save 更新`);
+  }
+}
 
 export function hasResumeDocument(resume) {
   return Boolean(resume?.content || (resume?.file && existsSync(resume.file)));
@@ -38,6 +65,7 @@ export function readProfile(db, override) {
     search: describeSearch(override ? effectivePrefs(db, override) : preferences),
     applyGrants: setting(db, 'applyGrants', []),
     replyGrants: setting(db, 'replyGrants', []),
+    activeAccounts: activeAccounts(db),
     homeConfigured: Boolean(setting(db, 'dashboardHome', null)),
     resumes,
   };

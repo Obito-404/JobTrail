@@ -17,6 +17,7 @@ import { collectBossChats } from '../.agents/skills/job-search/scripts/boss-chat
 import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
 import { insights } from '../.agents/skills/job-search/scripts/insights.mjs';
 import { dailyRoundReport, saveRoundReport } from '../.agents/skills/job-search/scripts/round-reports.mjs';
+import { saveSearchBatch } from '../.agents/skills/job-search/scripts/search-batch.mjs';
 import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
 import { saveInterview, interviewTarget } from '../.agents/skills/job-search/scripts/interviews.mjs';
 import { supplement } from '../.agents/skills/job-search/scripts/supplement.mjs';
@@ -398,7 +399,7 @@ test('本轮找岗统计核对实际条目、入库回执、去重及初筛和�
     override: { locations: ['东莞', '深圳'], platforms: ['boss', '51job'] },
   };
   const report = roundReport(directory, 'search-report', input);
-  const { exclusionReasons, ...counts } = report.total;
+  const { exclusionReasons, reviewCategories, ...counts } = report.total;
   assert.deepEqual(counts, {
     found: 13, duplicates: 3, missingId: 1, unique: 9, added: 7, existing: 1, unrecorded: 1,
     initial: { eligible: 6, review: 1, excluded: 1, already: 0, unscreened: 1 },
@@ -407,9 +408,28 @@ test('本轮找岗统计核对实际条目、入库回执、去重及初筛和�
   assert.deepEqual(Object.fromEntries(exclusionReasons.map(({ reason, count }) => [reason, count])), {
     薪资下限不足: 1, 岗位方向不符: 1,
   });
+  assert.deepEqual(reviewCategories,[{label:'薪资',count:1},{label:'地点与距离',count:1}]);
   assert.deepEqual(report.platforms.map(row => [row.platform, row.found, row.duplicates, row.final.matched]).sort(),
     [['51job', 2, 1, 1], ['boss', 11, 2, 2], ['liepin', 0, 0, 0]]);
   assert.deepEqual(readProfile(db).preferences.locations, ['东莞']);
+});
+
+test('待核实原因按岗位和分类分别计数，保留硬条件与模型的多个未确认项', t => {
+  const {db,directory}=fixture(t);
+  savePreferences(db,{locations:['东莞'],platforms:['boss'],monthlyMinCny:10000,
+    schedule:{accepted:['double_weekend'],preferred:'double_weekend'}});
+  const receipts=saveJobs(db,[{...listing,id:'both',monthlyMinCny:null,workSchedule:'unknown'},
+    {...listing,id:'schedule',workSchedule:'unknown'}, {...listing,id:'match',workSchedule:'double_weekend'}]).receipts;
+  const result=roundReport(directory,'search-report',{roundId:'review-reasons',observed:{boss:['both','schedule','match']},receipts,
+    assessments:[{platform:'boss',id:'both',status:'review',reason:'作息和薪资需确认'},
+      {platform:'boss',id:'match',status:'review',reason:'详情尚待确认',reviewCategories:['岗位匹配','公司条件']}]});
+  assert.equal(result.total.final.review,3);
+  assert.deepEqual(result.total.reviewCategories,[{label:'作息',count:2},{label:'薪资',count:1},
+    {label:'公司条件',count:1},{label:'岗位匹配',count:1}]);
+  const snapshot=readSnapshot(directory);
+  assert.deepEqual(snapshot.dailyReport.search.total.reviewCategories,result.total.reviewCategories);
+  assert.deepEqual(snapshot.workplaceJobs.find(row=>row.id==='both').searchHistory[0].reviewCategories,['作息','薪资']);
+  assert.deepEqual(snapshot.workplaceJobs.find(row=>row.id==='match').searchHistory[0].reviewCategories,['公司条件','岗位匹配']);
 });
 
 test('找新机会先检查本账号已处理、历史待确认及当前列表条件，保留可继续找的岗位', t => {
@@ -481,6 +501,24 @@ test('找新机会先检查本账号已处理、历史待确认及当前列表�
   assert.equal(snapshot.dailyReport.search.total.final.matched, 1);
   assert.equal(snapshot.workplaceJobs.find(job => job.id === matched.id).searchHistory[0].status, 'matched');
   assert.equal(snapshot.workplaceJobs.find(job => job.id === 'applied').searchHistory[0].status, 'already');
+});
+
+test('固定当前平台账号后，搜索、发送登记及默认来信跟进使用该账号', t => {
+  const { db, directory } = fixture(t);
+  saveJobs(db,[listing]);
+  for (const account of ['A','previous']) {
+    saveMessages(db,[{ ...thread, account, id: 'hr', direction: 'incoming', text: '您好' }]);
+  }
+  const active=roundReport(directory,'account-save',{platform:'boss',account:'A',label:'当前账号',
+    checkedAt:ago(0),evidence:'个人中心显示当前账号'});
+  assert.equal(active.account,'A');
+  assert.deepEqual(readProfile(db).activeAccounts,[active]);
+  assert.throws(()=>saveSearchBatch(db,{platform:'boss',account:'previous',jobs:[listing]}),/当前平台账号标识/);
+  assert.throws(()=>reserveAction(db,{...thread,account:'previous',kind:'message',operation:'reply:hr',
+    authorization:'selected',text:'回复'}),/当前平台账号标识/);
+  assert.deepEqual(roundReport(directory,'inbox',{}).map(row=>row.account),['A']);
+  const currentBatch=saveSearchBatch(db,{platform:'boss',account:'A',jobs:[listing]});
+  assert.equal(currentBatch.receipts[0].check.status,'already');
 });
 
 test('批次检查识别唯一关联的会话发信，避免把同一 HR 的其他岗位误当成已处理', t => {
@@ -589,7 +627,8 @@ test('今日汇总保存同一批次最新版本，跨批次去重并更新未�
   assert.equal(search.searchRounds, 2);
   assert.equal(search.day, completed.round.day);
   assert.deepEqual(search.search.total, { found:8, duplicates:3, missingId:1, unique:4, added:3, existing:1, unrecorded:0,
-    initial:{eligible:4,review:0,excluded:0,already:0,unscreened:0}, final:{matched:2,review:1,excluded:1,already:0,unassessed:0}, newMatched:2 });
+    initial:{eligible:4,review:0,excluded:0,already:0,unscreened:0}, final:{matched:2,review:1,excluded:1,already:0,unassessed:0}, newMatched:2,
+    reviewCategories:[{label:'其他',count:1}] });
   assert.equal(search.search.platforms.find(row=>row.platform==='boss').unique, 3);
   assert.doesNotMatch(JSON.stringify(search), /私有匹配依据|方向不符/);
   const reviewed = snapshot.workplaceJobs.find(row => row.platform === 'boss' && row.id === 'a');

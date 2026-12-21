@@ -2,6 +2,7 @@ import { choice, platformId, requiredString, stringList } from './core.mjs';
 import { listJobs } from './listings.mjs';
 import { platforms } from './platforms.mjs';
 import { jobKey } from './repair.mjs';
+import { reviewCategoryLabels, summarizeReviewCategories } from './review-reasons.mjs';
 
 function finalAssessment(screen, assessment) {
   if (!screen) return { status: 'unassessed' };
@@ -32,6 +33,7 @@ function summarize(found, missingId, rows) {
   }
   result.exclusionReasons = [...reasons].map(([reason, count]) => ({ reason, count }))
     .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason, 'zh-CN'));
+  result.reviewCategories = summarizeReviewCategories(rows);
   return result;
 }
 
@@ -84,10 +86,15 @@ export function searchGroups(db, input) {
   const checked = new Map();
   for (const assessment of assessments) {
     const key = jobKey(platformId(assessment?.platform), requiredString(assessment.id, '核对岗位 ID'));
-    checked.set(key, {
+    const result = {
       status: choice(assessment.status, ['matched', 'review', 'excluded', 'already'], '本轮匹配结果'),
       reason: requiredString(assessment.reason, '本轮匹配依据'),
-    });
+    };
+    if (result.status === 'review' && assessment.reviewCategories != null) {
+      result.reviewCategories = [...new Set(stringList(assessment.reviewCategories, '待核实原因分类')
+        .map(label => choice(label, reviewCategoryLabels, '待核实原因分类')))];
+    }
+    checked.set(key, result);
   }
 
   const groups = [];

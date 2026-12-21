@@ -8,7 +8,7 @@ import {
   openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, reserveAction, saveGrant,
   saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
 } from './store.mjs';
-import { resumeVersion, resumeVersions, restoreResume, saveCompany } from './profile.mjs';
+import { activeAccounts, resumeVersion, resumeVersions, restoreResume, saveActiveAccount, saveCompany } from './profile.mjs';
 import { saveFavorite, saveMatches } from './listings.mjs';
 import { saveThreadSettings } from './followups.mjs';
 import { repairPlan, recordSync } from './repair.mjs';
@@ -22,7 +22,7 @@ import { greetingDraft } from './greetings.mjs';
 import { interviewStatuses } from './interviews.mjs';
 
 const writers = new Set([
-  'prefs-save', 'resume-save', 'grant-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
+  'prefs-save', 'resume-save', 'grant-save', 'account-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save',
 ]);
 const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
@@ -150,15 +150,20 @@ async function main() {
       case 'sync-save': return recordSync(db, input);
       case 'repair-plan': return repairPlan(db, platform, values.account, input);
       case 'inbox':
-      case 'followups': return listPipeline(db, platform, values.account, values.job ?? [], {
-        override: input, thread: values.thread, company: values.company, includeUnlinked: command === 'inbox',
-      }).filter(t => command === 'inbox' ? t.needsReply : t.followupReady);
+      case 'followups': {
+        const standards = new Map(activeAccounts(db).map(item => [item.platform, item.account]));
+        return listPipeline(db, platform, values.account, values.job ?? [], {
+          override: input, thread: values.thread, company: values.company, includeUnlinked: command === 'inbox',
+        }).filter(t => values.account || !standards.has(t.platform) || standards.get(t.platform) === t.account)
+          .filter(t => command === 'inbox' ? t.needsReply : t.followupReady);
+      }
       case 'prefs-save': return savePreferences(db, input);
       case 'resume-save': {
         requiredString(input.content, '已确认的简历正文');
         return saveResume(db, directory, input);
       }
       case 'grant-save': return saveGrant(db, input);
+      case 'account-save': return saveActiveAccount(db, input);
       case 'jobs-save': return saveJobs(db, input);
       case 'search-batch': return saveSearchBatch(db, input);
       case 'jobs': return listJobs(db, platform, input, values.job ?? []);

@@ -120,9 +120,10 @@
       jobListItems() { return [...this.snapshot.workplaceJobs, ...(this.snapshot.activityJobs ?? [])]; },
       mapJobs() {
         if (!this.mapContext) return this.snapshot.workplaceJobs;
-        const scope = this.mapContext.scope;
+        const { scope, reviewCategory } = this.mapContext;
         return window.JobTrailJobDates.datedJobs(this.snapshot.workplaceJobs, this.mapContext).filter(job =>
-          !['matched','review','excluded','already','unassessed'].includes(scope) || job.assessment.status === scope);
+          (!['matched','review','excluded','already','unassessed'].includes(scope) || job.assessment.status === scope)
+          && (scope !== 'review' || !reviewCategory || (job.reviewCategories.length ? job.reviewCategories : ['其他']).includes(reviewCategory)));
       },
       dailyOverview() {
         const report = this.snapshot.dailyReport;
@@ -135,12 +136,16 @@
           platform, name, found: search?.found ?? null, missingId: search?.missingId ?? 0, already: search?.final.already ?? 0,
           matched: search?.final.matched ?? null,
           review: search?.final.review ?? null, excluded: search?.final.excluded ?? null, unassessed: search?.final.unassessed ?? null,
+          reviewDetail: search?.reviewCategories?.map(reason => `${reason.label} ${number.format(reason.count)}`).join(' · ') || null,
           sent: apply?.sent ?? null, contactOnly: apply?.contactOnly ?? null,
           pending: apply ? apply.pending + apply.failed + apply.unprocessed : null,
           pendingDetail: apply ? `待核实 ${number.format(apply.pending)} · 失败 ${number.format(apply.failed)} · 未处理 ${number.format(apply.unprocessed)}` : null,
         });
+        const reviewCategories = report.search.total.reviewCategories ?? [];
         return {
           hasData: hasSearch || hasApply,
+          reviewCategories,
+          multipleReviewReasons: reviewCategories.reduce((sum, category) => sum + category.count, 0) > report.search.total.final.review,
           rows: [
             ...Object.entries(this.platforms).map(([platform, name]) => overviewRow(platform, name, searches.get(platform), applications.get(platform))),
             overviewRow(null, '合计', hasSearch ? report.search.total : null, hasApply ? report.apply.total : null),
@@ -294,10 +299,10 @@
         if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
         window.scrollTo(0, 0);
       },
-      openDailyJobs(platform, scope = 'all', dateSource = 'search', applicationFilter = '') {
+      openDailyJobs(platform, scope = 'all', dateSource = 'search', applicationFilter = '', reviewCategory = '') {
         const date = this.snapshot.dailyReport?.day ?? this.snapshot.summary?.day;
         this.chooseView('jobs', scope);
-        this.jobContext = { platform: platform ?? '', dateFrom: date, dateTo: date, dateSource, applicationFilter };
+        this.jobContext = { platform: platform ?? '', dateFrom: date, dateTo: date, dateSource, applicationFilter, reviewCategory };
       },
       async reloadDashboard() {
         if (!this.connected || this.refreshing) return;
@@ -368,7 +373,7 @@
         const {query,platform,city,scope}=source;
         const listContext = map ? this.mapContext : {
           dateFrom: source.dateFrom, dateTo: source.dateTo, dateSource: source.dateSource,
-          applicationFilter: source.applicationFilter, scope,
+          applicationFilter: source.applicationFilter, reviewCategory: source.reviewCategory, scope,
         };
         const mapScope = listContext?.dateFrom || listContext?.dateTo || listContext?.applicationFilter
           || ['matched','review','excluded','already','unassessed'].includes(scope) ? 'all' : scope;

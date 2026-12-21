@@ -2,7 +2,7 @@ import { platformId, requiredString, transaction } from './core.mjs';
 import { listActions } from './history.mjs';
 import { screen, writeJobs } from './listings.mjs';
 import { locationContext } from './locations.mjs';
-import { effectivePrefs } from './profile.mjs';
+import { assertActiveAccount, effectivePrefs } from './profile.mjs';
 import { listPipeline } from './progress.mjs';
 
 function previouslyHandled(db, platform, account, ids) {
@@ -60,6 +60,7 @@ export function saveSearchBatch(db, input) {
   });
   const roundId = input.roundId == null ? null : requiredString(input.roundId, '本轮统计 ID');
   return transaction(db, () => {
+    assertActiveAccount(db, platform, account);
     const previous = roundId ? db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id=?").get(roundId) : null;
     const priorRows = previous ? JSON.parse(previous.body).find(group => group.platform === platform)?.rows ?? [] : [];
     const seen = new Set(priorRows.filter(row => row.record !== 'unrecorded').map(row => row.id));

@@ -6,16 +6,17 @@
     pending: '提交待核实', failed: '投递失败', skipped: '已跳过', already: '此前已处理', unprocessed: '计划内未处理' };
   const levels = { high: '高度匹配', medium: '部分匹配', low: '匹配度低' };
   const filters = () => ({ query: '', city:'', platform: '', untracked: false, nearest: false,
-    dateFrom: '', dateTo: '', dateSource: 'search', applicationFilter: '', limit: 20 });
+    dateFrom: '', dateTo: '', dateSource: 'search', applicationFilter: '', reviewCategory: '', limit: 20 });
   const sent = status => ['applied', 'resumeSent'].includes(status);
   const pending = status => ['pending', 'failed', 'unprocessed'].includes(status);
   const dayInRange = (date, from, to) => (!from || date >= from) && (!to || date <= to);
   const byDate = (a,b) => a.date.localeCompare(b.date);
   const priorDay = date => date ? new Date(Date.parse(date) - 86400000).toISOString().slice(0, 10) : '';
+  const reviewLabels = job => job.reviewCategories?.length ? job.reviewCategories : ['其他'];
 
   function currentAssessment(job, lastSearch) {
     if (lastSearch?.status === 'already') return lastSearch;
-    if (job.status === 'excluded' || job.status === 'review') return { status: job.status, reason: job.reasons?.join('、') };
+    if (job.status === 'excluded' || job.status === 'review') return { status: job.status, reason: job.reasons?.join('、'), reviewCategories: job.reviewCategories };
     if (job.matchStale && lastSearch?.status === 'matched') return { status: 'unassessed', reason: '当前简历或偏好已更新，匹配待重新核对' };
     if (lastSearch && lastSearch.initial === job.status) return lastSearch;
     if (job.eligible && ['high', 'medium'].includes(job.match)) return { status: 'matched', reason: job.matchReason };
@@ -77,6 +78,7 @@
       const fitReason = assessment.matchReason || (currentMatch ? job.matchReason : null);
       const matchGaps = (currentMatch ? job.matchGaps ?? [] : []).filter(reason => reason !== assessment.reason && reason !== fitReason && !otherReasons.includes(reason));
       return [{ ...job, tracked: job.tracked || assessment.status === 'already', observation, assessment, application, prior, later, otherReasons, fitReason, matchGaps, currentMatch,
+        reviewCategories: assessment.status === 'review' ? assessment.reviewCategories ?? [] : [],
         initialStatus: limited && observation ? observation.initial : job.status,
         notAppliedReason: notAppliedReason(job, assessment, application) }];
     });
@@ -119,8 +121,18 @@
           ...(this.groups.already.length || this.scope === 'already' ? { already: '此前已处理' } : {}),
           unassessed: '尚未评估', eligible: '通过初筛', favorites: '我的收藏', blocked: '已跳过' };
       },
+      reviewBreakdown() {
+        const counts = new Map();
+        for (const job of this.groups.review) {
+          for (const label of new Set(reviewLabels(job))) counts.set(label, (counts.get(label) ?? 0) + 1);
+        }
+        const items = [...counts].map(([label, count]) => ({ label, count })).sort((a,b) => b.count - a.count);
+        if (this.reviewCategory && !counts.has(this.reviewCategory)) items.push({ label: this.reviewCategory, count: 0 });
+        return items;
+      },
+      multipleReviewReasons() { return this.reviewBreakdown.reduce((sum, row) => sum + row.count, 0) > this.groups.review.length; },
       rows() {
-        const items = [...(this.groups[this.scope] ?? [])];
+        const items = (this.groups[this.scope] ?? []).filter(job => this.scope !== 'review' || !this.reviewCategory || reviewLabels(job).includes(this.reviewCategory));
         if (this.nearest) items.sort((a,b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
         else if (this.scope === 'eligible') items.sort((a,b) => Number(a.tracked) - Number(b.tracked));
         else if (this.dateLimited) items.sort((a,b) => (b.observation?.date ?? b.application?.date ?? '').localeCompare(a.observation?.date ?? a.application?.date ?? ''));
@@ -129,7 +141,7 @@
       emptyText() {
         if (!this.validDateRange) return '开始日期应早于或等于结束日期。';
         if (this.dateLimited) return '所选日期和筛选范围内暂无记录。';
-        if (this.query || this.platform || this.city || this.untracked || this.applicationFilter) return '没有符合筛选条件的岗位。';
+        if (this.query || this.platform || this.city || this.untracked || this.applicationFilter || this.reviewCategory) return '没有符合筛选条件的岗位。';
         if (this.scope === 'favorites') return '还没有收藏。在岗位旁点「收藏」，下次就能在这里找到。';
         if (this.scope === 'blocked') return '暂无因公司偏好或面试进展而跳过的岗位。';
         if (!this.jobs.length && !this.temporary) return '还没有收录岗位。对求职助手说「按我的偏好找岗位」即可开始。';
@@ -141,9 +153,10 @@
       context(value) { Object.assign(this, filters(), value, { scope: this.initial }); },
       city(){ this.limit=20; }, query() { this.limit = 20; }, platform() { this.limit = 20; }, untracked() { this.limit = 20; },
       dateFrom() { this.limit = 20; }, dateTo() { this.limit = 20; }, dateSource() { this.limit = 20; }, applicationFilter() { this.limit = 20; },
+      reviewCategory() { this.limit = 20; },
     },
     methods: {
-      select(scope) { if (this.temporary) Object.assign(this, filters()); this.scope = scope; this.limit = 20; },
+      select(scope) { if (this.temporary) Object.assign(this, filters()); this.scope = scope; this.reviewCategory = ''; this.limit = 20; },
       clearFilters() { Object.assign(this, filters()); },
       chooseDate(preset) {
         const date = preset === 'today' ? this.today : preset === 'yesterday' ? priorDay(this.today) : '';
@@ -190,8 +203,15 @@
         <p v-else-if="scope === 'eligible'" class="result-count">按所选平台和可核实的硬条件初筛。岗位方向、项目经验和文字要求还需结合简历判断。</p>
         <p v-if="scope === 'favorites'" class="result-count">可对求职助手说「帮我看收藏里有哪些岗位适合投」。收藏不会触发投递。</p>
         <p v-if="scope === 'blocked'" class="result-count">按公司偏好或面试进展跳过的岗位。</p>
+        <div v-if="scope === 'review' && reviewBreakdown.length" class="review-reasons selection-review-reasons" role="group" aria-label="待核实原因">
+          <span>待核实原因</span>
+          <button type="button" class="review-reason-chip" :aria-pressed="!reviewCategory" @click="reviewCategory=''">全部 <b>{{ groups.review.length }}</b></button>
+          <button type="button" v-for="reason in reviewBreakdown" :key="reason.label" class="review-reason-chip"
+            :aria-label="'按' + reason.label + '筛选待核实岗位'" :aria-pressed="reviewCategory === reason.label" @click="reviewCategory=reason.label">{{ reason.label }} <b>{{ reason.count }}</b></button>
+          <small v-if="multipleReviewReasons">部分岗位有多个待核实原因</small>
+        </div>
         <div v-if="!rows.length" class="empty">{{ emptyText }}
-          <button class="profile-link" v-if="query||platform||city||dateLimited||untracked||applicationFilter" type="button" @click="clearFilters">清除筛选</button>
+          <button class="profile-link" v-if="query||platform||city||dateLimited||untracked||applicationFilter||reviewCategory" type="button" @click="clearFilters">清除筛选</button>
           <button class="profile-link" v-else-if="scope === 'favorites'" type="button" @click="select('all')">去选岗位</button>
           <button class="profile-link" v-else-if="connected && !temporary" type="button" @click="$emit('profile')">调整偏好</button>
         </div>

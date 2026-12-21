@@ -90,7 +90,7 @@ test('今天用一张平台总览显示找岗和实际投递，合并待处理�
   snapshot.dailyReport.searchRounds = 1;
   snapshot.dailyReport.applyRounds = 1;
   Object.assign(snapshot.dailyReport.search.total, { found:7,duplicates:2,unique:5,
-    final:{matched:2,review:1,excluded:2,unassessed:0} });
+    final:{matched:2,review:1,excluded:2,unassessed:0},reviewCategories:[{label:'作息',count:1},{label:'薪资',count:1}] });
   Object.assign(snapshot.dailyReport.apply.total, { planned:8,applied:1,sent:1,contactOnly:1,pending:1,failed:2,unprocessed:3,planRecorded:true });
   snapshot.dailyReport.search.platforms = [{ platform:'boss', name:'BOSS直聘', ...snapshot.dailyReport.search.total }];
   snapshot.dailyReport.apply.platforms = [{ platform:'51job', name:'前程无忧', ...snapshot.dailyReport.apply.total }];
@@ -98,6 +98,7 @@ test('今天用一张平台总览显示找岗和实际投递，合并待处理�
   assert.equal(overview.rows.find(row=>row.platform==='boss').found,7);
   assert.equal(overview.rows.find(row=>row.platform==='boss').matched,2);
   assert.equal(overview.rows.find(row=>row.platform==='boss').review,1);
+  assert.equal(overview.multipleReviewReasons,true);
   assert.equal(overview.rows.find(row=>row.platform==='boss').excluded,2);
   assert.equal(overview.rows.find(row=>row.platform==='51job').sent,1);
   assert.equal(overview.rows.find(row=>row.platform==='51job').pending,6);
@@ -110,6 +111,9 @@ test('今天用一张平台总览显示找岗和实际投递，合并待处理�
   assert.match(rendered,/已发简历/);
   assert.match(rendered,/aria-label="查看BOSS直聘今日岗位"/);
   assert.match(rendered,/aria-label="BOSS直聘今日已排除岗位"/);
+  assert.match(rendered,/aria-label="查看今日作息待核实岗位"/);
+  assert.match(rendered,/aria-label="查看今日薪资待核实岗位"/);
+  assert.match(rendered,/部分岗位有多个待核实原因/);
   assert.doesNotMatch(rendered,/data-label="(?:去重后|未发简历|尚未评估)"|重复 2|未评估 0/);
   assert.doesNotMatch(rendered,/计划投递|其他今日记录|此前已处理|今日找岗统计|今日投递统计|开始找工作/);
   const incomplete = {matched:2,review:1,excluded:1,unassessed:1};
@@ -143,6 +147,9 @@ test('首页按平台和结果下钻，找岗位按搜岗日期保留历史筛�
     { ...base, id:'today', title:'本日排除的岗位', searchHistory:[{date:today,record:'existing',initial:'eligible',status:'excluded',reason:'岗位以MES开发为主'}] },
     { ...base, id:'selected', title:'本日符合的岗位', searchHistory:[{date:today,record:'added',initial:'eligible',status:'matched',reason:'具备RAG交付经验'}] },
     { ...base, id:'handled', title:'此前沟通过的岗位', searchHistory:[{date:today,record:'existing',initial:'already',status:'already',reason:'本地已有主动开聊记录'}] },
+    { ...base, id:'review-both', title:'作息和薪资未确认的岗位', searchHistory:[{date:today,record:'added',initial:'review',status:'review',reason:'作息待核实',screenReasons:['作息待核实','薪资待核实'],reviewCategories:['作息','薪资']}] },
+    { ...base, id:'review-salary', title:'仅薪资未确认的岗位', searchHistory:[{date:today,record:'added',initial:'review',status:'review',reason:'薪资待核实',reviewCategories:['薪资']}] },
+    { ...base, id:'review-location', title:'仅地点未确认的岗位', searchHistory:[{date:today,record:'added',initial:'review',status:'review',reason:'地点待核实',reviewCategories:['地点与距离']}] },
     { ...base, id:'applied', title:'本日投递的旧岗位', applicationHistory:[{date:today,status:'applied'}] },
     { ...base, platform:'51job', id:'other', title:'其他平台岗位', searchHistory:[{date:today,record:'added',initial:'eligible',status:'excluded',reason:'薪资不足'}] },
   ];
@@ -167,6 +174,13 @@ test('首页按平台和结果下钻，找岗位按搜岗日期保留历史筛�
   const handled = await renderView(snapshot,'jobs',{jobScope:context.jobScope,jobContext:context.jobContext});
   assert.match(handled,/此前沟通过的岗位.*此前已处理.*本地已有主动开聊记录/s);
   assert.doesNotMatch(handled,/本日符合的岗位|本日排除的岗位|登记已投/);
+  component.methods.openDailyJobs.call(context,'boss','review','search','','薪资');
+  const review = await renderView(snapshot,'jobs',{jobScope:context.jobScope,jobContext:context.jobContext});
+  assert.match(review,/aria-label="按薪资筛选待核实岗位"[^>]*aria-pressed="true"/);
+  assert.match(review,/作息和薪资未确认的岗位/);
+  assert.match(review,/仅薪资未确认的岗位/);
+  assert.doesNotMatch(review,/仅地点未确认的岗位|本日符合的岗位/);
+  assert.match(review,/部分岗位有多个待核实原因/);
   const applied = await renderView(snapshot,'jobs',{jobScope:'all',jobContext:{platform:'boss',dateFrom:today,dateTo:today,dateSource:'application',applicationFilter:'sent'}});
   assert.match(applied,/本日投递的旧岗位.*已投递/s);
   assert.doesNotMatch(applied,/本日符合的岗位/);
