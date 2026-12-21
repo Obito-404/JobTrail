@@ -8,7 +8,7 @@ import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs
 import { chatKey } from '../.agents/skills/job-search/scripts/messages.mjs';
 import { workplacePlaces } from '../.agents/skills/job-search/scripts/locations.mjs';
 import { buildInsights, selectJobs } from '../.agents/skills/job-search/scripts/insights.mjs';
-import { dailyRoundReport } from '../.agents/skills/job-search/scripts/round-reports.mjs';
+import { dailyJobDetails, dailyRoundReport } from '../.agents/skills/job-search/scripts/round-reports.mjs';
 import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/job-search/scripts/interviews.mjs';
 import {
   currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
@@ -71,6 +71,13 @@ export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
     favoriteAt: job.favoriteAt ?? null, blocked: job.screen.companyMode === 'blocked', interviewExcluded: job.screen.interviewExcluded,
     interviewId: job.screen.interviewId,
     status: job.screen.status, reasons: job.screen.reasons, distanceKm: job.screen.distanceKm,
+    firstSeen: job.firstSeen, lastSeen: job.lastSeen,
+    matchReason: job.matchStale ? null : proof(job.match?.reason),
+    hasMatch: Boolean(job.match),
+    matchStale: job.matchStale,
+    matchDate: Number.isFinite(Date.parse(job.match?.assessedAt)) ? day.format(new Date(job.match.assessedAt)) : null,
+    matchGaps: job.matchStale ? [] : (job.match?.gaps ?? []).map(proof),
+    platformContactHint: /继续聊|沟通中|继续沟通/.test(job.availability?.evidence || '') ? proof(job.availability.evidence) : null,
     tracked, inScope, newMatched, newEligible,
   };
 }
@@ -214,10 +221,62 @@ function buildSnapshot(db) {
 
   const platformStats = summarizePlatforms(savedJobs, records, events, latest);
   const byListing = new Map();
+  const relatedRecords = new Map();
   for (const row of records) {
     if (!row.listingId) continue;
     const id = jobKey(row.platform,row.listingId);
     if (!byListing.has(id)) byListing.set(id,row.key);
+    const related = relatedRecords.get(id) ?? [];
+    related.push(row);
+    relatedRecords.set(id, related);
+  }
+  const sources = { history: [...history.values()], actions, pipeline };
+  const workplaceJobs = selection.map(row => {
+    const id = jobKey(row.job.platform, row.job.id);
+    const related = relatedRecords.get(id) ?? [];
+    return { ...jobCard(row), places: workplacePlaces(row.job), recordKey: byListing.get(id) ?? null,
+      applicationState: related.some(item => item.applied) ? 'applied'
+        : related.some(item => item.resumeSent) ? 'resumeSent' : related.some(item => item.contacted) ? 'contactOnly' : null,
+      searchHistory: [], applicationHistory: [] };
+  });
+  const cards = new Map(workplaceJobs.map(job => [jobKey(job.platform, job.id), job]));
+  const activityJobs = [];
+  const details = dailyJobDetails(db, sources);
+  function activityCard(row, record) {
+    const id = row.id ?? 'activity-' + createHash('sha256').update(row.identity).digest('hex');
+    const key = jobKey(row.platform, id);
+    if (cards.has(key)) return cards.get(key);
+    const card = { platform: row.platform, id, title: row.title ?? record?.title ?? (row.id ? '岗位 ' + row.id : '未关联岗位'),
+      company: row.company ?? record?.company ?? '公司待核实', city: record?.city ?? null,
+      url: publicJobUrl(row.url) ?? record?.url ?? null, salary: record?.salary ?? null,
+      status: 'unknown', tracked: Boolean(record), recordKey: record?.key ?? null,
+      applicationState: record?.applied ? 'applied' : record?.resumeSent ? 'resumeSent' : record?.contacted ? 'contactOnly' : null,
+      searchHistory: [], applicationHistory: [], activityOnly: true };
+    cards.set(key, card);
+    activityJobs.push(card);
+    return card;
+  }
+  for (const row of details.search) {
+    const card = activityCard(row, null);
+    card.searchHistory.push({ date: row.date, record: row.record, initial: row.initial,
+      status: row.assessment.status, reason: proof(row.assessment.reason),
+      screenReasons: (row.screenReasons ?? []).map(proof),
+      matchReason: proof(row.matchAssessment?.reason),
+      matchAssessed: Object.hasOwn(row, 'matchAssessment') ? Boolean(row.matchAssessment) : null });
+  }
+  for (const row of details.apply) {
+    const record = row.id ? (row.account && byJob.get(key(row, row.id))) ?? relatedRecords.get(jobKey(row.platform, row.id))?.[0]
+      : row.account && row.threadId ? byThread.get(key(row, row.threadId)) : null;
+    const card = activityCard(row, record);
+    // Search rows may have a fallback card before a confirmed application supplies its identity.
+    if (card.activityOnly) {
+      card.title = row.title || record?.title || card.title;
+      card.company = row.company || record?.company || card.company;
+      card.url ||= publicJobUrl(row.url) ?? record?.url ?? null;
+      card.recordKey ||= record?.key ?? null;
+      card.tracked ||= Boolean(record);
+    }
+    card.applicationHistory.push({ date: row.date, status: row.status, reason: proof(row.reason) });
   }
   const interviews = readInterviews(db).map(({ target, targets, ...entry }) => {
     const linked = records.filter(row => row.interview?.id === entry.id);
@@ -237,11 +296,10 @@ function buildSnapshot(db) {
   return {
     generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
     platformStats, records, events, interviews: interviews.sort(compareInterviews), interviewLabels,
-    dailyReport: dailyRoundReport(db, day.format(now), { history: [...history.values()], actions, pipeline }),
+    dailyReport: dailyRoundReport(db, day.format(now), sources),
     setup: { resume: Boolean(currentResumeRow(db)), locations: !!prefs.locations.length,
       roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null || prefs.monthlyMaxCny != null, platforms: !!prefs.platforms.length },
-    workplaceJobs: selection.map(row => ({ ...jobCard(row), places: workplacePlaces(row.job),
-      recordKey: byListing.get(jobKey(row.job.platform,row.job.id)) ?? null })),
+    workplaceJobs, activityJobs,
     ...buildInsights(db, savedJobs, pipeline, actions, prefs, now, selection),
   };
 }

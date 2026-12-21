@@ -13,8 +13,9 @@
 .daily h1 small {font-size:16px;font-weight:450;margin-left:14px;letter-spacing:0}
 .daily-statistics {min-width:0;padding:17px 22px 20px;margin-bottom:var(--gap)}
 .daily-statistics .section-heading {align-items:center;margin-bottom:12px}
+.daily-report-hint {color:var(--muted);font-size:12px;font-weight:400}
 .daily-report-scroll {max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:9px}
-.daily-report-scroll table {table-layout:auto;min-width:600px;white-space:nowrap}
+.daily-report-scroll table {table-layout:auto;min-width:620px;white-space:nowrap}
 .daily-report-scroll th,.daily-report-scroll td {width:auto;vertical-align:middle;text-align:right;padding:9px 10px;overflow-wrap:normal;font-size:13px}
 .daily-report-scroll th:first-child {text-align:left;min-width:105px;padding-left:14px;position:sticky;left:0;z-index:1}
 .daily-report-scroll tbody th {background:var(--paper);color:var(--ink);font-weight:550}
@@ -23,6 +24,10 @@
 .daily-report-scroll td.important {color:var(--accent);font-weight:650}
 .daily-report-scroll td.attention {color:var(--waiting);font-weight:650}
 .daily-report-scroll td small {margin-top:2px;font-size:11px;font-weight:450}
+.daily-report-link {color:inherit;font:inherit;font-variant-numeric:inherit;padding:1px 0;border:0;background:none;cursor:pointer;text-align:inherit;min-height:24px}
+.daily-report-platform.daily-report-link {color:var(--accent);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 35%,transparent);text-underline-offset:3px}
+.daily-report-link:hover,.daily-report-link:focus-visible {color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.daily-report-link:focus-visible {outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
 .daily-report-platform {display:flex;align-items:center;gap:6px}
 .daily-report-platform::before {content:'';width:7px;height:7px;flex-shrink:0;border-radius:50%;background:var(--channel,var(--muted))}
 .daily-report-empty,.daily-report-caption {color:var(--muted);font-size:13px;line-height:1.7}
@@ -113,7 +118,7 @@
 }
 @media(max-width:760px){
   .daily-statistics {padding:14px}
-  .daily-report-scroll table {display:table;min-width:540px}
+  .daily-report-scroll table {display:table;min-width:590px}
   .daily-report-scroll thead {display:table-header-group;position:static;width:auto;height:auto;overflow:visible;clip-path:none}
   .daily-report-scroll tbody {display:table-row-group}
   .daily-report-scroll tr {display:table-row;padding:0;border-top:0}
@@ -148,7 +153,7 @@
 @media(max-width:600px){
   .daily-report-scroll table,.daily-report-scroll tbody {display:block;min-width:0;white-space:normal}
   .daily-report-scroll thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .daily-report-scroll tr {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 12px;padding:9px 11px;border-top:1px solid var(--line)}
+  .daily-report-scroll tr {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px 9px;padding:9px 11px;border-top:1px solid var(--line)}
   .daily-report-scroll tbody tr:first-child {border-top:0}
   .daily-report-scroll th:first-child {display:block;grid-column:1/-1;position:static;min-width:0;padding:0!important;border:0;text-align:left;font-size:14px}
   .daily-report-scroll td {display:block;min-width:0;text-align:left;padding:0!important;border:0;font-size:14px;white-space:nowrap}

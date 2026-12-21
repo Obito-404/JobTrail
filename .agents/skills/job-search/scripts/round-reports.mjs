@@ -43,7 +43,10 @@ function mergeSearch(groups, incoming) {
       let record = row.record;
       if (previous?.record === 'added') record = 'added';
       else if (record === 'unrecorded' && previous) record = previous.record;
-      combined.rows.set(row.id, { ...row, record });
+      // A later search can skip a job successfully handled earlier that day.
+      // Retain the actual match which led to that day's application.
+      const result = row.assessment.status === 'already' && previous?.assessment.status === 'matched' ? previous : row;
+      combined.rows.set(row.id, { ...result, record });
     }
     groups.set(group.platform, combined);
   }
@@ -76,14 +79,16 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
     jobsByThread.set(key, jobs);
   }
 
-  function merge(platform, identity, id, status) {
+  function merge(platform, identity, id, status, detail = {}) {
     if (!Object.hasOwn(platforms, platform)) return;
     const group = groups.get(platform) ?? {
       platform, name: platforms[platform].name, planned: 0, planRecorded: false, rows: new Map(),
     };
     const previous = group.rows.get(identity);
     if (!previous || outcomeRank[status] > outcomeRank[previous.status]) {
-      group.rows.set(identity, { platform, id, status });
+      group.rows.set(identity, { platform, id, status, ...detail });
+    } else if (outcomeRank[status] === outcomeRank[previous.status]) {
+      group.rows.set(identity, { ...detail, ...previous });
     }
     groups.set(platform, group);
   }
@@ -97,7 +102,10 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
     const id = event.jobId ?? (jobs?.size === 1 ? [...jobs][0] : null);
     if (!id && !event.threadId) continue;
     const identity = id ? jobIdentity(id) : JSON.stringify(['thread', event.account, event.threadId]);
-    merge(event.platform, identity, id, historyStatuses[event.kind]);
+    merge(event.platform, identity, id, historyStatuses[event.kind], {
+      account: event.account, threadId: event.threadId, company: event.company,
+      title: event.title, url: event.jobUrl,
+    });
   }
   // A locally reserved formal application has a known attempt day, even if
   // its platform outcome is still pending or was confirmed to have failed.
@@ -105,7 +113,7 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
     const action = row.body;
     if (action.kind !== 'apply' || !['pending', 'failed'].includes(row.status)
         || !['selected', 'standing'].includes(action.authorization) || actionDay(null, row.created_at) !== day) continue;
-    merge(action.platform, jobIdentity(action.target), action.target, row.status);
+    merge(action.platform, jobIdentity(action.target), action.target, row.status, { reason: row.evidence });
   }
 
   const combined = [...groups.values()];
@@ -118,16 +126,13 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
       const group = groups.get(counts.platform);
       return actual(counts, group.planned, group.planRecorded);
     }),
+    rows: combined.flatMap(group => [...group.rows.entries()].map(([identity, row]) => ({ ...row, identity }))),
   };
 }
 
 // Persisted search outcomes describe the conditions used in their own round.
 // Application targets retain the action IDs so a later confirmation updates the day.
-export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources = {}) {
-  const available = db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
-  const reports = available ? db.prepare(`
-    SELECT kind, body, updated_at FROM round_reports WHERE local_day = ? ORDER BY updated_at, rowid
-  `).all(day) : [];
+function mergeReports(reports) {
   const search = new Map();
   const targets = {};
   let searchRounds = 0;
@@ -145,12 +150,60 @@ export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources
       }
     }
   }
-  const found = summarizeSearch([...search.values()].map(group => ({ ...group, rows: [...group.rows.values()] })));
-  const applied = dailyApplications(db, normalizeTargets({ targets }), day, applyRounds,
+  return { search: [...search.values()].map(group => ({ ...group, rows: [...group.rows.values()] })),
+    targets: normalizeTargets({ targets }), searchRounds, applyRounds };
+}
+
+export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources = {}) {
+  const available = db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
+  const reports = available ? db.prepare(`
+    SELECT kind, body, updated_at FROM round_reports WHERE local_day = ? ORDER BY updated_at, rowid
+  `).all(day) : [];
+  const { search, targets, searchRounds, applyRounds } = mergeReports(reports);
+  const found = summarizeSearch(search);
+  const { rows, ...applied } = dailyApplications(db, targets, day, applyRounds,
     sources.history ?? listHistory(db, null, null, []), sources.actions ?? listActions(db, null, null, []), sources.pipeline ?? []);
   return {
     day, searchRounds, applyRounds, updatedAt: reports.at(-1)?.updated_at ?? null,
     search: { total: searchCounts(found.total), platforms: found.platforms.map(searchCounts) },
     apply: applied,
   };
+}
+
+// Keep the historical assessment made during each search day. A later change to
+// the current preference or resume must not change which rows made up that day's counts.
+export function dailyJobDetails(db, sources = {}) {
+  const available = db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
+  const reports = available ? db.prepare(`
+    SELECT kind, body, local_day, updated_at FROM round_reports ORDER BY local_day, updated_at, rowid
+  `).all() : [];
+  const history = sources.history ?? listHistory(db, null, null, []);
+  const actions = sources.actions ?? listActions(db, null, null, []);
+  const pipeline = sources.pipeline ?? [];
+  const days = new Map();
+  for (const report of reports) {
+    const rows = days.get(report.local_day) ?? [];
+    rows.push(report);
+    days.set(report.local_day, rows);
+  }
+  for (const event of history) {
+    const date = actionDay(event.eventDate, event.eventAt);
+    if (date && !days.has(date)) days.set(date, []);
+  }
+  for (const action of actions) {
+    if (action.body.kind !== 'apply' || !['pending', 'failed'].includes(action.status)) continue;
+    const date = actionDay(null, action.created_at);
+    if (date && !days.has(date)) days.set(date, []);
+  }
+  const search = [];
+  const apply = [];
+  for (const [date, rows] of [...days.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const merged = mergeReports(rows);
+    for (const group of merged.search) {
+      for (const row of group.rows) search.push({ date, platform: group.platform, ...row });
+    }
+    const result = dailyApplications(db, merged.targets, date, merged.applyRounds, history, actions, pipeline);
+    for (const row of result.rows) apply.push({ date, ...row });
+  }
+  return { search, apply };
 }

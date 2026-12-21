@@ -21,7 +21,7 @@
   const actions = { apply: '正式投递', resume_sent: '会话发简历', contact: '主动开聊', message: '发消息' };
   const results = { verified: '已确认', pending: '提交待核实', failed: '未成功' };
   const fallbackPlatforms = { '51job': '前程无忧', boss: 'BOSS 直聘', liepin: '猎聘', zhaopin: '智联招聘' };
-  const defaults = { savedJobs: 0, records: [], events: [], interviews: [], workplaceJobs: [], latest: {}, platformStats: {} };
+  const defaults = { savedJobs: 0, records: [], events: [], interviews: [], workplaceJobs: [], activityJobs: [], latest: {}, platformStats: {} };
   const filters = () => ({ query: '', platform: '', city: '', stage: '', flag: '', kind: '', result: '', order: 'recent' });
   const number = new Intl.NumberFormat('zh-CN');
   const wall = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
@@ -92,7 +92,7 @@
         view: requestedView(), drafts:{resume:false,preferences:false}, mode: 'records', filters: filters(), page: 0, pageSize: 20,
         stages, stageFilters, recordStage, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
-        fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', listingNotice: '',
+        fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', jobContext: {}, mapContext: null, listingNotice: '',
         dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
         companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '不再推荐' },
         matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低' },
@@ -117,6 +117,13 @@
         const date=this.snapshot.summary?.day||wall.format(new Date()).slice(0,10);
         return Number(date.slice(5,7))+'月'+Number(date.slice(8))+'日　周'+'日一二三四五六'[new Date(date).getUTCDay()];
       },
+      jobListItems() { return [...this.snapshot.workplaceJobs, ...(this.snapshot.activityJobs ?? [])]; },
+      mapJobs() {
+        if (!this.mapContext) return this.snapshot.workplaceJobs;
+        const scope = this.mapContext.scope;
+        return window.JobTrailJobDates.datedJobs(this.snapshot.workplaceJobs, this.mapContext).filter(job =>
+          !['matched','review','excluded','already','unassessed'].includes(scope) || job.assessment.status === scope);
+      },
       dailyOverview() {
         const report = this.snapshot.dailyReport;
         if (!report) return null;
@@ -125,8 +132,9 @@
         const hasSearch = report.searchRounds > 0;
         const hasApply = report.applyRounds > 0 || report.apply.total.outsidePlan > 0;
         const overviewRow = (platform, name, search, apply) => ({
-          platform, name, found: search?.found ?? null, unique: search?.unique ?? null,
-          duplicates: search?.duplicates ?? null, missingId: search?.missingId ?? 0, matched: search?.final.matched ?? null,
+          platform, name, found: search?.found ?? null, missingId: search?.missingId ?? 0, already: search?.final.already ?? 0,
+          matched: search?.final.matched ?? null,
+          review: search?.final.review ?? null, excluded: search?.final.excluded ?? null, unassessed: search?.final.unassessed ?? null,
           sent: apply?.sent ?? null, contactOnly: apply?.contactOnly ?? null,
           pending: apply ? apply.pending + apply.failed + apply.unprocessed : null,
           pendingDetail: apply ? `待核实 ${number.format(apply.pending)} · 失败 ${number.format(apply.failed)} · 未处理 ${number.format(apply.unprocessed)}` : null,
@@ -267,6 +275,7 @@
       readView() {
         if (location.hash === '#top') return;
         this.view = requestedView();
+        if (this.view === 'jobs') this.jobContext = {};
         if(this.view==='records'){ this.mode='records';this.filters=filters();this.fullList=false; }
         if (location.hash === '#chats') this.$refs.chats?.open();
         else {
@@ -278,11 +287,17 @@
       },
       chooseView(view, scope = 'eligible') {
         this.listingNotice = '';
-        if (view === 'jobs') this.jobScope = scope;
+        if (view === 'jobs') { this.jobScope = scope; this.jobContext = {}; }
+        if (view === 'nearby') this.mapContext = null;
         this.view = view;
         this.spotlightPlatform = '';
         if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
         window.scrollTo(0, 0);
+      },
+      openDailyJobs(platform, scope = 'all', dateSource = 'search', applicationFilter = '') {
+        const date = this.snapshot.dailyReport?.day ?? this.snapshot.summary?.day;
+        this.chooseView('jobs', scope);
+        this.jobContext = { platform: platform ?? '', dateFrom: date, dateTo: date, dateSource, applicationFilter };
       },
       async reloadDashboard() {
         if (!this.connected || this.refreshing) return;
@@ -351,10 +366,19 @@
         const map=this.view==='nearby';
         const source=map?this.$refs.map:this.$refs.jobs;
         const {query,platform,city,scope}=source;
-        this.chooseView(map?'jobs':'nearby',scope==='active'?'all':scope);
+        const listContext = map ? this.mapContext : {
+          dateFrom: source.dateFrom, dateTo: source.dateTo, dateSource: source.dateSource,
+          applicationFilter: source.applicationFilter, scope,
+        };
+        const mapScope = listContext?.dateFrom || listContext?.dateTo || listContext?.applicationFilter
+          || ['matched','review','excluded','already','unassessed'].includes(scope) ? 'all' : scope;
+        const listScope = map && scope === 'all' && listContext?.scope ? listContext.scope : scope;
+        this.chooseView(map?'jobs':'nearby',map ? (listScope==='active'?'all':listScope) : mapScope);
+        if (map) this.jobContext = { ...listContext, query, platform, city };
+        else this.mapContext = listContext;
         await this.$nextTick();
         const dest=map?this.$refs.jobs:this.$refs.map;
-        Object.assign(dest,{query,platform,city,scope:map&&scope==='active'?'all':scope});
+        Object.assign(dest,{query,platform,city,scope:map ? (listScope==='active'?'all':listScope) : mapScope});
       },
       async register(job){
         this.registration={job,date:this.snapshot.summary?.day||'',account:'',error:''};

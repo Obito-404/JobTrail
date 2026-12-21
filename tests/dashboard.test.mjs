@@ -95,9 +95,10 @@ test('今天用一张平台总览显示找岗和实际投递，合并待处理�
   snapshot.dailyReport.search.platforms = [{ platform:'boss', name:'BOSS直聘', ...snapshot.dailyReport.search.total }];
   snapshot.dailyReport.apply.platforms = [{ platform:'51job', name:'前程无忧', ...snapshot.dailyReport.apply.total }];
   const overview = loadBoard(snapshot).component.computed.dailyOverview.call({ snapshot, platforms:{boss:'BOSS直聘','51job':'前程无忧'} });
-  assert.equal(overview.rows.find(row=>row.platform==='boss').unique,5);
-  assert.equal(overview.rows.find(row=>row.platform==='boss').duplicates,2);
+  assert.equal(overview.rows.find(row=>row.platform==='boss').found,7);
   assert.equal(overview.rows.find(row=>row.platform==='boss').matched,2);
+  assert.equal(overview.rows.find(row=>row.platform==='boss').review,1);
+  assert.equal(overview.rows.find(row=>row.platform==='boss').excluded,2);
   assert.equal(overview.rows.find(row=>row.platform==='51job').sent,1);
   assert.equal(overview.rows.find(row=>row.platform==='51job').pending,6);
   assert.equal(overview.rows.at(-1).contactOnly,1);
@@ -105,10 +106,21 @@ test('今天用一张平台总览显示找岗和实际投递，合并待处理�
   assert.match(rendered,/今日求职统计/);
   assert.equal((rendered.match(/aria-label="各平台今日求职统计"/g)||[]).length,1);
   assert.match(rendered,/— 表示该项今日暂无统计记录/);
-  assert.match(rendered,/重复 2/);
   assert.match(rendered,/符合条件/);
   assert.match(rendered,/已发简历/);
+  assert.match(rendered,/aria-label="查看BOSS直聘今日岗位"/);
+  assert.match(rendered,/aria-label="BOSS直聘今日已排除岗位"/);
+  assert.doesNotMatch(rendered,/data-label="(?:去重后|未发简历|尚未评估)"|重复 2|未评估 0/);
   assert.doesNotMatch(rendered,/计划投递|其他今日记录|此前已处理|今日找岗统计|今日投递统计|开始找工作/);
+  const incomplete = {matched:2,review:1,excluded:1,unassessed:1};
+  snapshot.dailyReport.search.total.final = incomplete;
+  snapshot.dailyReport.search.platforms[0].final = incomplete;
+  const withPending = await renderView(snapshot,'progress');
+  assert.match(withPending,/aria-label="BOSS直聘今日尚未评估岗位"[^>]*>未评估 1/);
+  const withHandled = {matched:1,review:1,excluded:1,already:1,unassessed:1};
+  snapshot.dailyReport.search.total.final = withHandled;
+  snapshot.dailyReport.search.platforms[0].final = withHandled;
+  assert.match(await renderView(snapshot,'progress'),/aria-label="BOSS直聘今日此前已处理岗位"[^>]*>此前已处理 1/);
   const empty = readSnapshot(emptyDir);
   empty.savedJobs = 1;
   const emptyToday = await renderView(empty,'progress');
@@ -117,8 +129,51 @@ test('今天用一张平台总览显示找岗和实际投递，合并待处理�
   Object.assign(empty.dailyReport.apply.total,{applied:1,sent:1,outsidePlan:1,planRecorded:false});
   empty.dailyReport.apply.platforms=[{platform:'51job',name:'前程无忧',...empty.dailyReport.apply.total}];
   const historical = await renderView(empty,'progress');
-  assert.match(historical,/<td data-label="已发简历" class="important">1<\/td>/);
+  assert.match(historical,/<td data-label="已发简历" class="important"><button[^>]+>1<\/button><\/td>/);
   assert.doesNotMatch(historical,/完成一轮找岗或投递后|计划投递|其他今日记录/);
+});
+
+test('首页按平台和结果下钻，找岗位按搜岗日期保留历史筛选结论及未投递原因', async () => {
+  const snapshot = readSnapshot(emptyDir);
+  const today = snapshot.summary.day;
+  const yesterday = new Date(Date.parse(today)-86400000).toISOString().slice(0,10);
+  const base = { platform:'boss', company:'示例公司', city:'东莞', inScope:true, eligible:true, status:'eligible', salary:'12K', tracked:false, places:[] };
+  snapshot.workplaceJobs = [
+    { ...base, id:'old', title:'昨日旧记录工程师', searchHistory:[{date:yesterday,record:'added',initial:'eligible',status:'matched',reason:'符合'}] },
+    { ...base, id:'today', title:'本日排除的岗位', searchHistory:[{date:today,record:'existing',initial:'eligible',status:'excluded',reason:'岗位以MES开发为主'}] },
+    { ...base, id:'selected', title:'本日符合的岗位', searchHistory:[{date:today,record:'added',initial:'eligible',status:'matched',reason:'具备RAG交付经验'}] },
+    { ...base, id:'handled', title:'此前沟通过的岗位', searchHistory:[{date:today,record:'existing',initial:'already',status:'already',reason:'本地已有主动开聊记录'}] },
+    { ...base, id:'applied', title:'本日投递的旧岗位', applicationHistory:[{date:today,status:'applied'}] },
+    { ...base, platform:'51job', id:'other', title:'其他平台岗位', searchHistory:[{date:today,record:'added',initial:'eligible',status:'excluded',reason:'薪资不足'}] },
+  ];
+  snapshot.savedJobs = snapshot.workplaceJobs.length;
+  const { component } = loadBoard(snapshot);
+  const context = { snapshot, chooseView(view, scope) { this.view=view; this.jobScope=scope; } };
+  component.methods.openDailyJobs.call(context,'boss','excluded');
+  assert.equal(context.view,'jobs');
+  assert.equal(context.jobScope,'excluded');
+  assert.equal(context.jobContext.platform,'boss');
+  assert.equal(context.jobContext.dateFrom,today);
+  const html = await renderView(snapshot,'jobs',{jobScope:context.jobScope,jobContext:context.jobContext});
+  assert.match(html,/本日排除的岗位/);
+  assert.match(html,/岗位以MES开发为主/);
+  assert.match(html,/再次搜到/);
+  assert.match(html,/筛选排除/);
+  assert.doesNotMatch(html,/本日符合的岗位|其他平台岗位|昨日旧记录工程师/);
+  const matched = await renderView(snapshot,'jobs',{jobScope:'matched',jobContext:{platform:'boss',dateFrom:today,dateTo:today}});
+  assert.match(matched,/本日符合的岗位.*尚未选择投递/s);
+  assert.doesNotMatch(matched,/本日排除的岗位|此前沟通过的岗位/);
+  component.methods.openDailyJobs.call(context,'boss','already');
+  const handled = await renderView(snapshot,'jobs',{jobScope:context.jobScope,jobContext:context.jobContext});
+  assert.match(handled,/此前沟通过的岗位.*此前已处理.*本地已有主动开聊记录/s);
+  assert.doesNotMatch(handled,/本日符合的岗位|本日排除的岗位|登记已投/);
+  const applied = await renderView(snapshot,'jobs',{jobScope:'all',jobContext:{platform:'boss',dateFrom:today,dateTo:today,dateSource:'application',applicationFilter:'sent'}});
+  assert.match(applied,/本日投递的旧岗位.*已投递/s);
+  assert.doesNotMatch(applied,/本日符合的岗位/);
+  const range = await renderView(snapshot,'jobs',{jobScope:'all',jobContext:{platform:'boss',dateFrom:yesterday,dateTo:today}});
+  assert.match(range,/昨日旧记录工程师/);
+  assert.match(range,/本日符合的岗位/);
+  assert.doesNotMatch(range,/本日投递的旧岗位/);
 });
 
 test('简历只用一个富文本编辑区，旧标题、加粗和列表可无损保存，分页不改选中文字',()=>{

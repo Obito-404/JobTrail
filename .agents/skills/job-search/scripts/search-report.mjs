@@ -1,4 +1,4 @@
-import { choice, platformId, requiredString } from './core.mjs';
+import { choice, platformId, requiredString, stringList } from './core.mjs';
 import { listJobs } from './listings.mjs';
 import { platforms } from './platforms.mjs';
 import { jobKey } from './repair.mjs';
@@ -15,8 +15,8 @@ function summarize(found, missingId, rows) {
   const result = {
     found, duplicates: found - missingId - rows.length, missingId, unique: rows.length,
     added: 0, existing: 0, unrecorded: 0,
-    initial: { eligible: 0, review: 0, excluded: 0, unscreened: 0 },
-    final: { matched: 0, review: 0, excluded: 0, unassessed: 0 },
+    initial: { eligible: 0, review: 0, excluded: 0, already: 0, unscreened: 0 },
+    final: { matched: 0, review: 0, excluded: 0, already: 0, unassessed: 0 },
     newMatched: 0,
   };
   const reasons = new Map();
@@ -35,8 +35,32 @@ function summarize(found, missingId, rows) {
   return result;
 }
 
-// Search observations include every list occurrence. Save receipts can include
-// later detail updates, so they only establish the local recording status.
+function batchCheck(value) {
+  if (value == null) return null;
+  const status = choice(value.status, ['already', 'pending', 'excluded', 'detail', 'repeat'], '本地检查结果');
+  if (status === 'repeat') return null;
+  if (status === 'already' || status === 'pending') return { status, reason: requiredString(value.reason, '此前处理依据') };
+  return { status, initial: choice(value.initial, ['eligible', 'review', 'excluded'], '列表初筛结果'),
+    reasons: stringList(value.reasons, '初筛依据') };
+}
+
+function searchOutcome(job, check, assessment) {
+  if (!job) return { initial: 'unscreened', assessment: { status: 'unassessed' }, screenReasons: [], matchAssessment: null };
+  const initial = check?.status === 'already' ? 'already' : check?.status === 'pending' ? 'review' : check?.initial ?? job.screen.status;
+  if (check?.status === 'already' || assessment?.status === 'already') {
+    return { initial, assessment: { status: 'already', reason: check?.status === 'already' ? check.reason : assessment.reason },
+      screenReasons: [], matchAssessment: null };
+  }
+  if (check?.status === 'pending') {
+    return { initial, assessment: { status: 'review', reason: check.reason }, screenReasons: [check.reason], matchAssessment: null };
+  }
+  // Until the detail is assessed, the list check is the actual screening result.
+  const screen = !assessment && check ? { status: check.initial, reasons: check.reasons } : job.screen;
+  return { initial, assessment: finalAssessment(screen, assessment), screenReasons: screen.reasons, matchAssessment: assessment ?? null };
+}
+
+// Keep the list check from collection time. Later detail saves or a successful
+// submission in the same round must not turn that observation into an old job.
 export function searchGroups(db, input) {
   const { observed, receipts, assessments = [], override = {} } = input ?? {};
   if (!observed || typeof observed !== 'object' || Array.isArray(observed)) {
@@ -51,14 +75,17 @@ export function searchGroups(db, input) {
   for (const receipt of receipts) {
     const key = jobKey(platformId(receipt?.platform), requiredString(receipt.id, '入库岗位 ID'));
     const wasNew = choice(receipt.wasNew, [true, false], '本轮是否新收录');
-    recorded.set(key, recorded.get(key) === true || wasNew);
+    const previous = recorded.get(key);
+    const check = batchCheck(receipt.check);
+    recorded.set(key, { wasNew: previous?.wasNew === true || wasNew,
+      check: previous?.check?.status === 'pending' ? check ?? previous.check : previous?.check ?? check });
   }
 
   const checked = new Map();
   for (const assessment of assessments) {
     const key = jobKey(platformId(assessment?.platform), requiredString(assessment.id, '核对岗位 ID'));
     checked.set(key, {
-      status: choice(assessment.status, ['matched', 'review', 'excluded'], '本轮匹配结果'),
+      status: choice(assessment.status, ['matched', 'review', 'excluded', 'already'], '本轮匹配结果'),
       reason: requiredString(assessment.reason, '本轮匹配依据'),
     });
   }
@@ -74,8 +101,9 @@ export function searchGroups(db, input) {
     const rows = unique.map(id => {
       const key = jobKey(platform, id);
       const job = recorded.has(key) ? stored.get(id) : null;
-      const record = job ? (recorded.get(key) ? 'added' : 'existing') : 'unrecorded';
-      return { id, record, initial: job?.screen.status ?? 'unscreened', assessment: finalAssessment(job?.screen, checked.get(key)) };
+      const receipt = recorded.get(key);
+      const record = job ? (receipt.wasNew ? 'added' : 'existing') : 'unrecorded';
+      return { id, record, ...searchOutcome(job, receipt?.check, checked.get(key)) };
     });
     groups.push({ platform, name, found: occurrences.length, missingId: occurrences.length - ids.length, rows });
   }

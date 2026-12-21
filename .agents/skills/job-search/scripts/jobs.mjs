@@ -14,6 +14,7 @@ import { saveThreadSettings } from './followups.mjs';
 import { repairPlan, recordSync } from './repair.mjs';
 import { insights, previewSelection } from './insights.mjs';
 import { searchReport } from './search-report.mjs';
+import { saveSearchBatch } from './search-batch.mjs';
 import { applyReport } from './apply-report.mjs';
 import { saveRoundReport } from './round-reports.mjs';
 import { chats, saveChat } from './chats.mjs';
@@ -21,7 +22,7 @@ import { greetingDraft } from './greetings.mjs';
 import { interviewStatuses } from './interviews.mjs';
 
 const writers = new Set([
-  'prefs-save', 'resume-save', 'grant-save', 'jobs-save', 'reserve', 'finish', 'history-save', 'messages-save',
+  'prefs-save', 'resume-save', 'grant-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save',
 ]);
 const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
@@ -159,6 +160,7 @@ async function main() {
       }
       case 'grant-save': return saveGrant(db, input);
       case 'jobs-save': return saveJobs(db, input);
+      case 'search-batch': return saveSearchBatch(db, input);
       case 'jobs': return listJobs(db, platform, input, values.job ?? []);
       case 'reserve': return reserveAction(db, input);
       case 'finish': return finishAction(db, input);

@@ -1,0 +1,86 @@
+import { platformId, requiredString, transaction } from './core.mjs';
+import { listActions } from './history.mjs';
+import { screen, writeJobs } from './listings.mjs';
+import { locationContext } from './locations.mjs';
+import { effectivePrefs } from './profile.mjs';
+import { listPipeline } from './progress.mjs';
+
+function previouslyHandled(db, platform, account, ids) {
+  const results = new Map();
+  function record(id, status, reason) {
+    if (id && (!results.has(id) || results.get(id).status === 'pending' && status === 'already')) {
+      results.set(id, { status, reason });
+    }
+  }
+  for (const row of listPipeline(db, platform, account, ids, { includeUnlinked: true })) {
+    const hasProgress = row.hasConversation || row.readWithoutReply || row.interview
+      || ['talking', 'interview', 'rejected'].includes(row.stage);
+    const reason = row.applied ? '本地已有正式投递记录' : row.resumeSent ? '本地已有发简历记录'
+      : row.contacted ? '本地已有主动开聊记录' : hasProgress ? '本地已有会话或求职进展' : null;
+    if (reason) record(row.jobId, 'already', reason);
+    else if (row.pendingMessage) record(row.jobId, 'pending', '此前发信结果待核实');
+  }
+  const reasons = { apply: '本地已有正式投递记录', resume_sent: '本地已有发简历记录',
+    contact: '本地已有主动开聊记录', message: '本地已有发信记录' };
+  for (const row of listActions(db, platform, account, ids)) {
+    const action = row.body;
+    const id = action.kind === 'apply' ? action.target : action.jobId;
+    if (row.status === 'verified' && reasons[action.kind]) record(id, 'already', reasons[action.kind]);
+    else if (row.status === 'pending') record(id, 'pending', '此前提交或发信结果待核实');
+  }
+  return results;
+}
+
+// List fields can change since the last detail read. Missing list information
+// is a reason to inspect the remaining candidate, rather than use stale fields
+// to dismiss it. Verified employer identity remains useful for company rules.
+function screenListing(stored, observed, prefs, context) {
+  const visible = { platform: stored.platform, id: stored.id, company: stored.company,
+    companyProfile: stored.companyProfile };
+  for (const field of ['location', 'district', 'address', 'workplaceCoordinates', 'monthlyMinCny',
+    'education', 'companySize', 'workSchedule', 'doubleWeekend', 'availability', 'description']) {
+    if (Object.hasOwn(observed, field)) visible[field] = stored[field];
+  }
+  const fit = screen(visible, prefs, undefined, context);
+  return { status: fit.status === 'excluded' ? 'excluded' : 'detail',
+    initial: fit.status, reasons: fit.reasons, reason: fit.reasons[0] ?? null };
+}
+
+// One collection batch commits the list observations and their local decisions
+// together. Detail updates continue to use the ordinary jobs-save command.
+export function saveSearchBatch(db, input) {
+  const platform = platformId(input?.platform);
+  const account = requiredString(input.account, '已核对的平台账号标识');
+  const override = input.override ?? {};
+  if (!override || typeof override !== 'object' || Array.isArray(override)) throw new Error('本轮条件应为对象');
+  if (!Array.isArray(input.jobs)) throw new Error('提供本批搜到的岗位列表');
+  const batch = input.jobs.map(job => {
+    if (job?.platform != null && job.platform !== platform) throw new Error('一批岗位须来自同一平台');
+    return { ...job, platform, id: requiredString(job?.id, '平台岗位 ID') };
+  });
+  const roundId = input.roundId == null ? null : requiredString(input.roundId, '本轮统计 ID');
+  return transaction(db, () => {
+    const previous = roundId ? db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id=?").get(roundId) : null;
+    const priorRows = previous ? JSON.parse(previous.body).find(group => group.platform === platform)?.rows ?? [] : [];
+    const seen = new Set(priorRows.filter(row => row.record !== 'unrecorded').map(row => row.id));
+    const observed = new Map();
+    for (const job of batch) observed.set(job.id, { ...observed.get(job.id), ...job });
+    const ids = [...observed.keys()].filter(id => !seen.has(id));
+    const prefs = effectivePrefs(db, override);
+    if (prefs.unknownDistance === 'exclude') prefs.unknownDistance = 'review';
+    const result = writeJobs(db, batch);
+    const checks = ids.length ? previouslyHandled(db, platform, account, ids) : new Map();
+    const lookup = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
+    const context = locationContext(db);
+    for (const id of ids) {
+      if (!checks.has(id)) checks.set(id, screenListing(JSON.parse(lookup.get(platform, id).body), observed.get(id), prefs, context));
+    }
+    const detailIds = ids.filter(id => checks.get(id).status === 'detail');
+    const receipts = result.receipts.map(receipt => {
+      const check = seen.has(receipt.id) ? { status: 'repeat', reason: '本轮已收录' } : checks.get(receipt.id);
+      seen.add(receipt.id);
+      return { ...receipt, check };
+    });
+    return { ...result, receipts, detailIds };
+  });
+}

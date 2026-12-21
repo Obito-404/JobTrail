@@ -71,6 +71,10 @@ function mergeWorkplaceCoordinates(job, previous, observed) {
 }
 
 export function saveJobs(db, inputs) {
+  return transaction(db, () => writeJobs(db, inputs));
+}
+
+export function writeJobs(db, inputs) {
   if (!Array.isArray(inputs)) throw new Error('岗位输入应为列表');
   const lookup = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?');
   const write = db.prepare(`
@@ -78,86 +82,84 @@ export function saveJobs(db, inputs) {
     ON CONFLICT(platform, job_id) DO UPDATE SET body = excluded.body, last_seen = excluded.last_seen
   `);
 
-  return transaction(db, () => {
-    let added = 0;
-    const changed = [];
-    const receipts = [];
-    const now = new Date().toISOString();
-    for (const input of inputs) {
-      const platform = platformId(input.platform);
-      const id = requiredString(input.id, '平台岗位 ID');
-      const existing = lookup.get(platform, id);
-      const stored = existing ? JSON.parse(existing.body) : {};
-      const profile = normalizeCompanyProfile(input.companyProfile);
-      const storedId = stored.companyProfile?.id;
-      const nextCompany = input.company === undefined ? stored.company : requiredString(input.company, '公司名称');
-      const sameEmployer = storedId && profile?.id ? storedId === profile.id : stored.company === nextCompany;
-      const previous = sameEmployer ? stored : {};
-      const job = { ...previous, ...input, platform, id };
-      // A refresh or repair must not masquerade as a new match assessment.
-      for (const key of ['firstSeen', 'lastSeen', 'screen', 'match', 'matchStale', 'favoriteAt']) delete job[key];
-      if (previous.match) job.match = previous.match;
-      if (previous.favoriteAt) job.favoriteAt = previous.favoriteAt;
-      if (input.availability !== undefined) {
-        const info = input.availability;
-        const observed = {
-          status: choice(info?.status, ['open', 'closed', 'unknown'], '岗位有效性'),
-          checkedAt: timestamp(info.checkedAt, '岗位核实时间'),
-          evidence: requiredString(info.evidence, '岗位有效性凭据'),
-        };
-        job.availability = previous.availability?.checkedAt > observed.checkedAt ? previous.availability : observed;
-      }
-      if (input.description !== undefined || input.detailCheckedAt) {
-        job.detailCheckedAt = input.detailCheckedAt ? timestamp(input.detailCheckedAt, '详情核对时间') : now;
-      }
-      if (input.workplaceCoordinates?.length) job.coordinatesCheckedAt = now;
-      if (profile && Object.keys(profile).length) job.companyCheckedAt = now;
-      job.title = requiredString(job.title, '岗位名称');
-      job.company = requiredString(job.company, '公司名称');
-      if (input.url != null) job.url = requiredWebUrl(input.url, '岗位原文链接');
-      job.monthlyMinCny = nonnegativeInteger(job.monthlyMinCny ?? null, 'monthlyMinCny');
-      job.doubleWeekend = choice(job.doubleWeekend ?? 'unknown', ['yes', 'no', 'unknown'], '岗位双休状态');
-      if (Object.hasOwn(input, 'workSchedule')) {
-        job.workSchedule = choice(input.workSchedule ?? 'unknown', [...Object.keys(workScheduleLabels), 'unknown'], '岗位作息');
-        job.doubleWeekend = job.workSchedule === 'unknown' ? 'unknown' : job.workSchedule === 'double_weekend' ? 'yes' : 'no';
-      } else if (input.doubleWeekend === 'yes') {
-        job.workSchedule = 'double_weekend';
-      } else if (input.doubleWeekend === 'no' && job.workSchedule === 'double_weekend') {
-        delete job.workSchedule;
-      }
-      if (Object.hasOwn(input, 'education')) job.education = jobEducation(input.education);
-      if (Object.hasOwn(input, 'companySize')) job.companySize = employeeRange(input.companySize);
-      if (Object.hasOwn(input, 'address')) {
-        const addresses = typeof input.address === 'string' ? [input.address] : input.address ?? [];
-        job.address = stringList(addresses, '岗位工作地址');
-      }
-      if (Object.hasOwn(job, 'workplaceCoordinates')) {
-        const points = mergeWorkplaceCoordinates(job, previous, input.workplaceCoordinates);
-        if (points.length) job.workplaceCoordinates = points;
-        else {
-          delete job.workplaceCoordinates;
-          delete job.coordinatesCheckedAt;
-        }
-      }
-      if (profile) {
-        job.companyProfile = { ...previous.companyProfile, ...profile };
-        if (profile.sourceUrls) {
-          const savedSources = previous.companyProfile?.sourceUrls ?? [];
-          job.companyProfile.sourceUrls = [...new Set([...savedSources, ...profile.sourceUrls])];
-        }
-      }
-      const body = JSON.stringify(job);
-      write.run(platform, id, body, now, now);
-      receipts.push({ platform, id, wasNew: !existing });
-      if (!existing) {
-        added += 1;
-        changed.push({ platform, id, change: 'new' });
-      } else if (body !== existing.body) {
-        changed.push({ platform, id, change: 'updated' });
+  let added = 0;
+  const changed = [];
+  const receipts = [];
+  const now = new Date().toISOString();
+  for (const input of inputs) {
+    const platform = platformId(input.platform);
+    const id = requiredString(input.id, '平台岗位 ID');
+    const existing = lookup.get(platform, id);
+    const stored = existing ? JSON.parse(existing.body) : {};
+    const profile = normalizeCompanyProfile(input.companyProfile);
+    const storedId = stored.companyProfile?.id;
+    const nextCompany = input.company === undefined ? stored.company : requiredString(input.company, '公司名称');
+    const sameEmployer = storedId && profile?.id ? storedId === profile.id : stored.company === nextCompany;
+    const previous = sameEmployer ? stored : {};
+    const job = { ...previous, ...input, platform, id };
+    // A refresh or repair must not masquerade as a new match assessment.
+    for (const key of ['firstSeen', 'lastSeen', 'screen', 'match', 'matchStale', 'favoriteAt']) delete job[key];
+    if (previous.match) job.match = previous.match;
+    if (previous.favoriteAt) job.favoriteAt = previous.favoriteAt;
+    if (input.availability !== undefined) {
+      const info = input.availability;
+      const observed = {
+        status: choice(info?.status, ['open', 'closed', 'unknown'], '岗位有效性'),
+        checkedAt: timestamp(info.checkedAt, '岗位核实时间'),
+        evidence: requiredString(info.evidence, '岗位有效性凭据'),
+      };
+      job.availability = previous.availability?.checkedAt > observed.checkedAt ? previous.availability : observed;
+    }
+    if (input.description !== undefined || input.detailCheckedAt) {
+      job.detailCheckedAt = input.detailCheckedAt ? timestamp(input.detailCheckedAt, '详情核对时间') : now;
+    }
+    if (input.workplaceCoordinates?.length) job.coordinatesCheckedAt = now;
+    if (profile && Object.keys(profile).length) job.companyCheckedAt = now;
+    job.title = requiredString(job.title, '岗位名称');
+    job.company = requiredString(job.company, '公司名称');
+    if (input.url != null) job.url = requiredWebUrl(input.url, '岗位原文链接');
+    job.monthlyMinCny = nonnegativeInteger(job.monthlyMinCny ?? null, 'monthlyMinCny');
+    job.doubleWeekend = choice(job.doubleWeekend ?? 'unknown', ['yes', 'no', 'unknown'], '岗位双休状态');
+    if (Object.hasOwn(input, 'workSchedule')) {
+      job.workSchedule = choice(input.workSchedule ?? 'unknown', [...Object.keys(workScheduleLabels), 'unknown'], '岗位作息');
+      job.doubleWeekend = job.workSchedule === 'unknown' ? 'unknown' : job.workSchedule === 'double_weekend' ? 'yes' : 'no';
+    } else if (input.doubleWeekend === 'yes') {
+      job.workSchedule = 'double_weekend';
+    } else if (input.doubleWeekend === 'no' && job.workSchedule === 'double_weekend') {
+      delete job.workSchedule;
+    }
+    if (Object.hasOwn(input, 'education')) job.education = jobEducation(input.education);
+    if (Object.hasOwn(input, 'companySize')) job.companySize = employeeRange(input.companySize);
+    if (Object.hasOwn(input, 'address')) {
+      const addresses = typeof input.address === 'string' ? [input.address] : input.address ?? [];
+      job.address = stringList(addresses, '岗位工作地址');
+    }
+    if (Object.hasOwn(job, 'workplaceCoordinates')) {
+      const points = mergeWorkplaceCoordinates(job, previous, input.workplaceCoordinates);
+      if (points.length) job.workplaceCoordinates = points;
+      else {
+        delete job.workplaceCoordinates;
+        delete job.coordinatesCheckedAt;
       }
     }
-    return { seen: inputs.length, added, changed, receipts };
-  });
+    if (profile) {
+      job.companyProfile = { ...previous.companyProfile, ...profile };
+      if (profile.sourceUrls) {
+        const savedSources = previous.companyProfile?.sourceUrls ?? [];
+        job.companyProfile.sourceUrls = [...new Set([...savedSources, ...profile.sourceUrls])];
+      }
+    }
+    const body = JSON.stringify(job);
+    write.run(platform, id, body, now, now);
+    receipts.push({ platform, id, wasNew: !existing });
+    if (!existing) {
+      added += 1;
+      changed.push({ platform, id, change: 'new' });
+    } else if (body !== existing.body) {
+      changed.push({ platform, id, change: 'updated' });
+    }
+  }
+  return { seen: inputs.length, added, changed, receipts };
 }
 
 // A personal bookmark is independent of collection dates and application history.

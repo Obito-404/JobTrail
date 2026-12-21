@@ -190,8 +190,13 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
       ? webUrl(threadLookup.get(entry.platform, entry.account, entry.threadId)?.url) : null);
     const interview = interviews.get(interviewTarget(entry)) ?? (threadCounts.get(threadKey(entry)) === 1
       ? interviews.get(interviewTarget({ ...entry, jobId: null })) : null);
+    const conversation = entry.threadId ? threads.get(threadKey(entry)) : null;
+    const uniquelyLinked = conversation && threadCounts.get(threadKey(entry)) === 1
+      && (!conversation.jobs.size || conversation.jobs.size === 1 && conversation.jobs.has(entry.jobId));
+    const hasConversation = Boolean(uniquelyLinked && (conversation.messages.length
+      || conversation.actions.some(action => action.status === 'verified')));
     results.push({
-      ...identity, ...metadata, threadUrl,
+      ...identity, ...metadata, threadUrl, hasConversation,
       interview: interview ? { id: interview.id, status: interview.status, round: interview.rounds.length,
         updatedAt: interview.updatedAt,
         hadOffer: [interview.status, ...(interview.history ?? []).map(event => event.status)]

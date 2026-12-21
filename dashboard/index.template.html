@@ -110,10 +110,11 @@
           </div>
         </div>
         <p v-if="listingNotice" class="profile-saved" role="status">{{ listingNotice }}</p>
-        <job-list v-if="view==='jobs'" ref="jobs" :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected" :busy="saving" :initial="jobScope"
+        <job-list v-if="view==='jobs'" ref="jobs" :jobs="jobListItems" :platforms="platforms" :connected="connected" :busy="saving" :initial="jobScope"
+          :context="jobContext" :today="snapshot.summary?.day"
           @change="changeListing" @profile="chooseView('preferences')" @track="openListing" @applied="register"
           @interview="id => openInterviews(snapshot.interviews.find(row => row.id === id))"></job-list>
-        <nearby-panel v-else ref="map" :jobs="snapshot.workplaceJobs" :platforms="platforms" :connected="connected"
+        <nearby-panel v-else ref="map" :jobs="mapJobs" :platforms="platforms" :connected="connected"
           :busy="saving" @change="changeListing" @location-change="reloadDashboard"></nearby-panel>
       </section>
       <section v-else-if="view === 'analysis'" class="analysis">
@@ -271,7 +272,7 @@
           <div><h1>今天 <small>{{ todayLabel }}</small></h1>
             <p>本地快照 {{localStamp}}　同步平台消息请对求职助手说「查进展」。</p>
           </div>
-          <button type="button" class="button" @click="chooseView('jobs')">去找岗位 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button>
+          <button type="button" class="button" @click="snapshot.dailyReport?.searchRounds ? openDailyJobs(null) : chooseView('jobs')">去找岗位 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button>
         </div>
         <div v-if="connected && missingSetup.length" class="home-band setup-hint">
           <p>补充{{ missingSetup.join('、') }}后，可按偏好筛选岗位。</p>
@@ -280,23 +281,27 @@
         <section v-if="dailyOverview" class="panel daily-statistics" aria-label="今日求职统计">
           <div class="section-heading">
             <h2>今日求职统计</h2>
+            <small class="daily-report-hint">点击平台或数字查看岗位明细</small>
           </div>
           <p v-if="!dailyOverview.hasData" class="daily-report-empty">完成一轮找岗或投递后，这里会显示各平台的今日结果。</p>
           <div class="daily-report-scroll">
             <table aria-label="各平台今日求职统计">
               <thead><tr>
-                <th scope="col">平台</th><th scope="col">搜到</th><th scope="col">去重后</th><th scope="col">符合条件</th>
+                <th scope="col">平台</th><th scope="col">搜到</th><th scope="col">符合条件</th>
+                <th scope="col">待核实</th><th scope="col">已排除</th>
                 <th scope="col">已发简历</th><th scope="col">仅沟通</th><th scope="col" title="待核实、失败和尚未处理的岗位">待处理</th>
               </tr></thead>
               <tbody>
                 <tr v-for="row in dailyOverview.rows" :key="row.platform || 'total'" :class="{ 'total-row': !row.platform }">
-                  <th scope="row"><span :class="row.platform ? ['daily-report-platform', row.platform] : null">{{ row.name }}</span></th>
-                  <td data-label="搜到">{{ row.found == null ? '—' : number(row.found) }}<small v-if="row.missingId">待识别 {{ number(row.missingId) }}</small></td>
-                  <td data-label="去重后">{{ row.unique == null ? '—' : number(row.unique) }}<small v-if="row.duplicates != null">重复 {{ number(row.duplicates) }}</small></td>
-                  <td data-label="符合条件" class="important">{{ row.matched == null ? '—' : number(row.matched) }}</td>
-                  <td data-label="已发简历" class="important">{{ row.sent == null ? '—' : number(row.sent) }}</td>
-                  <td data-label="仅沟通">{{ row.contactOnly == null ? '—' : number(row.contactOnly) }}</td>
-                  <td data-label="待处理" :class="{ attention: row.pending > 0 }" :title="row.pendingDetail">{{ row.pending == null ? '—' : number(row.pending) }}</td>
+                  <th scope="row"><button type="button" class="daily-report-link" :class="row.platform ? ['daily-report-platform', row.platform] : null"
+                    :aria-label="'查看' + row.name + '今日岗位'" @click="openDailyJobs(row.platform, 'all', row.found == null && row.sent != null ? 'application' : 'search')">{{ row.name }}</button></th>
+                  <td data-label="搜到"><button v-if="row.found != null" type="button" class="daily-report-link" :aria-label="row.name + '今日搜到岗位'" title="查看今日岗位明细" @click="openDailyJobs(row.platform)">{{ number(row.found) }}</button><span v-else>—</span><small v-if="row.already > 0"><button type="button" class="daily-report-link" :aria-label="row.name + '今日此前已处理岗位'" title="本轮因已有投递或沟通记录而跳过的岗位" @click="openDailyJobs(row.platform, 'already')">此前已处理 {{ number(row.already) }}</button></small><small v-if="row.missingId">待识别 {{ number(row.missingId) }}</small></td>
+                  <td data-label="符合条件" class="important"><button v-if="row.matched != null" type="button" class="daily-report-link" :aria-label="row.name + '今日符合条件岗位'" @click="openDailyJobs(row.platform, 'matched')">{{ number(row.matched) }}</button><span v-else>—</span></td>
+                  <td data-label="待核实"><button v-if="row.review != null" type="button" class="daily-report-link" :aria-label="row.name + '今日待核实岗位'" @click="openDailyJobs(row.platform, 'review')">{{ number(row.review) }}</button><span v-else>—</span><small v-if="row.unassessed > 0"><button type="button" class="daily-report-link" :aria-label="row.name + '今日尚未评估岗位'" @click="openDailyJobs(row.platform, 'unassessed')">未评估 {{ number(row.unassessed) }}</button></small></td>
+                  <td data-label="已排除"><button v-if="row.excluded != null" type="button" class="daily-report-link" :aria-label="row.name + '今日已排除岗位'" @click="openDailyJobs(row.platform, 'excluded')">{{ number(row.excluded) }}</button><span v-else>—</span></td>
+                  <td data-label="已发简历" class="important"><button v-if="row.sent != null" type="button" class="daily-report-link" :aria-label="row.name + '今日已发简历岗位'" @click="openDailyJobs(row.platform, 'all', 'application', 'sent')">{{ number(row.sent) }}</button><span v-else>—</span></td>
+                  <td data-label="仅沟通"><button v-if="row.contactOnly != null" type="button" class="daily-report-link" :aria-label="row.name + '今日仅沟通岗位'" @click="openDailyJobs(row.platform, 'all', 'application', 'contactOnly')">{{ number(row.contactOnly) }}</button><span v-else>—</span></td>
+                  <td data-label="待处理" :class="{ attention: row.pending > 0 }" :title="row.pendingDetail"><button v-if="row.pending != null" type="button" class="daily-report-link" :aria-label="row.name + '今日待处理投递'" @click="openDailyJobs(row.platform, 'all', 'application', 'pending')">{{ number(row.pending) }}</button><span v-else>—</span></td>
                 </tr>
               </tbody>
             </table>
