@@ -554,3 +554,31 @@ test('薪酬可单设上限或双边界，试算和网页保存遵守同一套�
   assert.ok(updated.jobs.find(job=>job.id==='high').reasons.includes('岗位月薪起点超出上限'));
   assert.equal(savePreferences(db,{monthlyMinCny:0}).monthlyMaxCny,null);
 });
+
+test('公司规模可多选非连续区间，网页保存、试算及 Skill 使用同一规则', async t => {
+  const {db,directory}=fixture(t);
+  const {get,post,send}=await http(t,directory);
+  savePreferences(db,{platforms:['boss']});
+  saveJobs(db,[
+    {...listing,id:'small',companySize:{minEmployees:0,maxEmployees:20}},
+    {...listing,id:'gap',companySize:{minEmployees:50,maxEmployees:99}},
+    {...listing,id:'medium',companySize:{minEmployees:100,maxEmployees:499}},
+    {...listing,id:'partial',companySize:{minEmployees:50,maxEmployees:150}},
+    {...listing,id:'large',companySize:{minEmployees:10000}},
+    {...listing,id:'unknown',companySize:null},
+  ]);
+  const before=await (await get()).json();
+  assert.deepEqual(before.companySizeBands.map(band=>band.id),['0-20','20-99','100-499','500-999','1000-9999','10000+']);
+  const preferences={companySize:{mode:'require',bands:['100-499','0-20','0-20']}};
+  const preview=await (await send('/api/profile/preview',{preferences})).json();
+  assert.deepEqual(Object.fromEntries(preview.jobs.map(job=>[job.id,job.status])),{
+    small:'eligible',gap:'excluded',medium:'eligible',partial:'review',large:'excluded',unknown:'review',
+  });
+  assert.equal((await post({versions:before.versions,preferences})).status,200);
+  assert.deepEqual(readProfile(db).preferences.companySize,{mode:'require',bands:['0-20','100-499']});
+  const adjacent=listJobs(db,null,{companySize:{mode:'require',bands:['20-99','100-499']}},[]);
+  assert.equal(adjacent.find(job=>job.id==='partial').screen.companySizeFit,'match');
+  assert.equal(listJobs(db,null,{companySize:{mode:'prefer',bands:['10000+']}},[]).find(job=>job.id==='gap').screen.status,'eligible');
+  assert.equal(listJobs(db,null,{companySize:{mode:'any'}},[]).find(job=>job.id==='unknown').screen.status,'eligible');
+  assert.equal((await send('/api/profile/preview',{preferences:{companySize:{mode:'require',bands:['invalid']}}})).status,400);
+});

@@ -190,6 +190,89 @@ test('首页按平台和结果下钻，找岗位按搜岗日期保留历史筛�
   assert.doesNotMatch(range,/本日投递的旧岗位/);
 });
 
+test('作息待核实展示缺失详情与原文，已有方向排除结论不会回到当前待核实', async () => {
+  const snapshot=readSnapshot(emptyDir);
+  const today=snapshot.summary.day;
+  const base={platform:'boss',company:'示例公司',city:'东莞',inScope:true,status:'review',reasons:['作息待核实'],
+    reviewCategories:['作息'],tracked:false,places:[],workScheduleReview:'尚未采集岗位详情'};
+  snapshot.workplaceJobs=[
+    {...base,id:'missing',title:'缺详情的岗位'},
+    {...base,id:'ambiguous',title:'作息含糊的岗位',workScheduleEvidence:'双休或大小周',workScheduleReview:'作息描述需确认'},
+    {...base,id:'not-fit',title:'已排除方向的岗位',searchHistory:[{date:today,record:'added',initial:'review',status:'excluded',reason:'岗位方向不符合',
+      screenReasons:['作息待核实'],matchAssessmentStatus:'excluded',matchReason:'岗位方向不符合'}]},
+  ];
+  const current=await renderView(snapshot,'jobs',{jobScope:'review',jobContext:{reviewCategory:'作息'}});
+  assert.match(current,/缺详情的岗位[\s\S]*尚未采集岗位详情/);
+  assert.match(current,/作息原文 · 双休或大小周/);
+  assert.match(current,/作息描述需确认/);
+  assert.match(current,/尚未采集岗位详情 1 · 作息描述需确认 1/);
+  assert.doesNotMatch(current,/已排除方向的岗位/);
+  const excluded=await renderView(snapshot,'jobs',{jobScope:'excluded',jobContext:{dateFrom:today,dateTo:today}});
+  assert.match(excluded,/已排除方向的岗位/);
+});
+
+test('专项复核的匹配结论更新当前岗位分类并保留历史搜索记录', async () => {
+  const snapshot=readSnapshot(emptyDir);
+  const today=snapshot.summary.day;
+  const observedAt=today+'T01:00:00.000Z',matchAt=today+'T03:00:00.000Z';
+  const base={platform:'boss',company:'示例公司',city:'东莞',inScope:true,status:'review',reasons:['作息待核实'],
+    reviewCategories:['作息'],tracked:false,places:[],matchAt,searchHistory:[{date:today,observedAt,record:'added',initial:'review',status:'review',
+      reason:'作息待核实',screenReasons:['作息待核实'],reviewCategories:['作息']}]};
+  snapshot.workplaceJobs=[
+    {...base,id:'low',title:'销售岗位',match:'low',matchReason:'JD主要负责销售'},
+    {...base,id:'high',title:'知识库工程师',status:'eligible',eligible:true,match:'high',matchReason:'RAG项目经验一致'},
+    {...base,id:'unclear',title:'待查岗位',match:'review',matchReviewCategories:['岗位匹配'],matchReason:'职责尚未明确'},
+  ];
+  assert.match(await renderView(snapshot,'jobs',{jobScope:'excluded'}),/销售岗位[\s\S]*JD主要负责销售/);
+  assert.match(await renderView(snapshot,'jobs',{jobScope:'matched'}),/知识库工程师/);
+  const review=await renderView(snapshot,'jobs',{jobScope:'review'});
+  assert.match(review,/待查岗位/);
+  assert.match(review,/按岗位匹配筛选待核实岗位/);
+  assert.doesNotMatch(review,/销售岗位|知识库工程师/);
+  const history=await renderView(snapshot,'jobs',{jobScope:'review',jobContext:{dateFrom:today,dateTo:today}});
+  assert.match(history,/销售岗位/);
+});
+
+test('已排除按主要原因筛选，旧的公司级排除在当前视图独立核对岗位', async () => {
+  const snapshot=readSnapshot(emptyDir),today=snapshot.summary.day;
+  const base={platform:'boss',company:'示例公司',city:'东莞',inScope:true,tracked:false,places:[],status:'review',reasons:['作息待核实'],reviewCategories:['作息']};
+  const companyRecheck={reason:'同一公司有历史记录，当前岗位需独立核对',category:'岗位匹配',companyHistory:true};
+  const observation={date:today,record:'added',initial:'review',status:'excluded',reason:'已有沟通或投递公司：示例公司',recheck:companyRecheck,exclusionCategory:'公司条件'};
+  snapshot.workplaceJobs=[
+    {...base,id:'new-job',title:'同公司新岗位',searchHistory:[observation]},
+    {...base,id:'sent-job',title:'该岗位已投',tracked:true,applicationState:'applied',searchHistory:[observation]},
+    {...base,id:'employer',title:'公司未披露的岗位',searchHistory:[{...observation,reason:'招聘主体未披露，无法确认新公司身份',recheck:{reason:'招聘主体待核实',category:'公司条件',companyHistory:false}}]},
+    {...base,id:'salary-overlap',title:'薪资可谈的岗位',searchHistory:[{date:today,record:'added',initial:'review',status:'review',reason:'作息待核实',reviewCategories:['作息']}]},
+    {...base,id:'salary',title:'薪资不足的岗位',status:'excluded',reasons:['薪资下限不足'],exclusionCategory:'薪资'},
+    {...base,id:'direction',title:'职责不符的岗位',match:'low',matchAt:today+'T09:00:00Z',matchReason:'实际岗位为销售',exclusionCategory:'岗位方向'},
+  ];
+  const review=await renderView(snapshot,'jobs',{jobScope:'review'});
+  assert.match(review,/同公司新岗位[\s\S]*当前岗位需独立核对/);
+  assert.match(review,/公司未披露的岗位[\s\S]*招聘主体待核实/);
+  assert.match(review,/薪资可谈的岗位[\s\S]*作息待核实/);
+  assert.doesNotMatch(review,/该岗位已投/);
+  const excluded=await renderView(snapshot,'jobs',{jobScope:'excluded',jobContext:{exclusionCategory:'薪资'}});
+  assert.match(excluded,/按薪资筛选已排除岗位/);
+  assert.match(excluded,/薪资不足的岗位/);
+  assert.doesNotMatch(excluded,/职责不符的岗位|同公司新岗位/);
+  const history=await renderView(snapshot,'jobs',{jobScope:'excluded',jobContext:{dateFrom:today,dateTo:today}});
+  assert.match(history,/同公司新岗位/);
+});
+
+test('找岗位按筛选结果分页并在末页正确显示剩余岗位', async () => {
+  const snapshot=readSnapshot(emptyDir);
+  const base={platform:'boss',company:'示例公司',city:'东莞',inScope:true,eligible:true,status:'eligible',tracked:false,places:[]};
+  snapshot.workplaceJobs=Array.from({length:45},(_,index)=>({...base,id:String(index),title:`示例岗位-${String(index+1).padStart(2,'0')}`}));
+  const first=await renderView(snapshot,'jobs',{jobScope:'all'});
+  assert.match(first,/第 1–20 条，共 45 条/);
+  assert.match(first,/示例岗位-20/);
+  assert.doesNotMatch(first,/示例岗位-21/);
+  const last=await renderView(snapshot,'jobs',{jobScope:'all',jobContext:{page:3}});
+  assert.match(last,/第 41–45 条，共 45 条/);
+  assert.match(last,/示例岗位-45/);
+  assert.doesNotMatch(last,/示例岗位-40/);
+});
+
 test('简历只用一个富文本编辑区，旧标题、加粗和列表可无损保存，分页不改选中文字',()=>{
   const {window}=loadBoard(readSnapshot(emptyDir));
   const template=window.JobTrailResume.template;

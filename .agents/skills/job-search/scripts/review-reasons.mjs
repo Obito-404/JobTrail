@@ -10,6 +10,47 @@ const reasonRules = [
 
 export const reviewCategoryLabels = [...reasonRules.map(([label]) => label), '其他'];
 
+export function unresolvedExclusion(reason) {
+  if (typeof reason !== 'string') return null;
+  if (/^已有沟通或投递公司[：:]/.test(reason)) {
+    return { reason: '同一公司有历史记录，当前岗位需独立核对', category: '岗位匹配', companyHistory: true };
+  }
+  if (/招聘主体未披露|(?:用工|招聘)主体.*未披露|未披露.*(?:用工|招聘)主体|无法确认(?:新)?公司身份/.test(reason)) {
+    return { reason: '招聘主体待核实', category: '公司条件', companyHistory: false };
+  }
+  return null;
+}
+
+export function salaryFloorOnly(reason) {
+  return /^(?:岗位)?(?:(?:薪资|薪酬|月薪)(?:下限|起点|起薪)|起薪)(?:不足|低于|未达到|未达)[\s\dA-Za-z.万千元人民币最低要求标准]*[。]?$/u.test(reason ?? '');
+}
+
+export function obsoleteSalaryReason(reason) {
+  return salaryFloorOnly(reason) || /^(?:薪资区间待核实|薪资区间可达到目标，实际薪资待核实)[。]?$/.test(reason ?? '');
+}
+
+export function historicalRecheck(row) {
+  if (row?.assessment?.status !== 'excluded') return null;
+  const reason = row.matchAssessment?.status === 'excluded' ? row.matchAssessment.reason : row.assessment.reason;
+  return unresolvedExclusion(reason);
+}
+
+export function exclusionCategory(reason, role) {
+  if (role === '经验或招聘阶段门槛') return '经验要求';
+  if (role === '学历或院校门槛') return '学历';
+  if (role === '工作地点不符合') return '地点与距离';
+  if (role === '岗位已下架') return '岗位已下架';
+  const text = reason ?? '';
+  if (/岗位已下架|职位已(?:下架|关闭|结束|过期)/.test(text)) return '岗位已下架';
+  if (/^薪资|^招聘薪资|^岗位月薪|^月薪|薪酬范围|薪酬下限|薪资下限不足/.test(text)) return '薪资';
+  if (/^工作地点|^工作距离|^工作地址|^地点不符|^距离|^通勤|超出已选(?:城市|地点)/.test(text)) return '地点与距离';
+  if (/^岗位学历|^学历|^院校|^学历门槛|^学校门槛/.test(text)) return '学历';
+  if (/^作息|^双休|^单休|^大小周|^工作时间/.test(text)) return '作息';
+  if (/^公司|^企业|^按已登记的面试进展|^招聘主体|^已有沟通或投递公司/.test(text)) return '公司条件';
+  if (/^实习|^校招|^经历|^经验|^工作年限|^招聘阶段|^明确要求\d+\s*年/.test(text)) return '经验要求';
+  return text || role ? '岗位方向' : '其他';
+}
+
 export function reviewCategories(row) {
   const { assessment, screenReasons = [], matchAssessment } = row;
   if (assessment?.status !== 'review') return [];

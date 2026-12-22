@@ -37,9 +37,12 @@ function previouslyHandled(db, platform, account, ids) {
 function screenListing(stored, observed, prefs, context) {
   const visible = { platform: stored.platform, id: stored.id, company: stored.company,
     companyProfile: stored.companyProfile };
-  for (const field of ['location', 'district', 'address', 'workplaceCoordinates', 'monthlyMinCny',
-    'education', 'companySize', 'workSchedule', 'doubleWeekend', 'availability', 'description']) {
+  for (const field of ['location', 'district', 'address', 'workplaceCoordinates', 'monthlyMinCny', 'salaryLabel',
+    'education', 'companySize', 'availability', 'description']) {
     if (Object.hasOwn(observed, field)) visible[field] = stored[field];
+  }
+  for (const field of ['workSchedule', 'workScheduleEvidence', 'doubleWeekend']) {
+    if (Object.hasOwn(observed, field)) visible[field] = observed[field];
   }
   const fit = screen(visible, prefs, undefined, context);
   return { status: fit.status === 'excluded' ? 'excluded' : 'detail',

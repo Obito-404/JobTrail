@@ -2,6 +2,8 @@ import { choice, nonnegativeInteger, platformId, requiredString, saveSetting, se
 import { publicJobUrl } from './job-links.mjs';
 import { listJobs } from './listings.mjs';
 import { listPipeline } from './progress.mjs';
+import { dailyJobDetails } from './round-reports.mjs';
+import { historicalRecheck } from './review-reasons.mjs';
 
 export const jobKey = (platform, id) => JSON.stringify([platform, id]);
 
@@ -37,10 +39,36 @@ export function repairQueue(jobs, pipeline, options = {}) {
   return { missingDetail, withoutLink, available: planned.size, items: items.slice(0, limit) };
 }
 
-export function repairPlan(db, platform, account, input) {
-  return repairQueue(listJobs(db, platform, {}, []), listPipeline(db, platform, account, []), {
-    ...input, attempts: setting(db, 'repairAttempts', {}),
+export function repairPlan(db, platform, account, input = {}) {
+  const jobs = listJobs(db, platform, {}, []);
+  const pipeline = listPipeline(db, platform, account, []);
+  const options = { ...input, attempts: setting(db, 'repairAttempts', {}) };
+  if (input.reason !== 'schedule') return repairQueue(jobs, pipeline, options);
+
+  const limit = nonnegativeInteger(input.limit ?? 10, '补录上限');
+  const tracked = new Set(pipeline.filter(row => row.jobId).map(row => jobKey(row.platform, row.jobId)));
+  const latest = new Map(dailyJobDetails(db).search.map(row => [jobKey(row.platform, row.id), row]));
+  const candidates = jobs.filter(job => {
+    const key = jobKey(job.platform, job.id);
+    const row = latest.get(key);
+    const earlierModelExclusion = row?.assessment.status === 'excluded' &&
+      (row.matchAssessment?.status === 'excluded' || (row.assessment.reason && !row.screenReasons?.includes(row.assessment.reason)));
+    const recheck = historicalRecheck(row);
+    const canRecheck = Boolean(recheck);
+    return job.screen.status === 'review' && job.screen.reasons.includes('作息待核实') && !tracked.has(key)
+      && row?.assessment.status !== 'already' && (!earlierModelExclusion || canRecheck)
+      && (job.matchStale || job.match?.level !== 'low');
   });
+  const items = candidates.flatMap(job => {
+    const url = publicJobUrl(job.url, job.platform, job.id);
+    return url ? [{ platform: job.platform, id: job.id, url, title: job.title, company: job.company,
+      reason: 'schedule', missingDetail: !job.description, onlySchedule: job.screen.reasons.length === 1 }] : [];
+  });
+  const tried = row => options.attempts[jobKey(row.platform, row.id)]?.checkedAt ?? '';
+  items.sort((a, b) => tried(a).localeCompare(tried(b)) || Number(b.onlySchedule) - Number(a.onlySchedule)
+    || Number(b.missingDetail) - Number(a.missingDetail));
+  return { missingDetail: candidates.filter(job => !job.description).length, withoutLink: candidates.length - items.length,
+    available: items.length, items: items.slice(0, limit) };
 }
 
 export function recordSync(db, input) {

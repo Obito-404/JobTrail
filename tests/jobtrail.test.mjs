@@ -23,6 +23,8 @@ import { saveInterview, interviewTarget } from '../.agents/skills/job-search/scr
 import { supplement } from '../.agents/skills/job-search/scripts/supplement.mjs';
 import { repairPlan, recordSync } from '../.agents/skills/job-search/scripts/repair.mjs';
 import { monthlyFloor, detailPatch, readDetail } from '../.agents/skills/job-search/scripts/detail-page.mjs';
+import { monthlyCeiling } from '../.agents/skills/job-search/scripts/salary.mjs';
+import { jobWorkSchedule } from '../.agents/skills/job-search/scripts/work-schedule.mjs';
 import { backupStore, restoreStore, listBackups } from '../.agents/skills/job-search/scripts/backup.mjs';
 import { createDashboardServer } from '../dashboard/serve.mjs';
 import { createMapService } from '../dashboard/map-service.mjs';
@@ -723,6 +725,18 @@ test('BOSS 详情使用实际沟通入口，通用职位标签不遮盖入口和
   assert.equal(closed.evidence, '岗位已下架');
 });
 
+test('安全中心跳转被识别为人工验证，原岗位确认后补全待核实公司', () => {
+  const url='https://www.liepin.com/job/0000000000.shtml';
+  const location=new URL('https://safe.liepin.com/page/liepin/captchaPage_PC');
+  const document={title:'安全中心-验证码',body:{innerText:'账号行为异常'},querySelector(){return null;}};
+  const state=runInNewContext('('+readDetail.toString()+')(url)',{URL,url,location,document});
+  assert.equal(state.status,'verification');
+  const row={...listing,company:'待核实公司'};
+  const patch=detailPatch(row,{status:'found',detail:{...listing,company:'已核实招聘公司'}});
+  assert.equal(patch.company,'已核实招聘公司');
+  assert.equal(detailPatch({...listing,company:'此前已核实公司'},{status:'found',detail:{...listing,company:'另一公司'}}),null);
+});
+
 test('补录遇验证停止，已核实岗位保留，后续计划跳过已补记录', async t => {
   const { db, directory } = fixture(t);
   syncHistory(db,['a','b','c'].map(id=>({...history,jobId:id,threadId:id,company:listing.company,
@@ -1105,4 +1119,128 @@ test('可接受作息多选与首选排序独立，含糊描述和旧非双休�
   assert.equal(preferredOnly[0].id,'double');
   assert.equal(preferredOnly.find(row => row.id === 'unknown').screen.priorityNote,'作息待核实');
   assert.equal(preferredOnly.find(row => row.id === 'unknown').screen.status,'eligible');
+});
+
+test('明确的作息别名重新识别旧 JD，保留原文，列表缺失不覆盖已核实的作息', t => {
+  const { db } = fixture(t);
+  savePreferences(db,{schedule:{accepted:['double_weekend','five_and_half','alternating'],preferred:'double_weekend'}});
+  const cases = [
+    ['五天 8 小时工作制，按国家法定节假日休息','double_weekend'],
+    ['5天8H','double_weekend'],
+    ['工作时间：周一至周五','double_weekend'],
+    ['每周工作5天','double_weekend'],
+    ['周六、周日休息','double_weekend'],
+    ['周六上班半天','five_and_half'],
+    ['单双休交替','alternating'],
+    ['隔周双休','alternating'],
+    ['6天8小时工作制','single_day'],
+    ['休息按排班','rotating'],
+    ['按国家法定节假日休息，月休8天','unknown'],
+    ['双休或大小周，视项目安排','unknown'],
+    ['双休，具体视项目安排','unknown'],
+    ['开发轮休排班系统','unknown'],
+    ['没有双休','unknown'],
+    ['双休；单休','unknown'],
+  ];
+  for (const [description, expected] of cases) assert.equal(jobWorkSchedule({description, workSchedule:'unknown'}),expected,description);
+  saveJobs(db,[{...listing,workSchedule:'unknown',description:cases[0][0]}]);
+  assert.equal(jobs(db)[0].screen.status,'eligible');
+  assert.match(jobs(db)[0].screen.workScheduleEvidence,/五天 8 小时工作制/);
+  const patch = detailPatch(listing,{status:'found', detail:{...listing,description:'负责知识库',workScheduleEvidence:'周末双休'}});
+  assert.equal(patch.workSchedule,'double_weekend');
+  assert.equal(patch.workScheduleEvidence,'周末双休');
+  saveJobs(db,[patch]);
+  saveJobs(db,[{platform:'boss',id:'job',workSchedule:'unknown'}]);
+  assert.equal(jobs(db)[0].screen.workSchedule,'double_weekend');
+  assert.equal(jobs(db)[0].workScheduleEvidence,'周末双休');
+});
+
+test('作息专项补录集中处理未跟踪且未排除的岗位，保存已确认作息并轮转未知项',async t=>{
+  const { db,directory }=fixture(t);
+  savePreferences(db,{schedule:{accepted:['double_weekend'],preferred:null}});
+  const missing = {...listing,description:undefined};
+  const receipts=saveJobs(db,[{...missing,id:'needed'},{...missing,id:'tracked'},{...missing,id:'excluded'},
+    {...missing,id:'unknown'},{...listing,id:'confirmed',description:'每周工作五天'}]
+    .map(job=>({...job,url:'https://www.zhipin.com/job_detail/'+job.id+'.html'}))).receipts;
+  syncHistory(db,[{...history,jobId:'tracked',threadId:'tracked'}]);
+  saveRoundReport(db,'search',{roundId:'schedule',observed:{boss:receipts.map(r=>r.id)},receipts,
+    assessments:[{platform:'boss',id:'excluded',status:'excluded',reason:'岗位方向不符合'}]});
+  const plan=repairPlan(db,'boss','A',{reason:'schedule'});
+  assert.deepEqual(plan.items.map(row=>row.id).sort(),['needed','unknown']);
+  const result=await supplement(null,{...base,directory,reason:'schedule'},async (_,row)=>({status:'found',patch:detailPatch(row,{status:'found',detail:{...listing,description:row.id==='needed'?'五天 8 小时工作制':'AI应用研发'}})}));
+  assert.equal(result.saved,1);
+  assert.equal(jobs(db).find(row=>row.id==='needed').screen.workSchedule,'double_weekend');
+  assert.deepEqual(repairPlan(db,'boss','A',{reason:'schedule'}).items.map(row=>row.id),['unknown']);
+});
+
+test('同公司历史记录和招聘主体缺失保留待核实，专项队列重新纳入旧记录', t => {
+  const {db,directory}=fixture(t);
+  savePreferences(db,{schedule:{accepted:['double_weekend'],preferred:null}});
+  const receipts=saveJobs(db,['history','company','unfit'].map(id=>({...listing,id,url:'https://www.zhipin.com/job_detail/'+id+'.html'}))).receipts;
+  const report=saveRoundReport(db,'search',{roundId:'review-company',observed:{boss:receipts.map(r=>r.id)},receipts,
+    assessments:[{platform:'boss',id:'history',status:'excluded',reason:'已有沟通或投递公司：甲公司'},
+      {platform:'boss',id:'company',status:'excluded',reason:'招聘主体未披露，无法确认新公司身份'},
+      {platform:'boss',id:'unfit',status:'excluded',reason:'实际职责为销售'}]});
+  assert.equal(report.total.final.review,2);
+  assert.equal(report.total.final.excluded,1);
+  assert.equal(report.total.reviewCategories.find(r=>r.label==='公司条件').count,1);
+  const saved=db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id='review-company'").get();
+  const body=JSON.parse(saved.body);
+  for(const row of body[0].rows.filter(row=>row.id==='history'||row.id==='company')){
+    const reason=row.id==='history'?'已有沟通或投递公司：甲公司':'招聘主体未披露，无法确认新公司身份';
+    row.assessment={status:'excluded',reason};row.matchAssessment={status:'excluded',reason};
+  }
+  db.prepare("UPDATE round_reports SET body=? WHERE kind='search' AND round_id='review-company'").run(JSON.stringify(body));
+  assert.equal(readSnapshot(directory).dailyReport.search.total.final.excluded,3);
+  const recheck=readSnapshot(directory).workplaceJobs.find(j=>j.id==='company').searchHistory[0].recheck;
+  assert.equal(recheck.category,'公司条件');
+  assert.deepEqual(repairPlan(db,'boss','A',{reason:'schedule'}).items.map(row=>row.id).sort(),['company','history']);
+});
+
+test('招聘薪资区间与期望区间相交即通过，搜索列表和历史报告使用正确的薪资判断', t => {
+  const {db,directory}=fixture(t);
+  savePreferences(db,{monthlyMinCny:10000,monthlyMaxCny:20000});
+  assert.equal(monthlyCeiling('8-15K·13薪'),15000);
+  assert.equal(monthlyCeiling('8千-1.2万'),12000);
+  assert.equal(monthlyCeiling('8000-10000元/月'),10000);
+  assert.equal(monthlyCeiling('30-50万/年'),null);
+  assert.equal(monthlyCeiling('150-300元/天'),null);
+  assert.equal(monthlyCeiling('8K起'),null);
+  const entries=[{...listing,id:'overlap',monthlyMinCny:8000,salaryLabel:'8-15K'},
+    {...listing,id:'boundary',monthlyMinCny:8000,salaryLabel:'8千-1万'},
+    {...listing,id:'wide',monthlyMinCny:null,salaryLabel:'6000-12000元/月'},
+    {...listing,id:'upper-overlap',monthlyMinCny:18000,salaryLabel:'18-25K'},
+    {...listing,id:'too-low',monthlyMinCny:8000,salaryLabel:'8-9K'},
+    {...listing,id:'too-high',monthlyMinCny:22000,salaryLabel:'22-30K'},
+    {...listing,id:'fits',monthlyMinCny:12000,salaryLabel:'12-18K'}];
+  const batch=saveSearchBatch(db,{platform:'boss',account:'A',jobs:entries});
+  const listings=jobs(db);
+  assert.equal(listings.find(j=>j.id==='overlap').screen.status,'eligible');
+  assert.deepEqual(listings.find(j=>j.id==='overlap').screen.reasons,[]);
+  assert.deepEqual(batch.detailIds.sort(),['boundary','fits','overlap','upper-overlap','wide']);
+  assert.equal(listings.find(j=>j.id==='too-low').screen.status,'excluded');
+  assert.equal(listings.find(j=>j.id==='too-high').screen.status,'excluded');
+  const report=saveRoundReport(db,'search',{roundId:'salary-overlap',observed:{boss:entries.map(j=>j.id)},receipts:batch.receipts,
+    assessments:[{platform:'boss',id:'overlap',status:'excluded',reason:'薪资起点低于10K'}]});
+  assert.equal(report.total.final.review,0);
+  assert.equal(report.total.final.excluded,2);
+  assert.equal(report.total.final.unassessed,5);
+  const body=JSON.parse(db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id='salary-overlap'").get().body);
+  const old=body[0].rows.find(row=>row.id==='overlap');
+  Object.assign(old,{initial:'excluded',assessment:{status:'excluded',reason:'薪资下限不足'},screenReasons:['薪资下限不足'],matchAssessment:null});
+  const boundary=body[0].rows.find(row=>row.id==='boundary');
+  Object.assign(boundary,{initial:'excluded',assessment:{status:'excluded',reason:'薪资下限不足'},screenReasons:['薪资下限不足','作息待核实'],matchAssessment:null});
+  const wide=body[0].rows.find(row=>row.id==='wide');
+  Object.assign(wide,{initial:'review',assessment:{status:'excluded',reason:'实际职责为销售'},screenReasons:['薪资区间待核实'],matchAssessment:{status:'excluded',reason:'实际职责为销售'}});
+  db.prepare("UPDATE round_reports SET body=? WHERE kind='search' AND round_id='salary-overlap'").run(JSON.stringify(body));
+  const snapshot=readSnapshot(directory);
+  const observation=id=>snapshot.workplaceJobs.find(j=>j.id===id).searchHistory[0];
+  assert.equal(observation('overlap').status,'unassessed');
+  assert.equal(observation('overlap').initial,'eligible');
+  assert.deepEqual(observation('overlap').screenReasons,[]);
+  assert.equal(observation('boundary').status,'review');
+  assert.deepEqual(observation('boundary').reviewCategories,['作息']);
+  assert.equal(observation('wide').reason,'实际职责为销售');
+  assert.deepEqual(snapshot.dailyReport.search.total.final,{matched:0,review:1,excluded:3,already:0,unassessed:3});
+  assert.equal(JSON.parse(db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id='salary-overlap'").get().body)[0].rows.find(row=>row.id==='overlap').assessment.reason,'薪资下限不足');
 });

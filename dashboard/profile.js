@@ -65,7 +65,6 @@
     data() {
       return {
         source: null, prefs: {}, pending: {}, salaryMode: 'unset',
-        sizeMode: 'unset', sizeMin: '', sizeMax: '',
         loading: false, saving: false, error: '', notice: '', conflicts: [],
         preview: null, previewError: '', previewTimer: null, previewSeq: 0, previewing: false,
         degrees, companyModes, titles,
@@ -86,9 +85,6 @@
           prefs.monthlyMaxCny = null;
         }
         for (const key of ['maxDistanceKm','preferredDistanceKm']) if (prefs[key] === '') prefs[key] = null;
-        prefs.companySize = this.sizeMode === 'unset' ? null : this.sizeMode === 'any' ? { mode:'any' }
-          : { mode: this.sizeMode, minEmployees: this.sizeMin === '' ? null : this.sizeMin,
-            maxEmployees: this.sizeMax === '' ? null : this.sizeMax };
         for (const [key, value] of Object.entries(prefs)) {
           if (different(value, this.source.preferences[key])) changes[key] = value;
         }
@@ -142,16 +138,23 @@
         const { accepted } = this.prefs.schedule ?? { accepted: [] };
         return Object.entries(this.source?.workScheduleLabels ?? {}).filter(([id]) => !accepted.length || accepted.includes(id));
       },
+      sizeUnrestricted() { return !this.prefs.companySize || this.prefs.companySize.mode === 'any'; },
+      sizeSelected() {
+        if (this.sizeUnrestricted) return [];
+        const size = this.prefs.companySize;
+        return size.bands ?? this.source.companySizeBands.filter(band =>
+          band.minEmployees === (size.minEmployees ?? 0) && band.maxEmployees === size.maxEmployees).map(band => band.id);
+      },
+      legacySizeLabel() {
+        if (this.sizeUnrestricted || this.sizeSelected.length) return '';
+        const { minEmployees: min, maxEmployees: max } = this.prefs.companySize;
+        return min == null ? max + ' 人以内' : max == null ? min + ' 人以上' : min + '–' + max + ' 人';
+      },
       companySummary() {
-        let size = this.sizeMode === 'any' ? '人数不限' : '人数未设置';
-        if (this.sizeMode === 'prefer' || this.sizeMode === 'require') {
-          const min = this.sizeMin;
-          const max = this.sizeMax;
-          const range = min !== '' && max !== '' ? min + '–' + max + ' 人'
-            : min !== '' ? min + ' 人以上' : max !== '' ? max + ' 人以内' : '';
-          size = range ? range + (this.sizeMode === 'prefer' ? '优先' : '') : '待填人数范围';
-        }
-        return size + ' · ' + this.prefs.companies.length + ' 家有推荐偏好';
+        const size = this.prefs.companySize;
+        const selected = this.source?.companySizeBands.filter(band => this.sizeSelected.includes(band.id)).map(band => band.label).join('、');
+        const range = this.sizeUnrestricted ? '人数不限' : (selected || this.legacySizeLabel) + (size.mode === 'prefer' ? '优先' : '');
+        return range + ' · ' + this.prefs.companies.length + ' 家有推荐偏好';
       },
     },
     watch: {
@@ -202,10 +205,19 @@
         this.salaryMode = min > 0 || max > 0 ? 'range' : min === 0 ? 'any' : 'unset';
         this.prefs.monthlyMinCny = min > 0 ? min : '';
         this.prefs.monthlyMaxCny = max ?? '';
-        this.sizeMode = this.prefs.companySize?.mode ?? 'unset';
-        this.sizeMin = this.prefs.companySize?.minEmployees ?? '';
-        this.sizeMax = this.prefs.companySize?.maxEmployees ?? '';
         this.pending = {};
+      },
+      toggleSizeBand(id) {
+        const selected = new Set(this.sizeSelected);
+        if (selected.has(id)) selected.delete(id);
+        else selected.add(id);
+        const bands = this.source.companySizeBands.filter(band => selected.has(band.id)).map(band => band.id);
+        this.prefs.companySize = bands.length ? { mode: this.prefs.companySize?.mode === 'prefer' ? 'prefer' : 'require', bands }
+          : { mode: 'any' };
+      },
+      chooseUnrestricted(event) {
+        event.target.checked = true;
+        this.prefs.companySize = { mode: 'any' };
       },
       preferenceChanges() {
         const changes = clone(this.edits);
@@ -303,11 +315,6 @@
           if (n !== '' && n != null && !(Number.isFinite(n) && n > 0)) return ['distance','距离应大于 0，留空可清除。'];
         }
         if (p.maxDistanceKm && p.preferredDistanceKm > p.maxDistanceKm) return ['distance','优先距离不能大于最大距离。'];
-        if (['prefer','require'].includes(this.sizeMode)) {
-          if (this.sizeMin === '' && this.sizeMax === '') return ['companies','请至少填写一个公司人数界限。'];
-          if ([this.sizeMin,this.sizeMax].some(n => n !== '' && (!Number.isSafeInteger(n) || n < 0))) return ['companies','人数请填写非负整数。'];
-          if (this.sizeMin !== '' && this.sizeMax !== '' && this.sizeMin > this.sizeMax) return ['companies','公司人数下限不能大于上限。'];
-        }
         if (p.companies.some(row => !row.name.trim())) return ['companies','请填写公司名，或移除空白行。'];
         if (!preferencesOnly && p.greeting.style==='custom' && !p.greeting.template.trim()) return ['greetings','请填写自定义招呼。'];
         if (!preferencesOnly && /[{}]/.test(this.source.greetingFields.reduce(
@@ -402,7 +409,7 @@
                       <label>上限<input type="number" min="1" step="1" v-model.number="prefs.monthlyMaxCny" placeholder="不限" aria-describedby="salary-help"></label>
                     </template>
                   </div>
-                  <p v-if="salaryMode === 'range'" id="salary-help" class="profile-help">单位为元/月，至少填一项。按岗位月薪起点筛选。</p>
+                  <p v-if="salaryMode === 'range'" id="salary-help" class="profile-help">单位为元/月，至少填一项。岗位薪资与期望区间有交集即通过薪资筛选。</p>
 
                   <fieldset class="platform-picks schedule-picks">
                     <legend>可接受的作息<span class="profile-help" v-if="!prefs.schedule.accepted.length"> · 不限</span></legend>
@@ -421,11 +428,17 @@
                   <details class="pref-extra" ref="companies">
                     <summary>公司偏好<span>{{ companySummary }}</span></summary>
                     <div class="pref-fields">
-                      <label>公司人数<select v-model="sizeMode"><option value="unset">未设置</option><option value="any">不限</option><option value="prefer">优先考虑指定规模</option><option value="require">只看指定规模</option></select></label>
-                      <div class="pref-pair" v-if="sizeMode === 'prefer' || sizeMode === 'require'">
-                        <label>最少人数<input type="number" min="0" v-model.number="sizeMin" placeholder="不限"></label>
-                        <label>最多人数<input type="number" min="0" v-model.number="sizeMax" placeholder="不限"></label>
-                      </div>
+                      <fieldset class="platform-picks schedule-picks size-picks">
+                        <legend>公司规模（可多选）</legend>
+                        <label><input type="checkbox" :checked="sizeUnrestricted" @change="chooseUnrestricted">不限</label>
+                        <label v-for="band in source.companySizeBands" :key="band.id">
+                          <input type="checkbox" :checked="sizeSelected.includes(band.id)" @change="toggleSizeBand(band.id)">{{ band.label }}
+                        </label>
+                      </fieldset>
+                      <p v-if="legacySizeLabel" class="profile-help">当前已保存 {{ legacySizeLabel }}，选择上方区间即可修改。</p>
+                      <label class="pref-inline" v-if="!sizeUnrestricted">筛选方式
+                        <select v-model="prefs.companySize.mode" aria-label="公司规模筛选方式"><option value="require">只看所选规模</option><option value="prefer">所选规模优先</option></select>
+                      </label>
                       <div class="profile-subhead">
                         <h3>公司推荐偏好</h3>
                         <button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加偏好</button>

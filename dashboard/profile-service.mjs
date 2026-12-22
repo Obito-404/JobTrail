@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  activateResume, currentResumeRow, defaultPrefs, effectivePrefs, employerKey, openStore,
+  activateResume, companySizeBands, currentResumeRow, defaultPrefs, effectivePrefs, employerKey, openStore,
   resumeText, resumeVersion, resumeVersions, restoreResume, saveSetting, setting, transaction,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { previewSelection } from '../.agents/skills/job-search/scripts/insights.mjs';
@@ -60,7 +60,7 @@ function view(db, directory) {
   const preferences = effectivePrefs(db);
   const versions = Object.fromEntries(Object.entries(preferences)
     .map(([key, value]) => [key, digest(JSON.stringify(value))]));
-  return { resume, history: resumeVersions(db), preferences, search: describeSearch(preferences), versions, greetingFields, greetingStyles, workScheduleLabels,
+  return { resume, history: resumeVersions(db), preferences, search: describeSearch(preferences), versions, greetingFields, greetingStyles, workScheduleLabels, companySizeBands,
     homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
 }
 

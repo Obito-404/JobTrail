@@ -95,7 +95,7 @@
         fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', jobContext: {}, mapContext: null, listingNotice: '',
         dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
         companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '不再推荐' },
-        matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低' },
+        matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低', review: '匹配待核实' },
         availability: { open: '在招', closed: '已下架', unknown: '在招情况待核实' },
       };
     },
@@ -120,10 +120,11 @@
       jobListItems() { return [...this.snapshot.workplaceJobs, ...(this.snapshot.activityJobs ?? [])]; },
       mapJobs() {
         if (!this.mapContext) return this.snapshot.workplaceJobs;
-        const { scope, reviewCategory } = this.mapContext;
+        const { scope, reviewCategory, exclusionCategory } = this.mapContext;
         return window.JobTrailJobDates.datedJobs(this.snapshot.workplaceJobs, this.mapContext).filter(job =>
           (!['matched','review','excluded','already','unassessed'].includes(scope) || job.assessment.status === scope)
-          && (scope !== 'review' || !reviewCategory || (job.reviewCategories.length ? job.reviewCategories : ['其他']).includes(reviewCategory)));
+          && (scope !== 'review' || !reviewCategory || (job.reviewCategories.length ? job.reviewCategories : ['其他']).includes(reviewCategory))
+          && (scope !== 'excluded' || !exclusionCategory || job.exclusionCategory === exclusionCategory));
       },
       dailyOverview() {
         const report = this.snapshot.dailyReport;
@@ -373,7 +374,7 @@
         const {query,platform,city,scope}=source;
         const listContext = map ? this.mapContext : {
           dateFrom: source.dateFrom, dateTo: source.dateTo, dateSource: source.dateSource,
-          applicationFilter: source.applicationFilter, reviewCategory: source.reviewCategory, scope,
+          applicationFilter: source.applicationFilter, reviewCategory: source.reviewCategory, exclusionCategory: source.exclusionCategory, scope,
         };
         const mapScope = listContext?.dateFrom || listContext?.dateTo || listContext?.applicationFilter
           || ['matched','review','excluded','already','unassessed'].includes(scope) ? 'all' : scope;

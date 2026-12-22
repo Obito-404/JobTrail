@@ -59,6 +59,16 @@
 .selection-title a { text-decoration: none; }
 .selection-title a:hover { text-decoration: underline; }
 .selection-list small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.selection-list { scroll-margin-top: 16px; }
+.job-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 14px 18px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.page-range { margin-right: auto; font-variant-numeric: tabular-nums; }
+.page-size label { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.page-size select { min-height: 34px; padding: 4px 8px; }
+.page-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.page-controls .button { min-height: 34px; padding: 5px 9px; font-size: 13px; }
+.page-controls .page-number { min-width: 34px; font-variant-numeric: tabular-nums; }
+.page-number[aria-current=page] { background: var(--tint); color: var(--accent); border-color: var(--accent); font-weight: 650; }
+.page-gap { min-width: 18px; text-align: center; }
 .selection-fit { color: var(--muted); font-size: 12px; }
 .selection-fit .pill { margin-right: 5px; }
 .selection-actions { justify-content: flex-end; column-gap: 11px; }
@@ -124,6 +134,8 @@
   .selection-list .selection-title { grid-column: 1/-1; }
   .selection-list .selection-fit { text-align: right; max-width: 140px; }
   .selection-actions { grid-column: 1/-1; justify-content: space-between; }
+  .job-pagination { padding: 12px; gap: 8px; }
+  .page-controls { width: 100%; justify-content: center; }
   .trial-dialog .confirm-heading, .trial-dialog .confirm-actions { padding: 12px; }
   .analysis-controls { padding: 0 12px 12px; }
   .analysis-controls .analysis-note { flex-basis: 100%; padding-inline: 0; }

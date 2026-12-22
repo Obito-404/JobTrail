@@ -2,7 +2,7 @@ import { choice, platformId, requiredString, stringList } from './core.mjs';
 import { listJobs } from './listings.mjs';
 import { platforms } from './platforms.mjs';
 import { jobKey } from './repair.mjs';
-import { reviewCategoryLabels, summarizeReviewCategories } from './review-reasons.mjs';
+import { reviewCategoryLabels, summarizeReviewCategories, obsoleteSalaryReason, unresolvedExclusion } from './review-reasons.mjs';
 
 function finalAssessment(screen, assessment) {
   if (!screen) return { status: 'unassessed' };
@@ -10,6 +10,26 @@ function finalAssessment(screen, assessment) {
   if (assessment?.status === 'excluded') return assessment;
   if (screen.status === 'review') return { status: 'review', reason: screen.reasons[0] };
   return assessment ?? { status: 'unassessed' };
+}
+
+// Correct only the obsolete salary judgment. Preserve other recorded screening
+// reasons and independent resume assessments, including in historical reports.
+export function correctSalaryOutcome(row, job) {
+  if (!job?.screen.salaryRangeMatches || row.assessment.status === 'already') return row;
+  const reasons = row.screenReasons ?? [];
+  const screenChanged = reasons.some(obsoleteSalaryReason);
+  const obsoleteResult = ['excluded', 'review'].includes(row.assessment.status) && obsoleteSalaryReason(row.assessment.reason);
+  const obsoleteMatch = ['excluded', 'review'].includes(row.matchAssessment?.status) && obsoleteSalaryReason(row.matchAssessment.reason);
+  if (!screenChanged && !obsoleteResult && !obsoleteMatch) return row;
+  const remaining = reasons.filter(reason => !obsoleteSalaryReason(reason));
+  const hardExcluded = remaining.filter(reason => !/待核实|需核实/.test(reason));
+  const screen = { status: hardExcluded.length ? 'excluded' : remaining.length ? 'review' : 'eligible',
+    reasons: [...hardExcluded, ...remaining.filter(reason => !hardExcluded.includes(reason))] };
+  const matchAssessment = obsoleteMatch ? null : row.matchAssessment;
+  const independentResult = !obsoleteResult && !reasons.includes(row.assessment.reason) && row.assessment;
+  return { ...row, initial: screenChanged ? screen.status : row.initial,
+    screenReasons: screen.reasons, matchAssessment: matchAssessment ?? null,
+    assessment: finalAssessment(screen, matchAssessment ?? (independentResult || null)) };
 }
 
 function summarize(found, missingId, rows) {
@@ -58,7 +78,8 @@ function searchOutcome(job, check, assessment) {
   }
   // Until the detail is assessed, the list check is the actual screening result.
   const screen = !assessment && check ? { status: check.initial, reasons: check.reasons } : job.screen;
-  return { initial, assessment: finalAssessment(screen, assessment), screenReasons: screen.reasons, matchAssessment: assessment ?? null };
+  return correctSalaryOutcome({ initial, assessment: finalAssessment(screen, assessment), screenReasons: screen.reasons,
+    matchAssessment: assessment ?? null }, job);
 }
 
 // Keep the list check from collection time. Later detail saves or a successful
@@ -90,9 +111,16 @@ export function searchGroups(db, input) {
       status: choice(assessment.status, ['matched', 'review', 'excluded', 'already'], '本轮匹配结果'),
       reason: requiredString(assessment.reason, '本轮匹配依据'),
     };
+    const unresolved = result.status === 'excluded' ? unresolvedExclusion(result.reason) : null;
+    if (unresolved) {
+      result.status = 'review';
+      result.reason = unresolved.reason;
+      result.reviewCategories = [unresolved.category];
+    }
     if (result.status === 'review' && assessment.reviewCategories != null) {
-      result.reviewCategories = [...new Set(stringList(assessment.reviewCategories, '待核实原因分类')
-        .map(label => choice(label, reviewCategoryLabels, '待核实原因分类')))];
+      const labels = stringList(assessment.reviewCategories, '待核实原因分类')
+        .map(label => choice(label, reviewCategoryLabels, '待核实原因分类'));
+      result.reviewCategories = [...new Set([...(result.reviewCategories ?? []), ...labels])];
     }
     checked.set(key, result);
   }

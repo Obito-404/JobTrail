@@ -14,7 +14,7 @@ import {
   currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { platforms } from '../.agents/skills/job-search/scripts/platforms.mjs';
-import { reviewCategories } from '../.agents/skills/job-search/scripts/review-reasons.mjs';
+import { exclusionCategory, historicalRecheck, reviewCategories } from '../.agents/skills/job-search/scripts/review-reasons.mjs';
 
 export const dataDirectory = override => resolve(override ?? (process.env.LOCALAPPDATA
   ? join(process.env.LOCALAPPDATA, 'JobTrail') : join(homedir(), '.jobtrail')));
@@ -68,13 +68,18 @@ export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
     availability: job.availability?.status ?? 'unknown', eligible: job.screen.status === 'eligible',
     salary: job.salaryLabel || (job.monthlyMinCny ? job.monthlyMinCny + ' 元起' : null),
     workSchedule: workScheduleLabels[job.screen.workSchedule] ?? job.screen.priorityNote,
+    workScheduleEvidence: proof(job.screen.workScheduleEvidence), workScheduleReview: job.screen.workScheduleReview,
     match: job.matchStale ? null : job.match?.level ?? null,
     favoriteAt: job.favoriteAt ?? null, blocked: job.screen.companyMode === 'blocked', interviewExcluded: job.screen.interviewExcluded,
     interviewId: job.screen.interviewId,
     status: job.screen.status, reasons: job.screen.reasons,
+    exclusionCategory: job.screen.status === 'excluded' ? exclusionCategory(job.screen.reasons[0])
+      : !job.matchStale && job.match?.level === 'low' ? exclusionCategory(job.match.reason, job.match.role) : null,
     reviewCategories: reviewCategories({ assessment: job.screen, screenReasons: job.screen.reasons }), distanceKm: job.screen.distanceKm,
     firstSeen: job.firstSeen, lastSeen: job.lastSeen,
     matchReason: job.matchStale ? null : proof(job.match?.reason),
+    matchAt: job.matchStale ? null : job.match?.assessedAt ?? null,
+    matchReviewCategories: job.matchStale ? [] : job.match?.reviewCategories ?? [],
     hasMatch: Boolean(job.match),
     matchStale: job.matchStale,
     matchDate: Number.isFinite(Date.parse(job.match?.assessedAt)) ? day.format(new Date(job.match.assessedAt)) : null,
@@ -232,7 +237,7 @@ function buildSnapshot(db) {
     related.push(row);
     relatedRecords.set(id, related);
   }
-  const sources = { history: [...history.values()], actions, pipeline };
+  const sources = { history: [...history.values()], actions, pipeline, jobs: savedJobs };
   const workplaceJobs = selection.map(row => {
     const id = jobKey(row.job.platform, row.job.id);
     const related = relatedRecords.get(id) ?? [];
@@ -264,7 +269,12 @@ function buildSnapshot(db) {
       status: row.assessment.status, reason: proof(row.assessment.reason),
       screenReasons: (row.screenReasons ?? []).map(proof),
       reviewCategories: reviewCategories(row),
+      exclusionCategory: row.assessment.status === 'excluded' ? exclusionCategory(row.assessment.reason) : null,
+      recheck: historicalRecheck(row),
       matchReason: proof(row.matchAssessment?.reason),
+      matchExclusionCategory: row.matchAssessment?.status === 'excluded' ? exclusionCategory(row.matchAssessment.reason) : null,
+      observedAt: row.observedAt ?? null,
+      matchAssessmentStatus: row.matchAssessment?.status ?? null,
       matchAssessed: Object.hasOwn(row, 'matchAssessment') ? Boolean(row.matchAssessment) : null });
   }
   for (const row of details.apply) {

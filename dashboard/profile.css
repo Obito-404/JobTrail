@@ -98,6 +98,7 @@
 .schedule-picks { gap: 6px; }
 .schedule-picks label { padding: 5px 7px; min-height: 34px; border: 1px solid var(--line-strong); border-radius: 7px; }
 .schedule-picks label:has(input:checked) { border-color: var(--accent); background: var(--tint); }
+.size-picks label { white-space: nowrap; }
 .tag-entry {
   background: var(--field); border-radius: 8px; padding: 5px 7px; min-height: 40px; border: 1px solid var(--line-strong);
   display: flex; flex-wrap: wrap; gap: 5px; align-items: center;

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { normalizeGreeting } from './greetings.mjs';
-import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, employerKey, nonnegativeInteger, platformId, requiredString, requiredWebUrl, saveSetting, setting, stringList, timestamp, transaction } from './core.mjs';
+import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, employerKey, formatCompanySize, nonnegativeInteger, platformId, requiredString, requiredWebUrl, saveSetting, setting, stringList, timestamp, transaction } from './core.mjs';
 import { platforms } from './platforms.mjs';
 import { legacyWeekendMode, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules, interviewExclusions } from './interviews.mjs';
@@ -172,6 +172,7 @@ export function describeSearch(prefs) {
       schedule.accepted.map(id => workScheduleLabels[id]).join('或'),
       schedule.preferred && `${workScheduleLabels[schedule.preferred]}优先`,
       educationMax && educationMax !== 'any' && `${educationLabels[educationMax]}及以下`,
+      prefs.companySize && prefs.companySize.mode !== 'any' && `公司规模 ${formatCompanySize(prefs.companySize)}`,
       prefs.platforms.map(id => platforms[id].name).join('、'),
     ].filter(Boolean).join(' · '),
     missing: [

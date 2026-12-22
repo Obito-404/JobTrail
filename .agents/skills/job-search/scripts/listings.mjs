@@ -1,10 +1,12 @@
-import { choice, educationChoices, educationOrder, employeeRange, nonnegativeInteger, platformId, requiredString, requiredWebUrl, stringList, transaction } from './core.mjs';
+import { choice, companySizeBands, educationChoices, educationOrder, employeeRange, nonnegativeInteger, platformId, requiredString, requiredWebUrl, stringList, transaction } from './core.mjs';
 import { createHash } from 'node:crypto';
 import { currentResumeRow, effectivePrefs, employerKey } from './profile.mjs';
 import { defaultPrefs, timestamp } from './core.mjs';
 import { locationContext, locationFit, workplaceAddressKey } from './locations.mjs';
-import { jobWorkSchedule, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
+import { jobScheduleInfo, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules } from './interviews.mjs';
+import { obsoleteSalaryReason, reviewCategoryLabels } from './review-reasons.mjs';
+import { monthlyCeiling, monthlyFloor } from './salary.mjs';
 export { workplaceAddressKey } from './locations.mjs';
 
 const companyProfileFields = [
@@ -120,13 +122,25 @@ export function writeJobs(db, inputs) {
     if (input.url != null) job.url = requiredWebUrl(input.url, '岗位原文链接');
     job.monthlyMinCny = nonnegativeInteger(job.monthlyMinCny ?? null, 'monthlyMinCny');
     job.doubleWeekend = choice(job.doubleWeekend ?? 'unknown', ['yes', 'no', 'unknown'], '岗位双休状态');
+    if (Object.hasOwn(input, 'workScheduleEvidence')) {
+      job.workScheduleEvidence = input.workScheduleEvidence == null ? null : requiredString(input.workScheduleEvidence, '岗位作息原文');
+    }
     if (Object.hasOwn(input, 'workSchedule')) {
       job.workSchedule = choice(input.workSchedule ?? 'unknown', [...Object.keys(workScheduleLabels), 'unknown'], '岗位作息');
+      if (job.workSchedule === 'unknown' && !input.workScheduleEvidence && input.description === undefined && workScheduleLabels[previous.workSchedule]) {
+        // A list without a schedule must not erase an earlier confirmed detail.
+        job.workSchedule = previous.workSchedule;
+        job.workScheduleEvidence = previous.workScheduleEvidence;
+      } else if (job.workSchedule !== previous.workSchedule && !Object.hasOwn(input, 'workScheduleEvidence')) {
+        delete job.workScheduleEvidence;
+      }
       job.doubleWeekend = job.workSchedule === 'unknown' ? 'unknown' : job.workSchedule === 'double_weekend' ? 'yes' : 'no';
     } else if (input.doubleWeekend === 'yes') {
       job.workSchedule = 'double_weekend';
+      if (previous.workSchedule !== job.workSchedule && !Object.hasOwn(input, 'workScheduleEvidence')) delete job.workScheduleEvidence;
     } else if (input.doubleWeekend === 'no' && job.workSchedule === 'double_weekend') {
       delete job.workSchedule;
+      if (!Object.hasOwn(input, 'workScheduleEvidence')) delete job.workScheduleEvidence;
     }
     if (Object.hasOwn(input, 'education')) job.education = jobEducation(input.education);
     if (Object.hasOwn(input, 'companySize')) job.companySize = employeeRange(input.companySize);
@@ -181,17 +195,24 @@ export function saveFavorite(db, input) {
 
 function companySizeFit(observed, preference) {
   if (!preference || preference.mode === 'any') return null;
+  const selected = preference.bands ? companySizeBands.filter(band => preference.bands.includes(band.id)) : [preference];
+  const ranges = [];
+  for (const band of selected) {
+    const lower = band.minEmployees ?? 0;
+    const upper = band.maxEmployees ?? Infinity;
+    const last = ranges.at(-1);
+    if (last && lower <= last.upper + 1) last.upper = Math.max(last.upper, upper);
+    else ranges.push({ lower, upper });
+  }
+  if (ranges.length === 1 && ranges[0].lower === 0 && ranges[0].upper === Infinity) return 'match';
   const min = observed?.minEmployees ?? null;
   const max = observed?.maxEmployees ?? null;
   if (min === null && max === null) return 'unknown';
 
   const lower = min ?? 0;
   const upper = max ?? Infinity;
-  const wantedLower = preference.minEmployees ?? 0;
-  const wantedUpper = preference.maxEmployees ?? Infinity;
-  if (lower > wantedUpper || upper < wantedLower) return 'outside';
-  if (lower >= wantedLower && upper <= wantedUpper) return 'match';
-  return 'partial';
+  if (ranges.some(range => lower >= range.lower && upper <= range.upper)) return 'match';
+  return ranges.some(range => lower <= range.upper && upper >= range.lower) ? 'partial' : 'outside';
 }
 
 export function educationFit(requirement, maximum) {
@@ -226,11 +247,18 @@ export function screen(job, prefs, matchedRole, context) {
     if (!job.location) review.push('工作地点待核实');
     else if (!prefs.locations.includes(job.location)) excluded.push('工作地点不符');
   }
+  const floor = job.monthlyMinCny > 0 ? job.monthlyMinCny : monthlyFloor(job.salaryLabel);
+  const publishedCeiling = monthlyCeiling(job.salaryLabel);
+  const ceiling = publishedCeiling !== null && publishedCeiling >= floor ? publishedCeiling : null;
+  const salaryRangeMatches = floor > 0 && ceiling !== null
+    && (!(prefs.monthlyMinCny > 0) || ceiling >= prefs.monthlyMinCny)
+    && (!(prefs.monthlyMaxCny > 0) || floor <= prefs.monthlyMaxCny);
   if (prefs.monthlyMinCny > 0 || prefs.monthlyMaxCny > 0) {
-    const floor = job.monthlyMinCny;
     if (!Number.isSafeInteger(floor) || floor <= 0) review.push('薪资下限待核实');
-    else if (prefs.monthlyMinCny > 0 && floor < prefs.monthlyMinCny) excluded.push('薪资下限不足');
     else if (prefs.monthlyMaxCny > 0 && floor > prefs.monthlyMaxCny) excluded.push('岗位月薪起点超出上限');
+    else if (prefs.monthlyMinCny > 0 && (ceiling ?? floor) < prefs.monthlyMinCny) {
+      excluded.push(ceiling === null ? '薪资下限不足' : '招聘薪资上限低于期望下限');
+    }
   }
   const degreeFit = educationFit(job.education, prefs.educationMax);
   if (degreeFit === 'outside') excluded.push('岗位学历高于上限');
@@ -241,7 +269,7 @@ export function screen(job, prefs, matchedRole, context) {
     else review.push('公司人数范围待核实');
   }
   const { accepted, preferred } = prefs.schedule ?? normalizeWorkSchedule(null, prefs.doubleWeekend);
-  const workSchedule = jobWorkSchedule(job);
+  const { schedule: workSchedule, evidence: workScheduleEvidence } = jobScheduleInfo(job);
   if (accepted.length && !accepted.includes(workSchedule)) {
     // A legacy "no" only rules out double weekends. It cannot tell the other workweeks apart.
     const knownNotDouble = job.doubleWeekend === 'no' && accepted.length === 1 && accepted[0] === 'double_weekend';
@@ -254,6 +282,7 @@ export function screen(job, prefs, matchedRole, context) {
   return {
     status: excluded.length ? 'excluded' : review.length ? 'review' : 'eligible',
     reasons: [...excluded, ...review],
+    salaryRangeMatches,
     ...geo,
     locationUnresolved,
     companyMode: company,
@@ -262,6 +291,8 @@ export function screen(job, prefs, matchedRole, context) {
     educationFit: degreeFit,
     companySizeFit: sizeFit,
     workSchedule,
+    workScheduleEvidence,
+    workScheduleReview: workSchedule === 'unknown' ? (workScheduleEvidence ? '作息描述需确认' : job.description ? '详情未明确作息' : '尚未采集岗位详情') : null,
     preferredSchedule: workSchedule === preferred,
     priorityNote: preferred && !accepted.length && workSchedule === 'unknown' ? '作息待核实' : null,
   };
@@ -280,10 +311,12 @@ export function listJobs(db, platform, override, jobIds) {
   `).all(platform ?? null, platform ?? null, ids, ids);
   const jobs = rows.map(row => {
     const job = JSON.parse(row.body);
+    const fit = screen(job, prefs, undefined, context);
     const matchStale = Boolean(job.match && (job.match.resumeId !== resumeId ||
-      job.match.basis !== matchBasis(job, prefs)));
+      job.match.basis !== matchBasis(job, prefs) ||
+      (fit.salaryRangeMatches && ['low', 'review'].includes(job.match.level) && obsoleteSalaryReason(job.match.reason))));
     return { ...job, firstSeen: row.first_seen, lastSeen: row.last_seen, matchStale,
-      screen: screen(job, prefs, undefined, context) };
+      screen: fit };
   });
   const tier = { eligible: 0, review: 1, excluded: 2 };
   const rank = job => {
@@ -321,11 +354,15 @@ export function saveMatches(db, inputs) {
       if (!current || current !== input.resumeId) throw new Error('请使用当前简历重新分析');
       const job = JSON.parse(row.body);
       job.match = {
-        resumeId: current, level: choice(input.level, ['high', 'medium', 'low'], '匹配程度'),
+        resumeId: current, level: choice(input.level, ['high', 'medium', 'low', 'review'], '匹配程度'),
         strengths: stringList(input.strengths, '匹配优势'), gaps: stringList(input.gaps ?? [], '潜在不足'),
         reason: requiredString(input.reason, '匹配依据'), advice: requiredString(input.advice, '建议'),
         role: requiredString(input.role, '岗位方向'), basis: matchBasis(job, prefs), assessedAt: new Date().toISOString(),
       };
+      if (job.match.level === 'review') {
+        const categories = stringList(input.reviewCategories ?? ['岗位匹配'], '匹配待核实分类');
+        job.match.reviewCategories = [...new Set(categories.map(label=>choice(label, reviewCategoryLabels, '待核实原因分类')))];
+      }
       update.run(JSON.stringify(job), platform, id);
     }
     return { saved: inputs.length };

@@ -1,5 +1,6 @@
 import { chinaDate, choice, nonnegativeInteger, now, requiredString, transaction } from './core.mjs';
-import { searchGroups, summarizeSearch } from './search-report.mjs';
+import { correctSalaryOutcome, searchGroups, summarizeSearch } from './search-report.mjs';
+import { listJobs } from './listings.mjs';
 import { applicationGroups, normalizeTargets, summarizeApplicationGroups, summarizeApplications } from './apply-report.mjs';
 import { listActions, listHistory } from './history.mjs';
 import { platforms } from './platforms.mjs';
@@ -32,7 +33,7 @@ export function saveRoundReport(db, kind, input) {
   });
 }
 
-function mergeSearch(groups, incoming) {
+function mergeSearch(groups, incoming, observedAt) {
   for (const group of incoming) {
     const combined = groups.get(group.platform) ?? { platform: group.platform, name: group.name,
       found: 0, missingId: 0, rows: new Map() };
@@ -45,7 +46,7 @@ function mergeSearch(groups, incoming) {
       else if (record === 'unrecorded' && previous) record = previous.record;
       // A later search can skip a job successfully handled earlier that day.
       // Retain the actual match which led to that day's application.
-      const result = row.assessment.status === 'already' && previous?.assessment.status === 'matched' ? previous : row;
+      const result = row.assessment.status === 'already' && previous?.assessment.status === 'matched' ? previous : { ...row, observedAt };
       combined.rows.set(row.id, { ...result, record });
     }
     groups.set(group.platform, combined);
@@ -132,7 +133,7 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
 
 // Persisted search outcomes describe the conditions used in their own round.
 // Application targets retain the action IDs so a later confirmation updates the day.
-function mergeReports(reports) {
+function mergeReports(reports, jobs) {
   const search = new Map();
   const targets = {};
   let searchRounds = 0;
@@ -141,7 +142,7 @@ function mergeReports(reports) {
     const body = JSON.parse(report.body);
     if (report.kind === 'search') {
       searchRounds++;
-      mergeSearch(search, body);
+      mergeSearch(search, body, report.updated_at);
     } else {
       applyRounds++;
       for (const [platform, entries] of Object.entries(body)) {
@@ -150,8 +151,13 @@ function mergeReports(reports) {
       }
     }
   }
-  return { search: [...search.values()].map(group => ({ ...group, rows: [...group.rows.values()] })),
+  return { search: [...search.values()].map(group => ({ ...group, rows: [...group.rows.values()].map(row =>
+    correctSalaryOutcome(row, jobs.get(JSON.stringify([group.platform, row.id])))) })),
     targets: normalizeTargets({ targets }), searchRounds, applyRounds };
+}
+
+function currentJobs(db, sources) {
+  return new Map((sources.jobs ?? listJobs(db, null, {}, [])).map(job => [JSON.stringify([job.platform, job.id]), job]));
 }
 
 export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources = {}) {
@@ -159,7 +165,7 @@ export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources
   const reports = available ? db.prepare(`
     SELECT kind, body, updated_at FROM round_reports WHERE local_day = ? ORDER BY updated_at, rowid
   `).all(day) : [];
-  const { search, targets, searchRounds, applyRounds } = mergeReports(reports);
+  const { search, targets, searchRounds, applyRounds } = mergeReports(reports, currentJobs(db, sources));
   const found = summarizeSearch(search);
   const { rows, ...applied } = dailyApplications(db, targets, day, applyRounds,
     sources.history ?? listHistory(db, null, null, []), sources.actions ?? listActions(db, null, null, []), sources.pipeline ?? []);
@@ -170,8 +176,8 @@ export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources
   };
 }
 
-// Keep the historical assessment made during each search day. A later change to
-// the current preference or resume must not change which rows made up that day's counts.
+// Preserve each day's observations, with the obsolete salary judgment corrected
+// in the displayed report using the stored salary range and current preference.
 export function dailyJobDetails(db, sources = {}) {
   const available = db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
   const reports = available ? db.prepare(`
@@ -180,6 +186,7 @@ export function dailyJobDetails(db, sources = {}) {
   const history = sources.history ?? listHistory(db, null, null, []);
   const actions = sources.actions ?? listActions(db, null, null, []);
   const pipeline = sources.pipeline ?? [];
+  const jobs = currentJobs(db, sources);
   const days = new Map();
   for (const report of reports) {
     const rows = days.get(report.local_day) ?? [];
@@ -198,7 +205,7 @@ export function dailyJobDetails(db, sources = {}) {
   const search = [];
   const apply = [];
   for (const [date, rows] of [...days.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const merged = mergeReports(rows);
+    const merged = mergeReports(rows, jobs);
     for (const group of merged.search) {
       for (const row of group.rows) search.push({ date, platform: group.platform, ...row });
     }

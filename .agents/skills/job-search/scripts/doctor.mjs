@@ -3,7 +3,7 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { platforms } from './platforms.mjs';
 import { insights } from './insights.mjs';
-import { databaseName, defaultPrefs, educationLabels, hasResumeDocument, openStore, readProfile } from './store.mjs';
+import { databaseName, defaultPrefs, educationLabels, formatCompanySize, hasResumeDocument, openStore, readProfile } from './store.mjs';
 
 const platformLabels = {
   signed_in: '已确认登录',
@@ -84,19 +84,6 @@ function inspectStore(DatabaseSync, directory) {
   } finally {
     db?.close();
   }
-}
-
-function formatCompanySize(size) {
-  if (!size) return '未设置';
-  if (size.mode === 'any') return '不限';
-
-  const { minEmployees, maxEmployees } = size;
-  let range;
-  if (minEmployees === null) range = `${maxEmployees} 人以内`;
-  else if (maxEmployees === null) range = `${minEmployees} 人及以上`;
-  else if (minEmployees === maxEmployees) range = `${minEmployees} 人`;
-  else range = `${minEmployees}–${maxEmployees} 人`;
-  return size.mode === 'require' ? `只看 ${range}` : `${range}优先`;
 }
 
 export async function doctor(directory, requestedPlatforms, localOnly) {

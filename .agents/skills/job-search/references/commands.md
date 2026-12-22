@@ -33,7 +33,7 @@
 | `company-save`、`match-save` | 修改单家公司偏好、保存本轮匹配依据。 |
 | `inbox`、`followups` | 待查看来信和可跟进会话，默认使用已确认的当前平台账号。可按平台、账号、公司、会话或岗位过滤。 |
 | `thread-save`、`sync-save` | 保存跟进开关、来信处理结果或本次平台同步范围。 |
-| `repair-plan` | 列出缺少详情、地址或平台坐标的岗位。支持 `--platform` 和 `--input` 指定 `{"limit":10}`。 |
+| `repair-plan` | 列出缺少详情、地址或平台坐标的岗位。支持 `--platform` 和 `--input` 指定 `{"limit":10}`。传 `{"reason":"schedule","limit":10}` 优先核实仍有机会的岗位作息。 |
 | `backup`、`backups`、`restore` | 创建、列出和恢复本机备份。 |
 
 ## 摘要和跟进
@@ -137,6 +137,8 @@
 
 多平台时附各平台的搜到、重复、去重后、此前已处理、最终符合、待核实、排除和尚未评估数。根据 `reviewCategories` 汇报有数据的待核实原因及数量，同一岗位有多个待核实项时会同时计入这些分类。列主要排除原因及各自数量，然后给候选编号和链接（只展示一部分时明确展示了几个）。部分完成或遇到平台验证时列实际查询范围与受阻原因。搜岗统计取本轮列表输入；本地全库试算用 `prefs-preview`。如果本轮还有投递动作，追加[本轮投递统计](#本轮投递统计)。
 
+排除应基于当前岗位明确的不符合条件或实际职责。招聘主体未披露、同公司其他岗位已有处理记录时，保留当前岗位待核实并标注原因。同平台账号的已确认同一岗位动作才进入此前已处理。看板的当前岗位列表会把此前仅依据公司身份不明或同公司历史记录排除的岗位重新列为待核实，另有该岗位确认动作的列为此前已处理。
+
 ## 本轮投递统计
 
 每次批量或单独投递都生成本轮唯一 `roundId`，按实际计划处理的岗位记录 `targets`。平台有选中但无计划投递岗位时可用空列表。执行前运行 `node scripts/jobs.mjs apply-report --input <本轮 JSON>` 保存计划，`revision` 从 1 开始。登记动作 ID 后及时以同一 ID 和递增版本保存累计目标与回执，结束时保存最终统计。输入格式如下。
@@ -183,7 +185,7 @@
 [{"platform":"boss","id":"岗位ID","resumeId":"当前简历ID","role":"AI 应用","level":"high","strengths":["有知识库部署经验"],"gaps":["需确认出差频率"],"reason":"岗位要求内部知识库上线，简历中有同类项目。","advice":"优先考虑"}]
 ```
 
-`level` 可取 `high`、`medium`、`low`。只记录可以说明的依据，缺少优势可传空列表。简历、职责或关键偏好变化后检查 `matchStale`，过期结果重新评估。匹配度不覆盖硬条件或用户授权范围。岗位页明确显示有效性时，在 `jobs-save` 传入 `availability`，含 `status`（`open`、`closed`、`unknown`）、`checkedAt` 与 `evidence`。核实下架时更新有效性并保留历史动作。详情、公司资料和坐标分别记录核对时间。
+`level` 可取 `high`、`medium`、`low`、`review`（岗位匹配信息仍待核实，可传 `reviewCategories`）。只记录可以说明的依据，缺少优势可传空列表。专项核实已有岗位时用 `match-save` 保存当前结论，匹配低归入已排除，明确匹配且硬条件通过归入符合条件，仍有未知条件归入待核实。简历、职责或关键偏好变化后检查 `matchStale`，过期结果重新评估。匹配度不覆盖硬条件或用户授权范围。岗位页明确显示有效性时，在 `jobs-save` 传入 `availability`，含 `status`（`open`、`closed`、`unknown`）、`checkedAt` 与 `evidence`。核实下架时更新有效性并保留历史动作。详情、公司资料和坐标分别记录核对时间。
 
 临时改了岗位方向或文字条件时，用当前模型当轮核对并展示，`match-save` 用于按长期方向和文字条件核实的结果。按 `screen.status` 区分通过初筛、待核实和排除。候选给连续编号，附岗位、公司、薪资、工作地点、原链接和一条实际匹配依据。用户说「看第 2 个」时沿用刚展示的编号。有硬条件待核实的候选按 `screen.reasons` 标注，已排除的岗位只在用户需要时列明。数量不足时，用本轮观察到的岗位说明主要排除原因和待核实项。可核实的离家直线距离有助于选择时一并展示。
 
@@ -225,13 +227,13 @@
 
 示例偏好为 `{"locations":["东莞"],"roles":["AI 应用实施","运维"],"monthlyMinCny":10000,"monthlyMaxCny":20000,"schedule":{"accepted":["double_weekend","five_and_half"],"preferred":"double_weekend"},"platforms":["51job"],"required":[],"preferred":[]}`。地点写统一城市名，也可以填写「远程」或「不限」。其他必须和优先条件放 `required` 和 `preferred`，由当前模型核对。
 
-`monthlyMinCny` 和 `monthlyMaxCny` 分别记录期望月薪下限和上限，单位为人民币元。设范围时至少填一项正整数，留空的一侧用 `null`，下限须小于或等于上限。两项均为 `null` 表示待定，`monthlyMinCny: 0` 加 `monthlyMaxCny: null` 表示明确不限。初筛对照岗位公布的月薪起点。例如设 10–20K 时，起点 8K 或 22K 的岗位会排除，起点 12K 的岗位通过薪酬筛选。面议和起点不明的岗位待核实。用 `prefs-save` 保存，单轮可通过 `jobs --input` 和投递的 `override` 覆盖。
+`monthlyMinCny` 和 `monthlyMaxCny` 分别记录期望月薪下限和上限，单位为人民币元。设范围时至少填一项正整数，留空的一侧用 `null`，下限须小于或等于上限。两项均为 `null` 表示待定，`monthlyMinCny: 0` 加 `monthlyMaxCny: null` 表示明确不限。例如设 10–20K 时，岗位公布 6–12K、8–10K、18–25K 均通过薪资筛选，8–9K 或起点 22K 排除。使用平台原薪资标签核实区间，面议、月薪起点不明的岗位列为待核实。历史搜索报告按已存薪资范围及当前薪资偏好修正旧的薪资下限判断，原始搜索记录保存在数据库中。用 `prefs-save` 保存，单轮可通过 `jobs --input` 和投递的 `override` 覆盖。
 
 `schedule.accepted` 可以多选 `double_weekend`（双休）、`five_and_half`（5.5 天）、`alternating`（大小周）、`single_day`（单休）和 `rotating`（轮休或排班）。空列表为不限。`schedule.preferred` 可填其中一项或 `null`，用于排序。有可接受范围时从已选项内选首选。旧的双休设置在读取时转换为对应的作息偏好。
 
 `educationMax` 保存用户允许的最高岗位学历门槛。`{"educationMax":"bachelor"}` 表示接受最低要求为本科及以下的岗位，包含「本科及以上」。从低到高用 `middle_school`（初中）、`high_school`（高中或同等学历）、`associate`（大专）、`bachelor`（本科）、`master`（硕士）、`doctorate`（博士）。`any` 表示明确不限，`null` 表示未设置。长期设置用 `prefs-save`，本轮条件可用 `jobs --input` 和投递的 `override`。
 
-`companySize` 可用 `{"mode":"prefer","minEmployees":100,"maxEmployees":500}` 表达「100–500 人优先」。`mode` 取 `prefer`、`require` 或 `any`，对应优先、必须和明确不限。只设一侧时省略另一侧，未设置用 `null`。硬筛要求平台标注区间完整落在所选范围内。区间部分重叠或人数未披露时标记待核实。行业、公司性质和是否接受外包等可用现有的 `required` 与 `preferred`。
+`companySize` 支持多选公司规模，例如 `{"mode":"require","bands":["20-99","100-499"]}`。可选值为 `0-20`、`20-99`、`100-499`、`500-999`、`1000-9999` 和 `10000+`。`mode` 取 `prefer`、`require` 或 `any`，对应优先、必须和明确不限。未设置用 `null`。硬筛要求平台标注区间完整落在所选范围的并集内，相邻区间合并。部分重叠或人数未披露时标记待核实。原有的 `minEmployees`、`maxEmployees` 自定义范围仍可读取，例如 `{"mode":"prefer","minEmployees":100,"maxEmployees":500}`。行业、公司性质和是否接受外包等可用现有的 `required` 与 `preferred`。
 
 简历示例为 `{"label":"AI 应用实施 v1","content":"项目经历\n负责内部知识库的 Linux 部署与上线试用。","facts":["负责内部知识库的 Linux 部署"]}`。`content` 保存用户确认的简历正文，`facts` 保存用于匹配和写文案的已确认事实。上传文件时可同时传 `file`，原件会归档到 `resumes/`。确认正文后再保存。PDF 和在线简历都写入可编辑的正文，名称按求职方向或版本填写。联系方式保留于原件或平台资料，登录凭据留在浏览器。
 
@@ -239,7 +241,7 @@
 
 ## 岗位和公司资料
 
-每条岗位包含 `platform`、平台原生 `id`、`title`、`company`、`url`（职位原文链接）、`description`、`location`（同偏好城市命名）、`monthlyMinCny`、`workSchedule`（岗位明示的作息，取上述五种之一或 `unknown`）。`address` 是岗位实际工作地址列表，按网页标注保存，多个地点逐项填入。单条地址文本写入时也会转成列表。岗位原文随记录保存。旧岗位仍可读取，能从明确的描述或原双休标记判断时会显示作息。
+每条岗位包含 `platform`、平台原生 `id`、`title`、`company`、`url`（职位原文链接）、`description`、`location`（同偏好城市命名）、`salaryLabel`（招聘方薪资原文）、`monthlyMinCny`、`workSchedule`（岗位明示的作息，取上述五种之一或 `unknown`）和可选的 `workScheduleEvidence`（招聘方标注的作息原文）。`address` 是岗位实际工作地址列表，按网页标注保存，多个地点逐项填入。单条地址文本写入时也会转成列表。岗位原文随记录保存。旧岗位仍可读取，明确的 JD 表述（如五天八小时工作制、每周工作五天、隔周双休）或原双休标记会参与当前筛选。没有详情、详情未标明作息、有冲突三种情况在明细中分别提示。历史搜岗统计保留当时的筛选记录，旧薪资下限判断按上述区间规则修正显示。
 
 `workplaceCoordinates` 记录招聘平台给出的工作地点坐标。传入列表，每项包含 `address`（对应 `address` 里的工作地址）、数值 `lat` 和 `lng`、原始 `crs`（`gcj02`、`bd09` 或 `wgs84`）和 `sourceUrl`（核对过的职位详情，省略时使用 `url`）。只有一个明确工作地址或岗位只披露地图点时，坐标项中的 `address` 可以省略。补录旧岗位可只传 `platform`、`id` 与坐标；原工作地址或城市变更时，已不适用的旧点随之清理。看板统一用 WGS84 计算直线距离，展示到高德底图时转换为 GCJ-02。
 

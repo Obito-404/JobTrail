@@ -141,14 +141,39 @@ export function employeeRange(value) {
   return { minEmployees, maxEmployees };
 }
 
+export const companySizeBands = [
+  { id: '0-20', label: '0-20人', minEmployees: 0, maxEmployees: 20 },
+  { id: '20-99', label: '20-99人', minEmployees: 20, maxEmployees: 99 },
+  { id: '100-499', label: '100-499人', minEmployees: 100, maxEmployees: 499 },
+  { id: '500-999', label: '500-999人', minEmployees: 500, maxEmployees: 999 },
+  { id: '1000-9999', label: '1000-9999人', minEmployees: 1000, maxEmployees: 9999 },
+  { id: '10000+', label: '10000人以上', minEmployees: 10000, maxEmployees: null },
+];
+
 export function companySizePreference(value) {
   if (value === null) return null;
   const mode = choice(value?.mode, ['any', 'prefer', 'require'], '公司人数条件');
   if (mode === 'any') return { mode };
 
+  if (Object.hasOwn(value, 'bands')) {
+    const ids = companySizeBands.map(band => band.id);
+    if (!Array.isArray(value.bands) || !value.bands.length) throw new Error('至少选择一个公司规模');
+    const selected = value.bands.map(id => choice(id, ids, '公司规模'));
+    return { mode, bands: ids.filter(id => selected.includes(id)) };
+  }
   const range = employeeRange(value);
   if (!range) throw new Error('公司人数条件至少填写一项人数下限或上限');
   return { mode, ...range };
+}
+
+export function formatCompanySize(size) {
+  if (!size) return '未设置';
+  if (size.mode === 'any') return '不限';
+  const { minEmployees, maxEmployees } = size;
+  const range = size.bands ? companySizeBands.filter(band => size.bands.includes(band.id)).map(band => band.label).join('、')
+    : minEmployees == null ? `${maxEmployees} 人以内` : maxEmployees == null ? `${minEmployees} 人及以上`
+      : minEmployees === maxEmployees ? `${minEmployees} 人` : `${minEmployees}–${maxEmployees} 人`;
+  return size.mode === 'require' ? `只看 ${range}` : `${range}优先`;
 }
 
 export function setting(db, name, fallback) {
