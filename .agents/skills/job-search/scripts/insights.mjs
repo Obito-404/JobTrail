@@ -1,4 +1,4 @@
-import { chinaDate, setting } from './core.mjs';
+import { chinaDate, employerKey, setting } from './core.mjs';
 import { listActions } from './history.mjs';
 import { describeSearch, effectivePrefs } from './profile.mjs';
 import { listJobs } from './listings.mjs';
@@ -6,6 +6,7 @@ import { listPipeline } from './progress.mjs';
 import { jobKey, repairQueue } from './repair.mjs';
 import { threadKey } from './followups.mjs';
 import { platforms } from './platforms.mjs';
+import { readInterviews } from './interviews.mjs';
 
 const hasInvitation = row => row?.currentStage === 'interview' || row?.currentStage === 'scheduled';
 
@@ -111,6 +112,53 @@ function funnel(pipeline) {
   };
 }
 
+function companyReview(db, pipeline, jobs) {
+  const counts = () => ({ sent: new Set(), interviews: new Set(), interviewed: new Set(), upcoming: new Set(), unknownSent: 0 });
+  const total = counts();
+  const groups = new Map(Object.keys(platforms).map(id => [id, counts()]));
+  const linked = new Map();
+  const companyOf = row => employerKey(row.company || jobs.get(jobKey(row.platform, row.jobId))?.company);
+  for (const row of pipeline) {
+    if (row.interview?.id) {
+      const sources = linked.get(row.interview.id) ?? new Set();
+      sources.add(row.platform);
+      linked.set(row.interview.id, sources);
+    }
+    if (!row.applied && !row.resumeSent) continue;
+    const company = companyOf(row);
+    for (const group of [total, groups.get(row.platform)]) {
+      if (company) group.sent.add(company);
+      else group.unknownSent++;
+    }
+  }
+
+  const interviewStarted = new Set(['interviewing', 'awaiting_result', 'passed', 'offer', 'accepted', 'onboarded', 'interview_failed']);
+  function addInterview(company, sources, status, history = []) {
+    const stages = [status, ...history.map(event => event.status)];
+    if (!company || stages.every(stage => stage === 'needs_review')) return;
+    if (!sources.size) sources = new Set([null]);
+    for (const platform of sources) if (!groups.has(platform)) groups.set(platform, counts());
+    for (const group of [total, ...[...sources].map(platform => groups.get(platform))]) {
+      group.interviews.add(company);
+      if (stages.some(stage => interviewStarted.has(stage))) group.interviewed.add(company);
+      if (status === 'scheduled') group.upcoming.add(company);
+    }
+  }
+  for (const entry of readInterviews(db)) {
+    const sources = linked.get(entry.id) ?? new Set();
+    if (entry.platform) sources.add(entry.platform);
+    addInterview(employerKey(entry.company), sources, entry.status, entry.history);
+  }
+  for (const row of pipeline) {
+    if (!row.interview && hasInvitation(row)) addInterview(companyOf(row), new Set([row.platform]), 'scheduled');
+  }
+  const summarize = group => ({ sent: group.sent.size, interviews: group.interviews.size,
+    interviewed: group.interviewed.size, upcoming: group.upcoming.size, unknownSent: group.unknownSent });
+  return { total: summarize(total), platforms: [...groups].map(([platform, group]) => ({
+    platform, name: platforms[platform]?.name ?? '未关联平台', ...summarize(group),
+  })) };
+}
+
 export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePrefs(db), now = new Date(),
   selection = selectJobs(jobs, pipeline, prefs, now)) {
   const byId = new Map(jobs.map(job => [jobKey(job.platform, job.id), job]));
@@ -166,7 +214,7 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
     return { label: row.body.variant, outcome: confirmed ? 'replied' : waiting ? 'waiting' : 'unknown',
       interview: hasInvitation(entry) };
   }));
-  return { summary, effectiveness: { funnel:funnel(pipeline), total: report(sent.map(s => ({ ...s, label: '全部' })), ['全部'])[0],
+  return { summary, effectiveness: { funnel:funnel(pipeline), companies: companyReview(db, pipeline, byId), total: report(sent.map(s => ({ ...s, label: '全部' })), ['全部'])[0],
     platform: breakdown('platform'), role: breakdown('role'), area: breakdown('area'),
     salary: breakdown('salary'), copy } };
 }

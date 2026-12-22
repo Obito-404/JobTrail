@@ -88,12 +88,12 @@
       return {
         snapshot: { ...defaults, ...JSON.parse(document.getElementById('jobtrail-data').textContent) },
         connected: location.protocol !== 'file:', loadError: '', refreshing: false, expandedTasks: {},
-        navigation, period: 14, pointIndex: null, spotlightPlatform: '',
+        navigation, period: 14, pointIndex: null,
         view: requestedView(), drafts:{resume:false,preferences:false}, mode: 'records', filters: filters(), page: 0, pageSize: 20,
         stages, stageFilters, recordStage, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
         fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', jobContext: {}, mapContext: null, listingNotice: '',
-        dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域', copy: '招呼文案' },
+        dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域' },
         companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '不再推荐' },
         matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低', review: '匹配待核实' },
         availability: { open: '在招', closed: '已下架', unknown: '在招情况待核实' },
@@ -109,7 +109,6 @@
       trend() { return activity(this.snapshot, this.period); },
       point() { return this.trend.points[this.pointIndex] || this.trend.points.at(-1); },
       localStamp() { return this.snapshot.generatedAt ? this.pretty(this.snapshot.generatedAt) : ''; },
-      ringFocus() { return this.groups.find(group => group.id === this.spotlightPlatform); },
       loading() { return this.connected && !this.snapshot.generatedAt && !this.loadError; },
       interviewLabels() { return this.snapshot.interviewLabels ?? {}; },
       activeInterviews() { return this.snapshot.interviews.filter(row => !row.ended); },
@@ -186,6 +185,7 @@
         return [...rows].sort((a,b) => (b[key] ?? -1) - (a[key] ?? -1) || b.count - a.count);
       },
       overview() { return this.snapshot.effectiveness?.total; },
+      companyReview() { return this.snapshot.effectiveness?.companies; },
       platforms() {
         const entries = Object.entries(this.snapshot.platformStats);
         return entries.length ? Object.fromEntries(entries.map(([id, item]) => [id, item.name])) : fallbackPlatforms;
@@ -204,17 +204,12 @@
         const groups = Object.entries(this.platforms).map(([id, name]) => ({
           id, name, records: this.snapshot.records.filter(row => row.platform === id),
         }));
-        const total = Math.max(1, this.snapshot.records.length);
-        let offset = 0;
         return groups.sort((a,b) => b.records.length - a.records.length).map(group => {
-          const portion = group.records.length * 100 / total;
-          const start = offset;
-          offset += portion;
           const stats = this.snapshot.platformStats[group.id];
           const counts = stats?.stages ?? Object.fromEntries(Object.keys({ ...stages, ...this.interviewLabels }).map(stage =>
             [stage, group.records.filter(row => recordStage(row) === stage).length]));
           return {
-            ...group, start, portion, arc: portion === 100 ? 100 : Math.max(portion - .85, portion * .6),
+            ...group,
             sent: stats?.resumesSent ?? group.records.filter(hasResume).length,
             saved: stats?.savedJobs ?? '—', checked: this.snapshot.latest[group.id],
             description: Object.entries(counts).filter(([,count]) => count)
@@ -296,7 +291,6 @@
         if (view === 'jobs') { this.jobScope = scope; this.jobContext = {}; }
         if (view === 'nearby') this.mapContext = null;
         this.view = view;
-        this.spotlightPlatform = '';
         if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
         window.scrollTo(0, 0);
       },

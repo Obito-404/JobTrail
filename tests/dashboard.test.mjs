@@ -81,7 +81,7 @@ test('Vue 模板可编译，空库的各个视图可渲染', async () => {
     assert.equal(loadBoard(snapshot,hash).component.data().view,target);
   }
   assert.match(await renderView(snapshot,'analysis'),/已核实样本回复率/);
-  assert.match(await renderView(snapshot,'analysis',{dimension:'copy'}),/还没有带分类/);
+  assert.doesNotMatch(await renderView(snapshot,'analysis'),/招呼文案/);
   assert.match(await renderView(snapshot,'nearby'),/暂无工作地点|当前筛选没有工作地点/);
 });
 
@@ -334,7 +334,7 @@ test('主导航按求职顺序排列，进入面试的投递移出沟通队列�
   const interviews=await renderView(snapshot,'interviews');
   assert.match(interviews,/待面试.*等结果.*Offer.*已结束.*已约公司/s);
   assert.doesNotMatch(interviews,/待沟通公司/);
-  assert.match(await renderView(snapshot,'analysis'),/从投递到入职.*投递趋势/s);
+  assert.match(await renderView(snapshot,'analysis'),/投递与面试概况.*已投递公司.*已面试公司.*各平台投递与面试.*从投递到入职.*投递趋势/s);
 });
 
 test('今日待办、找岗位与地图展示相同收藏，未跟踪和待核实状态分开呈现', async () => {
@@ -366,7 +366,7 @@ test('岗位详情、分析和地图保留智联链接，展示跟进及公司�
   assert.ok(progress.includes(url));
   assert.ok(progress.includes('停止跟进') && progress.includes('公司偏好'));
   assert.ok((await renderView(snapshot,'nearby')).includes(url));
-  for (const dimension of ['platform','salary','area','role','copy']) {
+  for (const dimension of ['platform','salary','area','role']) {
     snapshot.effectiveness[dimension]=[{label:'测试组',count:2,known:1,unknown:1,replied:1,waiting:0,interviews:0,replyRate:1}];
     const html=await renderView(snapshot,'analysis',{dimension});
     assert.ok(html.includes('100.0%') && html.includes('测试组'));

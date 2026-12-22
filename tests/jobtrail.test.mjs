@@ -894,6 +894,11 @@ test('跨平台投递按面试去重，拒绝异岗、异地和重复关联，�
   assert.equal(linked.records.filter(r=>r.interview?.id===item.id).length,2);
   assert.equal(linked.records.filter(r=>r.interview && r.followupReady).length,0);
   assert.deepEqual(linked.effectiveness.funnel,{sent:5,replies:1,interviews:1,offers:0,onboarded:0});
+  const summary=linked.effectiveness.companies;
+  assert.deepEqual(summary.total,{sent:2,interviews:1,interviewed:0,upcoming:1,unknownSent:0});
+  assert.equal(summary.platforms.find(row=>row.platform==='boss').interviews,1);
+  assert.equal(summary.platforms.find(row=>row.platform==='51job').interviews,1);
+  assert.equal(summary.platforms.find(row=>row.platform==='liepin').interviews,0);
   assert.ok(!Object.hasOwn(item,'targets') && !Object.hasOwn(item,'target'));
   await post('interview',{status:'offer',recordKeys:[other]},409);
   const attach = {id:item.id,version:item.version,status:'awaiting_result',recordKeys:[extra]};
@@ -910,6 +915,19 @@ test('跨平台投递按面试去重，拒绝异岗、异地和重复关联，�
   assert.equal(updated.records.length,6);
   assert.equal(listHistory(db,null,null,[]).length,6);
   assert.deepEqual(updated.effectiveness.funnel,{sent:4,replies:1,interviews:1,offers:1,onboarded:1});
+  assert.deepEqual(updated.effectiveness.companies.total,{sent:2,interviews:1,interviewed:1,upcoming:0,unknownSent:0});
+});
+
+test('复盘计入手动面试并区分邀约和已面试，未知平台单列', t => {
+  const {db,directory}=fixture(t);
+  saveInterview(db,{company:'手动公司',title:'研发',status:'awaiting_result'});
+  saveInterview(db,{company:'另一公司',title:'应用',status:'scheduled',date:'2026-12-30'});
+  saveInterview(db,{company:'待补公司',title:'应用',status:'needs_review'});
+  const stats=readSnapshot(directory).effectiveness.companies;
+  assert.deepEqual(stats.total,{sent:0,interviews:2,interviewed:1,upcoming:1,unknownSent:0});
+  assert.deepEqual(stats.platforms.find(row=>row.platform===null),{
+    platform:null,name:'未关联平台',sent:0,interviews:2,interviewed:1,upcoming:1,unknownSent:0,
+  });
 });
 
 test('旧版单一投递关联能补充来源，面试来信只标记当前平台的最近一条', async t => {
