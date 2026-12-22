@@ -4,12 +4,12 @@ import { calendarDate, choice, employerKey, requiredString, saveSetting, setting
 export const interviewLabels = {
   scheduled: '已约面试', interviewing: '面试中', awaiting_result: '待面试结果', passed: '面试通过',
   offer: '已收到 Offer', accepted: '已接受 Offer', onboarded: '已入职',
-  interview_failed: '面试未通过', declined: '我已拒绝', needs_review: '结果待补录',
+  interview_failed: '面试未通过', declined: '我已拒绝', cancelled: '面试已取消', expired: '邀约已过期', needs_review: '结果待补录',
 };
 export const interviewStatuses = Object.keys(interviewLabels);
 export const interviewCompanyRules = Symbol('interviewCompanyRules');
 const skipCompany = status => status === 'interview_failed' || status === 'declined';
-export const interviewEnded = status => skipCompany(status) || status === 'onboarded';
+export const interviewEnded = status => skipCompany(status) || ['onboarded','cancelled','expired'].includes(status);
 
 // Legacy entries have a single target. Keep it readable without migrating the database at startup.
 export const interviewTargets = entry => entry?.targets ?? (entry?.target ? [entry.target] : []);
@@ -127,6 +127,11 @@ export function saveInterview(db, input, record, { migratePreference = false } =
       platform: existing?.platform ?? primary?.platform ?? null,
       company, title: title.trim(), status, rounds, updatedAt: at, history,
     };
+    if (existing?.platformAppointments) {
+      entry.platformAppointments = existing.platformAppointments;
+      entry.sourceManaged = false;
+    }
+    if (existing?.chatAssessment) entry.chatAssessment = existing.chatAssessment;
     if (status === 'needs_review' && (migratePreference || existing?.skipPending)) entry.skipPending = true;
     saveSetting(db, 'interviews', [...entries.filter(item => item !== existing), entry]);
     return entry;

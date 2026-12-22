@@ -7,11 +7,11 @@
 | 平台 | 网页入口 | 开始时需核对 |
 |---|---|---|
 | 前程无忧 | [职位搜索](https://we.51job.com/pc/search) · [我的申请](https://i.51job.com/userset/my_apply.php) | 从岗位详情读实际地点、工资、职责和岗位 ID。公司主页可查看「公司地址」和「工商信息」。投递历史从「我的申请」读取。 |
-| BOSS直聘 | [BOSS直聘](https://www.zhipin.com/) · [沟通](https://www.zhipin.com/web/geek/chat) | 从求职者个人中心的「已投递」核对投递。主动沟通和正式发送简历各使用对应的授权和凭据。 |
+| BOSS直聘 | [BOSS直聘](https://www.zhipin.com/) · [沟通](https://www.zhipin.com/web/geek/chat) · [面试](https://www.zhipin.com/web/geek/recommend?tab=3&page=1) | 从求职者个人中心的「已投递」核对投递，「面试」核对实际面试安排。主动沟通和正式发送简历各使用对应的授权和凭据。 |
 | 猎聘 | [猎聘](https://www.liepin.com/) · [我的投递](https://c.liepin.com/job/record/apply) | 职位详情的「公司信息」可提供「职位地址」「企业行业」「人数规模」「融资阶段」及工商字段。投递历史从「我的投递」读取。 |
 | 智联招聘 | [智联招聘](https://www.zhaopin.com/) · [简历中心](https://i.zhaopin.com/resume) | 从当前账号的投递和消息入口核对进展。保留职位原文的 `.htm` 链接，按职位编号核对工作地点。 |
 
-每次在线搜岗、查信或同步投递历史后用 `sync-save` 记录实际核对的范围。输入含 `platform`、`account`、`scope`（`jobs`、`messages`、`history`、`repair`）、`checkedAt`、`note`（本次范围和未完成项）与 `status`（`complete`、`partial`、`blocked`、`login`、`failed`）。遇到验证、登录或页面异常不能报完成。
+每次在线搜岗、查信、同步面试安排或投递历史后用 `sync-save` 记录实际核对的范围。输入含 `platform`、`account`、`scope`（`jobs`、`messages`、`history`、`repair`、`interviews`）、`checkedAt`、`note`（本次范围和未完成项）与 `status`（`complete`、`partial`、`blocked`、`login`、`failed`）。遇到验证、登录或页面异常不能报完成。
 
 ## 分批补录
 
@@ -83,6 +83,22 @@ console.log(result);
 ```
 
 它按网页顺序加载，逐个核对并写入，每批自带同步记录。列表顺序稳定时下一批从返回的 `next` 开始。遇到 `stop` 先核对原因，出现未读、验证或页面变化时暂停。仅 `endLoaded` 且 `next === total` 才已遍历列表。重排或重新打开页面后从头核对，重叠消息按 ID 合并。分批结束按总覆盖情况记录本轮结果。
+
+## 同步 BOSS 面试安排
+
+在查进展任务中，先确认 BOSS 当前账号，再由个人中心打开「面试」标签（`/web/geek/recommend?tab=3&page=1`）。读取全部可见列表及历史场次。面试标签上的数字通常只表示当前待面试数，数字为零也要读取下方历史卡片。若页面显示翻页或加载更多，逐页读取并合并，直至明确没有更多记录。使用页面可见的岗位链接、公司、岗位、面试日期和时间、地点、面试方式、招聘联系人及取消/超时标签。
+
+```js
+const { readBossInterviewPage } = await import('file:///D:/JobTrail/.agents/skills/job-search/scripts/boss-interviews.mjs');
+const result = await page.evaluate(readBossInterviewPage);
+console.log(result);
+```
+
+核对 `active` 和 `observed`；遇到页面未加载、字段缺失或 `skipped` 大于零时标记部分完成并说明。页面明确零记录时可同步空列表。将已核实的 `rows` 与 `sourceUrl`、当前账号 `account`、核对时间 `checkedAt` 通过 `boss-interviews-save` 写入本地。相同账号、岗位 ID、日期及时间的场次合并；同岗位取消后的改期保留历史场次，用户手动记录的结果及冲突日期予以保留。新确认的已过去场次列为结果待补录，除非有明确的实际面试或结果证据。超时未接受、已取消分别登记，不把取消视为面试失败或公司黑名单。
+
+结合已保存的 `pipeline`、`chats` 和 `messages` 核对相同岗位及招聘方的会话。仅用明确消息确认本场次的接受邀请、改期、取消、已面试、通过、拒绝或录用等事实。仅有邀请、到时提醒或 HR 进入面试间无法确认求职者实际参加。需要辅助更新时传 `chatAssessments`，每项包含 `jobId`、该次 `date`、`time`、`threadId`、已保存的 `messageIds`、核实的 `status` 与简短 `reason`。标题相近但岗位身份不明、日期冲突或未能核实的结论留待用户确认；既有手动面试结论优先。补充未读聊天前按会话同步规则处理。面试列表的同步本身只读，不点击接受、取消或申请按钮，不发消息。
+
+用 `sync-save` 记录 `scope:"interviews"` 和实际完成情况，回报可见场次、新增岗位面试、补全/冲突、已取消、已过期和待补结果数，附本地 `#interviews` 及 `#analysis`。
 
 ## 会话同步、回复和跟进
 

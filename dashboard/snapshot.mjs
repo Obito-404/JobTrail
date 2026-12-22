@@ -291,10 +291,12 @@ function buildSnapshot(db) {
     }
     card.applicationHistory.push({ date: row.date, status: row.status, reason: proof(row.reason) });
   }
-  const interviews = readInterviews(db).map(({ target, targets, ...entry }) => {
+  const interviews = readInterviews(db).map(({ target, targets, platformAppointments, chatAssessment, ...entry }) => {
     const linked = records.filter(row => row.interview?.id === entry.id);
     return {
       ...entry, ...entry.rounds.at(-1), linked: Boolean(target || targets?.length),
+      ...(platformAppointments ? {platformAppointments:platformAppointments.map(({account,...row})=>row)} : {}),
+      ...(chatAssessment ? {chatAssessment:{status:chatAssessment.status,reason:proof(chatAssessment.reason)}} : {}),
       group: interviewGroup(entry.status), city:entry.city || linked.find(r => r.city)?.city || null,
       recordKey: linked[0]?.key ?? null, recordKeys: linked.map(r => r.key),
       ended: interviewEnded(entry.status),

@@ -199,6 +199,7 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
       ...identity, ...metadata, threadUrl, hasConversation,
       interview: interview ? { id: interview.id, status: interview.status, round: interview.rounds.length,
         updatedAt: interview.updatedAt,
+        hadInvitation: Boolean(interview.platformAppointments?.some(row=>row.status==='arranged')),
         hadOffer: [interview.status, ...(interview.history ?? []).map(event => event.status)]
           .some(value => ['offer','accepted','onboarded'].includes(value)) } : null,
       stage: status, stageCheckedAt: newerReply ? fallbackCheckedAt : stageObservation?.checkedAt ?? fallbackCheckedAt ?? null,

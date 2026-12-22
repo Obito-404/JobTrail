@@ -20,6 +20,7 @@ import { dailyRoundReport, saveRoundReport } from '../.agents/skills/job-search/
 import { saveSearchBatch } from '../.agents/skills/job-search/scripts/search-batch.mjs';
 import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
 import { saveInterview, interviewTarget } from '../.agents/skills/job-search/scripts/interviews.mjs';
+import { syncBossInterviews } from '../.agents/skills/job-search/scripts/boss-interviews.mjs';
 import { supplement } from '../.agents/skills/job-search/scripts/supplement.mjs';
 import { repairPlan, recordSync } from '../.agents/skills/job-search/scripts/repair.mjs';
 import { monthlyFloor, detailPatch, readDetail } from '../.agents/skills/job-search/scripts/detail-page.mjs';
@@ -928,6 +929,42 @@ test('复盘计入手动面试并区分邀约和已面试，未知平台单列',
   assert.deepEqual(stats.platforms.find(row=>row.platform===null),{
     platform:null,name:'未关联平台',sent:0,interviews:2,interviewed:1,upcoming:1,unknownSent:0,
   });
+});
+
+test('BOSS 面试场次同步按账号岗位和时间合并，保留手动结果及聊天依据', t=>{
+  const {db,directory}=fixture(t);
+  saveJobs(db,[listing,{...listing,id:'existing'}]);
+  syncHistory(db,[{...history,jobId:'existing',threadId:'existing-chat'}]);
+  saveInterview(db,{status:'interview_failed',date:'2026-12-10',note:'手动结果'},rows(db)[0]);
+  const item=(jobId,date,time,status='arranged')=>({jobId,jobUrl:`https://www.zhipin.com/job_detail/${jobId}.html`,company:'甲公司',title:'开发',date,time,status,place:'会面地址',mode:'视频面试',evidence:'面试列表凭据'});
+  const input={account:'A',checkedAt:'2026-12-22T12:00:00+08:00',sourceUrl:'https://www.zhipin.com/web/geek/recommend?tab=3&page=1',rows:[
+    item('new','2026-12-23','10:00','cancelled'),item('new','2026-12-23','14:00'),
+    item('existing','2026-12-09','15:00'),item('past','2026-12-18','10:00'),item('expired','2026-12-18','11:00','expired'),
+  ]};
+  saveMessages(db,[{...thread,jobId:'existing',threadId:'existing-chat',id:'chat-confirm',direction:'incoming',text:'面试已结束，感谢参与',sentAt:'2026-12-09T16:00:00+08:00'}]);
+  input.chatAssessments=[{jobId:'existing',date:'2026-12-09',time:'15:00',threadId:'existing-chat',messageIds:['chat-confirm'],status:'awaiting_result',reason:'HR 确认面试结束'}];
+  const result=syncBossInterviews(db,input);
+  assert.equal(result.added,3);
+  assert.equal(result.updated,1);
+  assert.equal(result.conflicts.length,1);
+  const snapshot=readSnapshot(directory);
+  const byJob=id=>snapshot.interviews.find(row=>row.platformAppointments?.some(a=>a.jobId===id));
+  assert.equal(byJob('new').status,'scheduled');
+  assert.equal(byJob('new').time,'14:00');
+  assert.equal(byJob('new').platformAppointments.length,2);
+  assert.equal(byJob('existing').status,'interview_failed');
+  assert.equal(byJob('existing').date,'2026-12-10');
+  assert.equal(byJob('existing').chatAssessment.status,'awaiting_result');
+  assert.equal(byJob('past').status,'needs_review');
+  assert.equal(byJob('expired').status,'expired');
+  assert.equal(listHistory(db,null,null,[]).length,1);
+  syncBossInterviews(db,input);
+  assert.equal(readSnapshot(directory).interviews.length,4);
+  const next={...input,checkedAt:'2026-12-24T12:00:00+08:00',rows:[item('new','2026-12-23','14:00','cancelled')],chatAssessments:[]};
+  syncBossInterviews(db,next);
+  const cancelled=readSnapshot(directory).interviews.find(row=>row.platformAppointments?.some(a=>a.jobId==='new'));
+  assert.equal(cancelled.status,'cancelled');
+  assert.equal(cancelled.platformAppointments.length,2);
 });
 
 test('旧版单一投递关联能补充来源，面试来信只标记当前平台的最近一条', async t => {

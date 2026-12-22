@@ -19,15 +19,16 @@ import { applyReport } from './apply-report.mjs';
 import { saveRoundReport } from './round-reports.mjs';
 import { chats, saveChat } from './chats.mjs';
 import { greetingDraft } from './greetings.mjs';
-import { interviewStatuses } from './interviews.mjs';
+import { interviewStatuses, readInterviews } from './interviews.mjs';
+import { syncBossInterviews } from './boss-interviews.mjs';
 
 const writers = new Set([
   'prefs-save', 'resume-save', 'grant-save', 'account-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
-  'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save',
+  'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
 const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
   'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions',
-  'chats', 'greeting-draft', 'resume-text', 'search-report', 'apply-report']);
+  'chats', 'greeting-draft', 'resume-text', 'search-report', 'apply-report', 'interviews']);
 
 function jsonInput(file) {
   const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -148,6 +149,8 @@ async function main() {
       case 'match-save': return saveMatches(db, input);
       case 'thread-save': return saveThreadSettings(db, input);
       case 'sync-save': return recordSync(db, input);
+      case 'boss-interviews-save': return syncBossInterviews(db, input);
+      case 'interviews': return readInterviews(db).filter(entry=>!platform||entry.platform===platform||entry.platformAppointments?.some(row=>row.platform===platform));
       case 'repair-plan': return repairPlan(db, platform, values.account, input);
       case 'inbox':
       case 'followups': {

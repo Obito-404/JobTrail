@@ -2,8 +2,9 @@
   'use strict';
   const interview={upcoming:'待面试',waiting:'等结果',offer:'Offer',done:'已结束'};
   const applied={reply:'待我回复',sent:'等 HR 回复',follow:'可跟进',archive:'已归档'};
-  const outcomes=['面试未通过','我已拒绝','已入职'];
-  const statusByResult={'面试未通过':'interview_failed','我已拒绝':'declined','已入职':'onboarded'};
+  const outcomes=['面试未通过','我已拒绝','面试已取消','邀约已过期','已入职'];
+  const statusByResult={'面试未通过':'interview_failed','我已拒绝':'declined','面试已取消':'cancelled','邀约已过期':'expired','已入职':'onboarded'};
+  const appointmentLabels={arranged:'平台面试安排',cancelled:'面试已取消',expired:'邀约已过期'};
   const modeIcon={'方式待确认':'clock','视频面试':'video','现场面试':'pin','电话面试':'phone'};
   const glyphs={
     user:'M15.7 7.3a3.7 3.7 0 1 1-7.4 0 3.7 3.7 0 0 1 7.4 0ZM4.5 20v-1.5c0-3 3-5 7.5-5s7.5 2 7.5 5V20',
@@ -63,7 +64,7 @@
       },
     },
     data(){
-      return { interview,modeIcon,dayText,relative,roundName,skip,last,outcomes,isInterview,
+      return { interview,modeIcon,dayText,relative,roundName,skip,last,outcomes,isInterview,appointmentLabels,
         chosenGroup:'', selected:null, drill:false, query:'', platform:'',limit:40,
         panel:'', notice:'', error:'', saving:false, draft:blank(), fixed:false, manual:false, extras:false,
         from:'', lookup:'', picks:[], target:null, earlier:[], thread:'', messages:[], chatStatus:'', sequence:0 };
@@ -425,6 +426,16 @@
             <div class="sources" v-if="page==='interviews'">
               <button v-for="r in current.links" class="text" :key="r.key" @click="$emit('detail',r)"><i class="platform-dot" :class="r.platform"></i>{{platforms[r.platform]}} · 投递详情</button>
               <small v-if="!current.sources.length">手动添加</small>
+            </div>
+            <div v-if="current.platformAppointments?.length" class="platform-appointments">
+              <h4>BOSS 同步的面试安排</h4>
+              <div v-for="item in current.platformAppointments" :key="item.jobId+'-'+item.date+'-'+item.time" class="platform-appointment">
+                <strong>{{item.date}} {{item.time}} <span>{{ appointmentLabels[item.status] }}</span></strong>
+                <small>{{item.mode}}<template v-if="item.place"> · {{item.place}}</template></small>
+                <small v-if="item.recruiter">招聘联系人 {{item.recruiter}}</small>
+                <a :href="item.jobUrl" target="_blank" rel="noopener noreferrer">岗位原文</a>
+              </div>
+              <p v-if="current.chatAssessment" class="hint">聊天核实依据 · {{current.chatAssessment.reason}}</p>
             </div>
             <ol>
               <li v-for="(e,i) in timeline" :key="i"><time>{{ e.date }}</time><div>{{ e.label }}<p v-if="e.note">{{ e.note }}</p></div></li>

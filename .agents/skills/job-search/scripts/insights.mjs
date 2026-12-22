@@ -102,7 +102,7 @@ function funnel(pipeline) {
     groups.get(id).push(row);
   }
   const count = check => [...groups.values()].filter(rows => rows.some(check)).length;
-  const interviewed = row => row.currentStage === 'interview' || Boolean(row.interview && row.interview.status !== 'needs_review');
+  const interviewed = row => row.currentStage === 'interview' || Boolean(row.interview && (row.interview.status !== 'needs_review' || row.interview.hadInvitation));
   return {
     sent: groups.size,
     replies: count(row => interviewed(row) || row.resumeReply === 'replied'),
@@ -147,7 +147,9 @@ function companyReview(db, pipeline, jobs) {
   for (const entry of readInterviews(db)) {
     const sources = linked.get(entry.id) ?? new Set();
     if (entry.platform) sources.add(entry.platform);
-    addInterview(employerKey(entry.company), sources, entry.status, entry.history);
+    const history = [...(entry.history??[])];
+    if(entry.platformAppointments?.some(row=>row.status==='arranged')) history.push({status:'scheduled'});
+    addInterview(employerKey(entry.company), sources, entry.status, history);
   }
   for (const row of pipeline) {
     if (!row.interview && hasInvitation(row)) addInterview(companyOf(row), new Set([row.platform]), 'scheduled');

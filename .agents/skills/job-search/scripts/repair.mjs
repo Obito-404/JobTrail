@@ -73,7 +73,7 @@ export function repairPlan(db, platform, account, input = {}) {
 
 export function recordSync(db, input) {
   const platform = platformId(input.platform);
-  const scope = choice(input.scope, ['jobs', 'messages', 'history', 'repair'], '同步范围');
+  const scope = choice(input.scope, ['jobs', 'messages', 'history', 'repair', 'interviews'], '同步范围');
   const account = requiredString(input.account, '平台账号');
   const status = choice(input.status, ['complete','partial','blocked','login','failed'], '同步结果');
   const checkedAt = timestamp(input.checkedAt, '同步时间');
