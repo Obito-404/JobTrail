@@ -406,7 +406,7 @@ test('本轮找岗统计核对实际条目、入库回执、去重及初筛和�
   assert.deepEqual(counts, {
     found: 13, duplicates: 3, missingId: 1, unique: 9, added: 7, existing: 1, unrecorded: 1,
     initial: { eligible: 6, review: 1, excluded: 1, already: 0, unscreened: 1 },
-    final: { matched: 3, review: 2, excluded: 2, already: 0, unassessed: 2 }, newMatched: 2,
+    final: { matched: 3, review: 2, excluded: 2, already: 0, unassessed: 2 }, newMatched: 2, reviewAllowed:0,
   });
   assert.deepEqual(Object.fromEntries(exclusionReasons.map(({ reason, count }) => [reason, count])), {
     薪资下限不足: 1, 岗位方向不符: 1,
@@ -433,6 +433,48 @@ test('待核实原因按岗位和分类分别计数，保留硬条件与模型�
   assert.deepEqual(snapshot.dailyReport.search.total.reviewCategories,result.total.reviewCategories);
   assert.deepEqual(snapshot.workplaceJobs.find(row=>row.id==='both').searchHistory[0].reviewCategories,['作息','薪资']);
   assert.deepEqual(snapshot.workplaceJobs.find(row=>row.id==='match').searchHistory[0].reviewCategories,['公司条件','岗位匹配']);
+});
+
+test('待核实投递遵循所有已选分类，明确不符或提交待核实仍会拦截', t => {
+  const {db,directory}=fixture(t);
+  savePreferences(db,{platforms:['boss'],schedule:{accepted:['double_weekend'],preferred:null},
+    companySize:{mode:'require',bands:['20-99']}});
+  const version=saveResume(db,directory,resume);
+  const candidates=['unknown','model','observed','pending','mismatch'].map(id=>({...listing,id,
+    workSchedule:id==='mismatch'?'single_day':'unknown'}));
+  const batch=saveSearchBatch(db,{...base,jobs:candidates});
+  const submit=(id,extra={})=>reserveAction(db,{...base,kind:'apply',jobId:id,authorization:'selected',
+    resumeId:version.id,onlineResumeVersion:'current',resumeMethod:'online',...extra});
+  assert.deepEqual(batch.receipts[0].check.reviewCategories,['作息','公司条件']);
+  assert.equal(batch.receipts[0].check.reviewAllowed,false);
+  assert.throws(()=>submit('unknown'),/仍需核实/);
+  savePreferences(db,{allowReviewCategories:['作息']});
+  assert.throws(()=>submit('unknown'),/公司条件/);
+  savePreferences(db,{allowReviewCategories:['作息','公司条件']});
+  assert.equal(jobs(db).find(job=>job.id==='unknown').applicationCheck.allowed,true);
+  assert.throws(()=>submit('mismatch'),/作息不符/);
+  saveMatches(db,[{platform:'boss',id:'model',resumeId:version.id,role:'开发',level:'review',strengths:[],
+    reason:'岗位职责待核实',advice:'待确认',reviewCategories:['岗位匹配']}]);
+  assert.throws(()=>submit('model'),/岗位匹配/);
+  const pending=submit('pending');
+  assert.equal(pending.proceed,true);
+  const secondBatch=saveSearchBatch(db,{...base,jobs:candidates});
+  assert.equal(secondBatch.receipts.find(row=>row.id==='pending').check.status,'pending');
+  const report=saveRoundReport(db,'search',{roundId:'allowed-review',observed:{boss:candidates.map(job=>job.id)},
+    receipts:secondBatch.receipts,assessments:[{platform:'boss',id:'model',status:'review',reason:'岗位职责待核实',reviewCategories:['岗位匹配']},
+      {platform:'boss',id:'observed',status:'review',reason:'学历条件待核实',reviewCategories:['学历']}]});
+  assert.deepEqual(report.platforms[0].reviewAllowedIds,['unknown']);
+  assert.equal(report.total.reviewAllowed,1);
+  assert.throws(()=>submit('observed'),/学历/);
+  const allowed=submit('unknown');
+  assert.equal(allowed.proceed,true);
+  const body=JSON.parse(db.prepare('SELECT body FROM actions WHERE id=?').get(allowed.id).body);
+  assert.deepEqual(body.acceptedReviewCategories,['作息','公司条件']);
+  const duplicate=reserveAction(db,{...base,kind:'message',jobId:'pending',threadId:'pending-chat',operation:'greeting',
+    authorization:'selected',text:'测试招呼'});
+  assert.equal(duplicate.id,pending.id);
+  assert.equal(duplicate.proceed,false);
+  assert.throws(()=>savePreferences(db,{allowReviewCategories:['投递状态']}),/允许投递的待核实条件/);
 });
 
 test('找新机会先检查本账号已处理、历史待确认及当前列表条件，保留可继续找的岗位', t => {
@@ -630,7 +672,7 @@ test('今日汇总保存同一批次最新版本，跨批次去重并更新未�
   assert.equal(search.searchRounds, 2);
   assert.equal(search.day, completed.round.day);
   assert.deepEqual(search.search.total, { found:8, duplicates:3, missingId:1, unique:4, added:3, existing:1, unrecorded:0,
-    initial:{eligible:4,review:0,excluded:0,already:0,unscreened:0}, final:{matched:2,review:1,excluded:1,already:0,unassessed:0}, newMatched:2,
+    initial:{eligible:4,review:0,excluded:0,already:0,unscreened:0}, final:{matched:2,review:1,excluded:1,already:0,unassessed:0}, newMatched:2, reviewAllowed:0,
     reviewCategories:[{label:'其他',count:1}] });
   assert.equal(search.search.platforms.find(row=>row.platform==='boss').unique, 3);
   assert.doesNotMatch(JSON.stringify(search), /私有匹配依据|方向不符/);
@@ -642,7 +684,7 @@ test('今日汇总保存同一批次最新版本，跨批次去重并更新未�
   assert.equal(snapshot.workplaceJobs.find(row => row.id === 'b').searchHistory[0].reason, '方向不符');
   assert.equal(snapshot.activityJobs.find(row => row.id === 'past').searchHistory[0].date, '2000-01-01');
 
-  savePreferences(db, { locations:[] });
+  savePreferences(db, { locations:[], allowReviewCategories:['其他'] });
   const reserve = (platform,jobId) => reserveAction(db, { platform,jobId,account:'test',kind:'apply',authorization:'selected',
     resumeId:cv.id,resumeMethod:'online',onlineResumeVersion:'current' });
   const plan = { roundId:'apply-one', revision:1, targets:{boss:[{id:'a'},{id:'c'}],liepin:[]} };

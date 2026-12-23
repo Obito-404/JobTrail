@@ -1,16 +1,9 @@
 import { choice, platformId, requiredString, stringList } from './core.mjs';
 import { listJobs } from './listings.mjs';
+import { effectivePrefs } from './profile.mjs';
 import { platforms } from './platforms.mjs';
 import { jobKey } from './repair.mjs';
-import { reviewCategoryLabels, summarizeReviewCategories, obsoleteSalaryReason, unresolvedExclusion } from './review-reasons.mjs';
-
-function finalAssessment(screen, assessment) {
-  if (!screen) return { status: 'unassessed' };
-  if (screen.status === 'excluded') return { status: 'excluded', reason: screen.reasons[0] };
-  if (assessment?.status === 'excluded') return assessment;
-  if (screen.status === 'review') return { status: 'review', reason: screen.reasons[0] };
-  return assessment ?? { status: 'unassessed' };
-}
+import { allowsReview, combineAssessment, reviewCategories, reviewCategoryLabels, summarizeReviewCategories, obsoleteSalaryReason, unresolvedExclusion } from './review-reasons.mjs';
 
 // Correct only the obsolete salary judgment. Preserve other recorded screening
 // reasons and independent resume assessments, including in historical reports.
@@ -29,7 +22,7 @@ export function correctSalaryOutcome(row, job) {
   const independentResult = !obsoleteResult && !reasons.includes(row.assessment.reason) && row.assessment;
   return { ...row, initial: screenChanged ? screen.status : row.initial,
     screenReasons: screen.reasons, matchAssessment: matchAssessment ?? null,
-    assessment: finalAssessment(screen, matchAssessment ?? (independentResult || null)) };
+    assessment: combineAssessment(screen, matchAssessment ?? (independentResult || null)) };
 }
 
 function summarize(found, missingId, rows) {
@@ -38,13 +31,14 @@ function summarize(found, missingId, rows) {
     added: 0, existing: 0, unrecorded: 0,
     initial: { eligible: 0, review: 0, excluded: 0, already: 0, unscreened: 0 },
     final: { matched: 0, review: 0, excluded: 0, already: 0, unassessed: 0 },
-    newMatched: 0,
+    newMatched: 0, reviewAllowed: 0,
   };
   const reasons = new Map();
   for (const row of rows) {
     result[row.record]++;
     result.initial[row.initial]++;
     result.final[row.assessment.status]++;
+    if (row.assessment.status === 'review' && row.reviewAllowed) result.reviewAllowed++;
     if (row.record === 'added' && row.assessment.status === 'matched') result.newMatched++;
     if (row.assessment.status === 'excluded') {
       const reason = row.assessment.reason;
@@ -78,7 +72,7 @@ function searchOutcome(job, check, assessment) {
   }
   // Until the detail is assessed, the list check is the actual screening result.
   const screen = !assessment && check ? { status: check.initial, reasons: check.reasons } : job.screen;
-  return correctSalaryOutcome({ initial, assessment: finalAssessment(screen, assessment), screenReasons: screen.reasons,
+  return correctSalaryOutcome({ initial, assessment: combineAssessment(screen, assessment), screenReasons: screen.reasons,
     matchAssessment: assessment ?? null }, job);
 }
 
@@ -125,6 +119,7 @@ export function searchGroups(db, input) {
     checked.set(key, result);
   }
 
+  const prefs = effectivePrefs(db, override);
   const groups = [];
   for (const [platform, occurrences] of Object.entries(observed)) {
     const name = platforms[platformId(platform)].name;
@@ -138,7 +133,9 @@ export function searchGroups(db, input) {
       const job = recorded.has(key) ? stored.get(id) : null;
       const receipt = recorded.get(key);
       const record = job ? (receipt.wasNew ? 'added' : 'existing') : 'unrecorded';
-      return { id, record, ...searchOutcome(job, receipt?.check, checked.get(key)) };
+      const outcome = searchOutcome(job, receipt?.check, checked.get(key));
+      const categories = reviewCategories(outcome);
+      return { id, record, ...outcome, reviewAllowed: outcome.assessment.status === 'review' && allowsReview(categories, prefs.allowReviewCategories) };
     });
     groups.push({ platform, name, found: occurrences.length, missingId: occurrences.length - ids.length, rows });
   }
@@ -149,7 +146,8 @@ export function summarizeSearch(groups) {
   return {
     total: summarize(groups.reduce((sum, group) => sum + group.found, 0),
       groups.reduce((sum, group) => sum + group.missingId, 0), groups.flatMap(group => group.rows)),
-    platforms: groups.map(({ platform, name, found, missingId, rows }) => ({ platform, name, ...summarize(found, missingId, rows) })),
+    platforms: groups.map(({ platform, name, found, missingId, rows }) => ({ platform, name, ...summarize(found, missingId, rows),
+      reviewAllowedIds: rows.filter(row => row.assessment.status === 'review' && row.reviewAllowed).map(row => row.id) })),
   };
 }
 

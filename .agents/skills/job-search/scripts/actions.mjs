@@ -2,13 +2,15 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
 import { assertActiveAccount, currentResumeRow, effectivePrefs } from './profile.mjs';
-import { companyRule, educationFit, screen } from './listings.mjs';
+import { companyRule, listJobs, savedMatchAssessment, screen } from './listings.mjs';
 import { locationContext } from './locations.mjs';
 import { threadSettings } from './followups.mjs';
 import { listMessages } from './messages.mjs';
 import { upsertJobProgress, listPipeline } from './progress.mjs';
 import { listProgress } from './history.mjs';
 import { greetingVariant } from './greetings.mjs';
+import { applicationDecision, observationAssessment } from './review-reasons.mjs';
+import { latestSearchObservation } from './round-reports.mjs';
 
 // An initial chat can be the platform's only application entry point.
 function checkTarget(db, job, override) {
@@ -20,11 +22,18 @@ function checkTarget(db, job, override) {
   if (companyRule(job, effectivePrefs(db))?.mode === 'blocked' || fit.companyMode === 'blocked') {
     throw new Error('公司已列入黑名单');
   }
-  if (fit.locationUnresolved) throw new Error('请先核实工作地点和距离或明确调整本轮范围');
-  if (educationFit(job.education, preferences.educationMax) === 'outside') {
-    throw new Error('岗位最低学历超出当前学历上限');
+  const current = listJobs(db, job.platform, override, [job.id])[0];
+  const observation = latestSearchObservation(db, current);
+  const saved = savedMatchAssessment(current);
+  const model = saved && (!observation || current.match.assessedAt >= observation.observedAt)
+    ? saved : observationAssessment(observation) ?? saved;
+  const decision = applicationDecision(fit, model, preferences);
+  if (decision.status === 'excluded') throw new Error('岗位不符合求职条件：' + (decision.reason || fit.reasons.join('、')));
+  if (!decision.allowed) {
+    const remaining = decision.reviewCategories.filter(label => !preferences.allowReviewCategories.includes(label) || label === '投递状态');
+    throw new Error('仍需核实：' + remaining.join('、'));
   }
-  return { preferences, context };
+  return { preferences, context, model, decision };
 }
 
 function previousAction(db, action) {
@@ -60,6 +69,14 @@ export function reserveAction(db, input) {
     const time = now();
     const previous = previousAction(db, action);
     if (previous) return { id: previous.id, status: previous.status, evidence: previous.evidence, proceed: false };
+    const newOpportunity = kind === 'apply' || (input.jobId && !/^(?:reply:|follow-up:)/.test(action.operation));
+    if (newOpportunity) {
+      const target = kind === 'apply' ? action.target : input.jobId;
+      const unresolved = db.prepare(`SELECT id, status, evidence FROM actions WHERE platform=? AND account=? AND status='pending'
+        AND ((kind='apply' AND target=?) OR json_extract(body,'$.jobId')=?) ORDER BY id DESC LIMIT 1`)
+        .get(action.platform, action.account, target, target);
+      if (unresolved) return { ...unresolved, proceed:false };
+    }
     if (kind === 'message') {
       const unresolved = db.prepare(`
         SELECT id, status, evidence FROM actions
@@ -81,7 +98,10 @@ export function reserveAction(db, input) {
           const rule = companyRule(job, effectivePrefs(db));
           if (rule?.source === 'interview') throw new Error('按已登记的面试进展跳过该公司');
           if (rule?.mode === 'blocked') throw new Error('公司已列入黑名单');
-          if (!followup && !action.operation.startsWith('reply:')) checkTarget(db, job, input.override);
+          if (!followup && !action.operation.startsWith('reply:')) {
+            const { decision } = checkTarget(db, job, input.override);
+            if (decision.reviewAllowed) action.acceptedReviewCategories = decision.reviewCategories;
+          }
         }
       }
       if (entries.some(row => row.interviewExcluded)) throw new Error('按已登记的面试进展跳过该公司');
@@ -115,7 +135,8 @@ export function reserveAction(db, input) {
       const row = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?').get(action.platform, action.target);
       if (!row) throw new Error('先保存平台上确认的岗位详情');
       action.job = JSON.parse(row.body);
-      const { preferences, context } = checkTarget(db, action.job, input.override);
+      const { preferences, context, model, decision } = checkTarget(db, action.job, input.override);
+      if (decision.reviewAllowed) action.acceptedReviewCategories = decision.reviewCategories;
       action.resumeId = requiredString(input.resumeId, '实际使用的简历版本 ID');
       const resumeRow = currentResumeRow(db);
       if (!resumeRow) throw new Error('先归档实际使用的简历版本');
@@ -139,9 +160,10 @@ export function reserveAction(db, input) {
         const matchedRole = requiredString(input.matchedRole, '符合的授权方向');
         const currentRole = requiredString(input.currentRole ?? matchedRole, '本轮匹配的求职方向');
         action.matchEvidence = requiredString(input.matchEvidence, '岗位要求对应的简历经历');
+        const scope = { ...grant.scope, allowReviewCategories: grant.scope.allowReviewCategories ?? preferences.allowReviewCategories };
         if (!preferences.platforms.includes(action.platform)
-          || screen(action.job, preferences, currentRole, context).status !== 'eligible'
-          || screen(action.job, grant.scope, matchedRole, context).status !== 'eligible') {
+          || !applicationDecision(screen(action.job, preferences, currentRole, context), model, preferences).allowed
+          || !applicationDecision(screen(action.job, scope, matchedRole, context), model, scope).allowed) {
           throw new Error('岗位须符合当前条件和已授权范围');
         }
         const used = db.prepare(`

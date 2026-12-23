@@ -13,6 +13,7 @@ import { formattedBlocks, validTypography } from './resume-format.mjs';
 import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
 import { greetingFields, greetingStyles } from '../.agents/skills/job-search/scripts/greetings.mjs';
 import { workScheduleLabels } from '../.agents/skills/job-search/scripts/work-schedule.mjs';
+import { allowedReviewCategoryLabels } from '../.agents/skills/job-search/scripts/review-reasons.mjs';
 
 export class ProfileError extends Error {
   constructor(message, status = 400, conflicts = []) {
@@ -60,7 +61,7 @@ function view(db, directory) {
   const preferences = effectivePrefs(db);
   const versions = Object.fromEntries(Object.entries(preferences)
     .map(([key, value]) => [key, digest(JSON.stringify(value))]));
-  return { resume, history: resumeVersions(db), preferences, search: describeSearch(preferences), versions, greetingFields, greetingStyles, workScheduleLabels, companySizeBands,
+  return { resume, history: resumeVersions(db), preferences, search: describeSearch(preferences), versions, greetingFields, greetingStyles, workScheduleLabels, companySizeBands, allowedReviewCategoryLabels,
     homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
 }
 

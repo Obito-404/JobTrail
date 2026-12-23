@@ -46,7 +46,8 @@ function screenListing(stored, observed, prefs, context) {
   }
   const fit = screen(visible, prefs, undefined, context);
   return { status: fit.status === 'excluded' ? 'excluded' : 'detail',
-    initial: fit.status, reasons: fit.reasons, reason: fit.reasons[0] ?? null };
+    initial: fit.status, reasons: fit.reasons, reason: fit.reasons[0] ?? null,
+    reviewCategories: fit.reviewCategories, reviewAllowed: fit.reviewAllowed };
 }
 
 // One collection batch commits the list observations and their local decisions

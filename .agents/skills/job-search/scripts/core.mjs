@@ -5,6 +5,7 @@ import { platforms } from './platforms.mjs';
 export const defaultPrefs = {
   locations: [], roles: [], monthlyMinCny: null, monthlyMaxCny: null, doubleWeekend: 'any', schedule: null, platforms: ['51job'],
   educationMax: null, companySize: null, required: [], preferred: [],
+  allowReviewCategories: [],
   maxDistanceKm: null, preferredDistanceKm: null, unknownDistance: 'review',
   preferredAreas: [], excludedAreas: [], companies: [], followupDays: 3, maxFollowups: 2,
   greeting: { style: 'project', template: '' },

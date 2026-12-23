@@ -5,7 +5,7 @@ import { defaultPrefs, timestamp } from './core.mjs';
 import { locationContext, locationFit, workplaceAddressKey } from './locations.mjs';
 import { jobScheduleInfo, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules } from './interviews.mjs';
-import { obsoleteSalaryReason, reviewCategoryLabels } from './review-reasons.mjs';
+import { allowsReview, applicationDecision, obsoleteSalaryReason, reviewCategories, reviewCategoryLabels, unresolvedExclusion } from './review-reasons.mjs';
 import { monthlyCeiling, monthlyFloor } from './salary.mjs';
 export { workplaceAddressKey } from './locations.mjs';
 
@@ -279,8 +279,11 @@ export function screen(job, prefs, matchedRole, context) {
   if (matchedRole !== undefined && !prefs.roles.includes('不限') && !prefs.roles.includes(matchedRole)) {
     excluded.push('超出已选方向');
   }
+  const status = excluded.length ? 'excluded' : review.length ? 'review' : 'eligible';
+  const categories = reviewCategories({ assessment: { status }, screenReasons: review });
+  const reviewAllowed = status === 'review' && allowsReview(categories, prefs.allowReviewCategories);
   return {
-    status: excluded.length ? 'excluded' : review.length ? 'review' : 'eligible',
+    status, reviewCategories: categories, reviewAllowed, applicationAllowed: status === 'eligible' || reviewAllowed,
     reasons: [...excluded, ...review],
     salaryRangeMatches,
     ...geo,
@@ -296,6 +299,17 @@ export function screen(job, prefs, matchedRole, context) {
     preferredSchedule: workSchedule === preferred,
     priorityNote: preferred && !accepted.length && workSchedule === 'unknown' ? '作息待核实' : null,
   };
+}
+
+export function savedMatchAssessment(job) {
+  if (!job.match || job.matchStale) return null;
+  const {level, reason, reviewCategories: categories} = job.match;
+  if (level === 'low') {
+    const unresolved = unresolvedExclusion(reason);
+    return unresolved ? {status:'review',reason:unresolved.reason,reviewCategories:[unresolved.category]} : {status:'excluded',reason};
+  }
+  if (level === 'review') return {status:'review',reason,reviewCategories:categories?.length ? categories : ['岗位匹配']};
+  return {status:'matched',reason};
 }
 
 export function listJobs(db, platform, override, jobIds) {
@@ -315,8 +329,8 @@ export function listJobs(db, platform, override, jobIds) {
     const matchStale = Boolean(job.match && (job.match.resumeId !== resumeId ||
       job.match.basis !== matchBasis(job, prefs) ||
       (fit.salaryRangeMatches && ['low', 'review'].includes(job.match.level) && obsoleteSalaryReason(job.match.reason))));
-    return { ...job, firstSeen: row.first_seen, lastSeen: row.last_seen, matchStale,
-      screen: fit };
+    const item = { ...job, firstSeen: row.first_seen, lastSeen: row.last_seen, matchStale, screen: fit };
+    return { ...item, applicationCheck: applicationDecision(fit, savedMatchAssessment(item), prefs) };
   });
   const tier = { eligible: 0, review: 1, excluded: 2 };
   const rank = job => {

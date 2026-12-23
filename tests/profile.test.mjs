@@ -61,6 +61,28 @@ test('独立偏好页不返回简历或版本，提交偏好不保存简历草�
   assert.equal(after.history.length,1);
 });
 
+test('网页待核实偏好试算即时反映勾选，保存后跨会话读取相同条件',async t=>{
+  const {db,directory}=fixture(t);
+  savePreferences(db,{platforms:['boss'],schedule:{accepted:['double_weekend'],preferred:null},
+    companySize:{mode:'require',bands:['20-99']}});
+  saveJobs(db,[{...listing,id:'unknown',workSchedule:'unknown'},{...listing,id:'known',workSchedule:'single_day'}]);
+  const {get,send}=await http(t,directory);
+  const profile=await (await get('/api/profile/preferences')).json();
+  assert.deepEqual(profile.preferences.allowReviewCategories,[]);
+  assert.ok(!profile.allowedReviewCategoryLabels.includes('投递状态'));
+  const preview=async labels=>(await (await send('/api/profile/preview',{preferences:{allowReviewCategories:labels}})).json()).after;
+  assert.equal((await preview(['作息'])).reviewAllowed,0);
+  const both=await preview(['公司条件','作息']);
+  assert.equal(both.reviewAllowed,1);
+  assert.equal(both.reviewAllowedUntracked,1);
+  assert.equal(both.excluded,1);
+  assert.deepEqual(readProfile(db).preferences.allowReviewCategories,[]);
+  const saved=await send('/api/profile/preferences',{versions:profile.versions,preferences:{allowReviewCategories:['公司条件','作息']}});
+  assert.equal(saved.status,200);
+  assert.deepEqual(readDashboardProfile(directory).preferences.allowReviewCategories,['作息','公司条件']);
+  assert.deepEqual(readSnapshot(directory).allowReviewCategories,['作息','公司条件']);
+});
+
 test('简历编辑器保留段落和样式，匹配只读正文，版本恢复和导出使用同一份数据',async t=>{
   const {directory,db}=fixture(t);
   const first=saveResume(db,directory,draft);
@@ -166,8 +188,8 @@ test('实时试算只读所选平台，区分已跟踪和未知条件，返回�
   const res=await send(path,input);
   assert.equal(res.status,200);
   const data=await res.json();
-  assert.deepEqual(data.before,{total:3,eligible:2,untracked:1,review:1,excluded:0});
-  assert.deepEqual(data.after,{total:3,eligible:1,untracked:0,review:1,excluded:1});
+  assert.deepEqual(data.before,{total:3,eligible:2,untracked:1,review:1,excluded:0,reviewAllowed:0,reviewAllowedUntracked:0});
+  assert.deepEqual(data.after,{total:3,eligible:1,untracked:0,review:1,excluded:1,reviewAllowed:0,reviewAllowedUntracked:0});
   assert.equal(data.jobs[0].tracked,true);
   assert.ok(!JSON.stringify(data).includes('不公开的岗位原文') && !JSON.stringify(data).includes('支持内部检索'));
   assert.equal((await post(input,'https://other.invalid',path)).status,403);
@@ -536,7 +558,7 @@ test('薪酬可单设上限或双边界，试算和网页保存遵守同一套�
     { ...listing, id:'undisclosed', monthlyMinCny:null },
   ]);
   const preview = await (await send('/api/profile/preview',{preferences:{monthlyMaxCny:20000}})).json();
-  assert.deepEqual(preview.after,{total:5,eligible:3,review:1,excluded:1,untracked:3});
+  assert.deepEqual(preview.after,{total:5,eligible:3,review:1,excluded:1,untracked:3,reviewAllowed:0,reviewAllowedUntracked:0});
   assert.equal(readProfile(db).preferences.monthlyMaxCny,null);
 
   const {versions,workScheduleLabels} = await (await get()).json();
@@ -550,7 +572,7 @@ test('薪酬可单设上限或双边界，试算和网页保存遵守同一套�
   const profile = await saved.json();
   assert.equal(profile.preferences.monthlyMaxCny,20000);
   const updated = await (await send('/api/profile/preview',{preferences:{}})).json();
-  assert.deepEqual(updated.after,{total:5,eligible:2,review:1,excluded:2,untracked:2});
+  assert.deepEqual(updated.after,{total:5,eligible:2,review:1,excluded:2,untracked:2,reviewAllowed:0,reviewAllowedUntracked:0});
   assert.ok(updated.jobs.find(job=>job.id==='high').reasons.includes('岗位月薪起点超出上限'));
   assert.equal(savePreferences(db,{monthlyMinCny:0}).monthlyMaxCny,null);
 });

@@ -14,6 +14,7 @@ import {
   currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
 } from '../.agents/skills/job-search/scripts/store.mjs';
 import { platforms } from '../.agents/skills/job-search/scripts/platforms.mjs';
+import { savedMatchAssessment } from '../.agents/skills/job-search/scripts/listings.mjs';
 import { exclusionCategory, historicalRecheck, reviewCategories } from '../.agents/skills/job-search/scripts/review-reasons.mjs';
 
 export const dataDirectory = override => resolve(override ?? (process.env.LOCALAPPDATA
@@ -62,6 +63,8 @@ function summarizePlatforms(jobs, records, events, latest) {
 }
 
 export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
+  const matchAssessment = savedMatchAssessment(job);
+  const match = matchAssessment?.status === 'review' ? 'review' : job.matchStale ? null : job.match?.level ?? null;
   return {
     platform: job.platform, id: job.id, title: job.title, company: job.company,
     city: job.location ?? null, url: publicJobUrl(job.url, job.platform, job.id),
@@ -69,17 +72,18 @@ export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
     salary: job.salaryLabel || (job.monthlyMinCny ? job.monthlyMinCny + ' 元起' : null),
     workSchedule: workScheduleLabels[job.screen.workSchedule] ?? job.screen.priorityNote,
     workScheduleEvidence: proof(job.screen.workScheduleEvidence), workScheduleReview: job.screen.workScheduleReview,
-    match: job.matchStale ? null : job.match?.level ?? null,
+    match,
     favoriteAt: job.favoriteAt ?? null, blocked: job.screen.companyMode === 'blocked', interviewExcluded: job.screen.interviewExcluded,
     interviewId: job.screen.interviewId,
     status: job.screen.status, reasons: job.screen.reasons,
     exclusionCategory: job.screen.status === 'excluded' ? exclusionCategory(job.screen.reasons[0])
-      : !job.matchStale && job.match?.level === 'low' ? exclusionCategory(job.match.reason, job.match.role) : null,
+      : match === 'low' ? exclusionCategory(job.match.reason, job.match.role) : null,
     reviewCategories: reviewCategories({ assessment: job.screen, screenReasons: job.screen.reasons }), distanceKm: job.screen.distanceKm,
+    reviewAllowed: Boolean(job.applicationCheck?.reviewAllowed),
     firstSeen: job.firstSeen, lastSeen: job.lastSeen,
-    matchReason: job.matchStale ? null : proof(job.match?.reason),
+    matchReason: proof(matchAssessment?.reason),
     matchAt: job.matchStale ? null : job.match?.assessedAt ?? null,
-    matchReviewCategories: job.matchStale ? [] : job.match?.reviewCategories ?? [],
+    matchReviewCategories: matchAssessment?.reviewCategories ?? [],
     hasMatch: Boolean(job.match),
     matchStale: job.matchStale,
     matchDate: Number.isFinite(Date.parse(job.match?.assessedAt)) ? day.format(new Date(job.match.assessedAt)) : null,
@@ -272,6 +276,7 @@ function buildSnapshot(db) {
       exclusionCategory: row.assessment.status === 'excluded' ? exclusionCategory(row.assessment.reason) : null,
       recheck: historicalRecheck(row),
       matchReason: proof(row.matchAssessment?.reason),
+      matchReviewCategories: row.matchAssessment?.status === 'review' ? reviewCategories({assessment:row.matchAssessment}) : [],
       matchExclusionCategory: row.matchAssessment?.status === 'excluded' ? exclusionCategory(row.matchAssessment.reason) : null,
       observedAt: row.observedAt ?? null,
       matchAssessmentStatus: row.matchAssessment?.status ?? null,
@@ -311,6 +316,7 @@ function buildSnapshot(db) {
   return {
     generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
     platformStats, records, events, interviews: interviews.sort(compareInterviews), interviewLabels,
+    allowReviewCategories: prefs.allowReviewCategories,
     dailyReport: dailyRoundReport(db, day.format(now), sources),
     setup: { resume: Boolean(currentResumeRow(db)), locations: !!prefs.locations.length,
       roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null || prefs.monthlyMaxCny != null, platforms: !!prefs.platforms.length },

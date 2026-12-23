@@ -5,14 +5,17 @@
   const different = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
   const degrees = { any: '不限', middle_school: '初中及以下', high_school: '高中及以下', associate: '大专及以下',
     bachelor: '本科及以下', master: '硕士及以下', doctorate: '博士及以下' };
-  const companyModes = { prefer: '优先推荐', avoid: '降低推荐', blocked: '不再推荐' };
+  const companyModes = { prefer: '优先推荐', avoid: '降低优先级', blocked: '屏蔽（不投递）' };
   const titles = { resume: '简历', locations: '工作地点', roles: '岗位方向', monthlyMinCny: '薪酬下限', monthlyMaxCny: '薪酬上限',
     schedule: '作息偏好', doubleWeekend: '作息偏好', platforms: '求职平台', educationMax: '学历门槛', companySize: '公司人数',
+    allowReviewCategories: '条件不明确时投递',
     required: '必须条件', preferred: '优先条件', maxDistanceKm: '最大距离', preferredDistanceKm: '优先距离',
     unknownDistance: '未知距离', preferredAreas: '优先区域', excludedAreas: '排除区域', companies: '公司推荐偏好',
     followupDays: '跟进间隔', maxFollowups: '跟进次数', greeting:'招呼文案' };
   const parseTags = text => text.split(/[,，、;；\n]/).map(s => s.trim()).filter(Boolean);
   const listFields = ['locations','roles','preferredAreas','excludedAreas'];
+  const reviewHints = { 作息:'未说明双休、大小周等', 公司条件:'人数规模、招聘主体等不明确', 学历:'未标注学历要求', 薪资:'面议或薪资信息不完整',
+    地点与距离:'实际地址或距离不明确', 岗位匹配:'职责或经验要求有待确认', 其他:'其余未知条件' };
 
   async function request(data, path = '') {
     const headers = { 'X-JobTrail-Profile': '1' };
@@ -64,11 +67,10 @@
     emits: ['saved', 'draft', 'map', 'change'],
     data() {
       return {
-        source: null, prefs: {}, pending: {}, salaryMode: 'unset',
+        source: null, prefs: {}, pending: {}, salaryMode: 'unset', overviewMode: true,
         loading: false, saving: false, error: '', notice: '', conflicts: [],
         preview: null, previewError: '', previewTimer: null, previewSeq: 0, previewing: false,
-        degrees, companyModes, titles,
-        sections:{basics:'岗位条件',salary:'薪资与作息',companies:'公司偏好',conditions:'其他条件',distance:'距离与区域',greetings:'招呼文案',follow:'跟进规则'},
+        degrees, companyModes, titles, reviewHints,
       };
     },
     computed: {
@@ -109,11 +111,6 @@
         return text.replace(/\{([^{}]+)\}/gu,(raw,key)=>Object.hasOwn(demo,key)?demo[key]:raw);
       },
       trialChanged() { return Boolean(this.screeningInput && this.screeningInput !== '{}'); },
-      criteria() {
-        if (!this.source) return null;
-        const trial = this.trialChanged && !this.previewing && !this.previewError && this.preview?.search;
-        return trial ? { ...trial, label: '本次试算' } : { ...this.source.search, label: '已保存条件' };
-      },
       trialJobs() {
         const marks = new Map((this.jobs || []).map(j => [j.platform + '/' + j.id, j.favoriteAt]));
         return (this.preview?.jobs ?? []).map(job => ({ ...job, favoriteAt: marks.get(job.platform + '/' + job.id) }));
@@ -154,7 +151,42 @@
         const size = this.prefs.companySize;
         const selected = this.source?.companySizeBands.filter(band => this.sizeSelected.includes(band.id)).map(band => band.label).join('、');
         const range = this.sizeUnrestricted ? '人数不限' : (selected || this.legacySizeLabel) + (size.mode === 'prefer' ? '优先' : '');
-        return range + ' · ' + this.prefs.companies.length + ' 家有推荐偏好';
+        return range + (this.prefs.companies.length ? ' · ' + this.prefs.companies.length + ' 家有偏好' : '');
+      },
+      reviewAllowanceSummary() {
+        const allowed = this.prefs.allowReviewCategories ?? [];
+        return allowed.length ? allowed.join('、') : '全部先核实';
+      },
+      overviewSections() {
+        if (!this.source) return [];
+        const p = this.prefs;
+        const list = (values, empty = '未设置') => values.length ? values.join('、') : empty;
+        const labels = this.source.workScheduleLabels;
+        const allowed = p.allowReviewCategories ?? [];
+        const companySize = this.sizeUnrestricted ? '人数不限' :
+          (this.source.companySizeBands.filter(band => this.sizeSelected.includes(band.id)).map(band => band.label).join('、') || this.legacySizeLabel)
+          + (p.companySize.mode === 'prefer' ? '（优先）' : '（必须）');
+        const companyList = Object.entries(this.companyModes).map(([mode,label]) => {
+          const names = p.companies.filter(row=>row.mode === mode && row.name.trim()).map(row=>row.name);
+          return names.length ? label + ' ' + names.join('、') : '';
+        }).filter(Boolean).join('\n') || '无';
+        const schedules = list(p.schedule.accepted.map(id=>labels[id]),'不限') +
+          (p.schedule.preferred ? '（'+labels[p.schedule.preferred]+'优先）' : '');
+        const reviewRule = allowed.length ? this.reviewAllowanceSummary + '不明确可投 · 其余先核实' : '全部先核实';
+        const followRule = p.maxFollowups === 0 ? '暂停跟进（间隔 '+p.followupDays+' 天）' : '至少间隔 '+p.followupDays+' 天，最多 '+p.maxFollowups+' 次';
+        return [
+          { title:'岗位与待遇', key:'basics', fields:[['岗位方向',list(this.tagValues('roles'))],['工作地点',list(this.tagValues('locations'))],
+            ['薪酬范围',this.salarySummary],['可投学历',this.degrees[p.educationMax] || '未设置'],
+            ['作息',schedules],['求职平台',list(p.platforms.map(id=>this.platforms[id] || id))]] },
+          { title:'公司与筛选', key:'companies', fields:[['公司规模',companySize],['公司名单',companyList],
+            ['必须条件',p.required.filter(s=>s.trim()).join('\n') || '无'],['优先条件',p.preferred.filter(s=>s.trim()).join('\n') || '无'],
+            ['条件不明确',reviewRule,'allowReview']] },
+          { title:'距离与区域', key:'distance', fields:[['住址',this.source.homeLabel || '未设置'],['通勤距离',this.distanceSummary],
+            ['距离未知时',({review:'有上限时待核实',keep:'保留候选',exclude:'排除岗位'})[p.unknownDistance]],
+            ['优先区域',list(this.tagValues('preferredAreas'),'无')],['排除区域',list(this.tagValues('excludedAreas'),'无')]] },
+          { title:'招呼与跟进', key:'greetings', fields:[['招呼类型',this.greetingStyle?.label || '未设置'],...(p.greeting.style==='custom'?[['自定义文案',p.greeting.template || '待填写']]:[]),
+            ['跟进规则',followRule]] },
+        ];
       },
     },
     watch: {
@@ -227,6 +259,10 @@
       schedulePreview() {
         clearTimeout(this.previewTimer);
         const seq = ++this.previewSeq;
+        if (this.overviewMode) {
+          this.previewing = false;
+          return;
+        }
         this.previewError = '';
         this.previewing = true;
         this.previewTimer = setTimeout(async () => {
@@ -251,20 +287,30 @@
         this.loading = true;
         this.error = '';
         try {
-          this.fill(await request(null,'/preferences'));
+          const profile = await request(null,'/preferences');
+          this.overviewMode = !['#preferences-edit','#greetings','#companies'].includes(location.hash);
+          this.fill(profile);
           if (['#greetings','#companies'].includes(location.hash)) this.openPreferenceSection(location.hash.slice(1));
         }
         catch (error) { this.error = error.message || '读取失败，请检查本地看板是否正在运行。'; }
         finally { this.loading = false; }
       },
       openPreferenceSection(key, block = 'start') {
+        this.setOverview(false);
         this.$nextTick(() => {
           const field = this.$refs[key];
-          for (let section = field?.closest('details'); section; section = section.parentElement?.closest('details')) {
-            section.open = true;
-          }
+          const target = field?.closest('details');
+          for (const section of this.$refs.editor?.querySelectorAll('.preferences > details') ?? []) section.open = section === target;
           field?.scrollIntoView({ block });
         });
+      },
+      setOverview(visible) {
+        this.overviewMode = visible;
+        if (this.active && this.connected && ['#preferences','#preferences-overview','#preferences-edit','#greetings','#companies'].includes(location.hash)) {
+          history.replaceState(null,'',visible?'#preferences':'#preferences-edit');
+        }
+        if (this.source) this.schedulePreview();
+        if (visible) window.scrollTo(0,0);
       },
       reset() {
         if (this.dirty && !window.confirm('要撤销这次未保存的全部修改吗？')) return;
@@ -291,6 +337,9 @@
         const { accepted, preferred } = this.prefs.schedule;
         this.prefs.schedule.accepted = Object.keys(this.source.workScheduleLabels).filter(id => accepted.includes(id));
         if (accepted.length && preferred && !accepted.includes(preferred)) this.prefs.schedule.preferred = null;
+      },
+      changeReviewAllowance() {
+        this.prefs.allowReviewCategories = this.source.allowedReviewCategoryLabels.filter(label => this.prefs.allowReviewCategories.includes(label));
       },
       insertGreeting(field) {
         const box=this.$refs.greetingText;
@@ -346,6 +395,7 @@
         try {
           this.fill(await request(payload,'/preferences'));
           this.notice = '已保存求职偏好。';
+          this.setOverview(true);
           this.$emit('saved');
         } catch (error) {
           this.conflicts = error.conflicts || [];
@@ -357,12 +407,12 @@
       <section class="profile-page" aria-label="求职偏好">
         <div class="profile-top">
           <div class="page-heading">
-            <div><h1>求职偏好</h1><p>调整条件时可试算本地岗位，保存后用于后续求职。</p></div>
+            <div><h1>求职偏好</h1><p>{{ dirty ? '有未保存的修改' : overviewMode ? '当前用于找岗位、投递和跟进的偏好' : '调整条件时实时试算本地岗位' }}</p></div>
             <div v-if="connected" class="profile-actions">
-              <span class="change-count" v-if="dirty">已改 {{ updateCount }} 项</span>
               <button type="button" class="button" v-if="dirty" :disabled="saving || loading" @click="reset">撤销修改</button>
-              <button type="button" class="button" v-if="!dirty || conflicts.length" :disabled="saving || loading" @click="load">重新读取</button>
-              <button type="button" class="button primary" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : trialChanged ? '保存为长期偏好' : '保存修改' }}</button>
+              <button type="button" class="button" v-if="(!loading && !source) || (overviewMode && !dirty && source) || conflicts.length" :disabled="saving || loading" @click="load">重新读取</button>
+              <button v-if="source" type="button" class="button" :class="{primary:overviewMode && !dirty}" :disabled="saving || loading" @click="setOverview(!overviewMode)">{{ overviewMode ? '修改偏好' : '查看总览' }}</button>
+              <button type="button" class="button primary" v-if="source && (!overviewMode || dirty)" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : '保存偏好' }}</button>
             </div>
           </div>
           <p class="status-line" v-if="!connected">请运行「打开投递看板」后再查看或编辑档案。离线快照不包含偏好。</p>
@@ -373,10 +423,19 @@
           <p class="profile-saved" role="status" v-else-if="notice">{{ notice }}</p>
         </div>
 
-        <fieldset class="profile-layout" v-if="source" :disabled="saving || loading">
+        <section v-if="source && overviewMode" class="preference-overview" aria-label="偏好总览">
+          <div class="preference-overview-grid">
+            <section v-for="group in overviewSections" :key="group.title" class="panel preference-overview-card">
+              <header><h2>{{ group.title }}</h2><button type="button" class="profile-link" :aria-label="'修改'+group.title" @click="openPreferenceSection(group.key)">修改</button></header>
+              <dl><div v-for="[label,value,editKey] in group.fields" :key="label"><dt>{{ label }}</dt><dd :class="{'pref-value-empty':value==='无'||value==='未设置','pref-value-emphasis':label==='薪酬范围'}">{{ value }} <button v-if="editKey" type="button" class="profile-link pref-inline-edit" :aria-label="'修改'+label+'时的投递规则'" @click="openPreferenceSection(editKey)">修改规则</button></dd></div></dl>
+            </section>
+          </div>
+        </section>
+
+        <fieldset class="profile-layout" ref="editor" v-if="source" v-show="!overviewMode" :disabled="saving || loading">
           <div class="panel preferences">
             <details open ref="basics">
-              <summary>岗位筛选<span>{{ salarySummary }}</span></summary>
+              <summary>岗位与待遇<span>{{ salarySummary }}</span></summary>
               <div class="pref-fields">
                 <section class="pref-section">
                   <h3>岗位条件</h3>
@@ -424,50 +483,59 @@
                     </select>
                   </label>
                 </section>
-                <div class="pref-options">
-                  <details class="pref-extra" ref="companies">
-                    <summary>公司偏好<span>{{ companySummary }}</span></summary>
-                    <div class="pref-fields">
-                      <fieldset class="platform-picks schedule-picks size-picks">
-                        <legend>公司规模（可多选）</legend>
-                        <label><input type="checkbox" :checked="sizeUnrestricted" @change="chooseUnrestricted">不限</label>
-                        <label v-for="band in source.companySizeBands" :key="band.id">
-                          <input type="checkbox" :checked="sizeSelected.includes(band.id)" @change="toggleSizeBand(band.id)">{{ band.label }}
-                        </label>
-                      </fieldset>
-                      <p v-if="legacySizeLabel" class="profile-help">当前已保存 {{ legacySizeLabel }}，选择上方区间即可修改。</p>
-                      <label class="pref-inline" v-if="!sizeUnrestricted">筛选方式
-                        <select v-model="prefs.companySize.mode" aria-label="公司规模筛选方式"><option value="require">只看所选规模</option><option value="prefer">所选规模优先</option></select>
-                      </label>
-                      <div class="profile-subhead">
-                        <h3>公司推荐偏好</h3>
-                        <button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加偏好</button>
-                      </div>
-                      <div class="company-line" v-for="(company,i) in prefs.companies" :key="i">
-                        <input ref="companyRows" :aria-label="'公司名称 ' + (i+1)" type="text" placeholder="公司名称" v-model="company.name">
-                        <select :aria-label="'公司偏好 ' + (i+1)" v-model="company.mode">
-                          <option v-for="(name,id) in companyModes" :key="id" :value="id">{{ name }}</option>
-                        </select>
-                        <button class="icon-action remove" :aria-label="'移除公司 ' + (i+1)" type="button" @click="prefs.companies.splice(i,1)">×</button>
-                      </div>
-                      <p class="profile-help">按公司名称或已核实的全称匹配。面试结果可以在「面试」中登记。</p>
-                    </div>
-                  </details>
-                  <details class="pref-extra" ref="conditions">
-                    <summary>其他条件<span>{{ prefs.required.length }} 项必须 · {{ prefs.preferred.length }} 项优先</span></summary>
-                    <div class="pref-fields">
-                      <template v-for="key in ['required','preferred']" :key="key">
-                        <div class="profile-subhead"><h3>{{ titles[key] }}</h3>
-                          <button class="profile-link" type="button" @click="addLine(prefs[key],key)">＋ 添加{{ titles[key] }}</button>
-                        </div>
-                        <div v-for="(value,i) in prefs[key]" :key="i" class="fact-line">
-                          <textarea :ref="key" rows="2" :aria-label="titles[key] + ' ' + (i + 1)" v-model="prefs[key][i]" :placeholder="key === 'required' ? '例如 不接受外包' : '例如 自研产品优先'"></textarea>
-                          <button type="button" class="icon-action remove" :aria-label="'移除' + titles[key] + (i + 1)" @click="prefs[key].splice(i,1)">×</button>
-                        </div>
-                      </template>
-                    </div>
-                  </details>
+              </div>
+            </details>
+            <details ref="companies">
+              <summary>公司与筛选<span>{{ companySummary }}</span></summary>
+              <div class="pref-fields">
+                <section class="pref-section">
+                  <fieldset class="platform-picks schedule-picks size-picks">
+                    <legend>公司规模（可多选）</legend>
+                    <label><input type="checkbox" :checked="sizeUnrestricted" @change="chooseUnrestricted">不限</label>
+                    <label v-for="band in source.companySizeBands" :key="band.id">
+                      <input type="checkbox" :checked="sizeSelected.includes(band.id)" @change="toggleSizeBand(band.id)">{{ band.label }}
+                    </label>
+                  </fieldset>
+                  <p v-if="legacySizeLabel" class="profile-help">当前已保存 {{ legacySizeLabel }}，选择上方区间即可修改。</p>
+                  <label class="pref-inline" v-if="!sizeUnrestricted">筛选方式
+                    <select v-model="prefs.companySize.mode" aria-label="公司规模筛选方式"><option value="require">只看所选规模</option><option value="prefer">所选规模优先</option></select>
+                  </label>
+                  <div class="profile-subhead">
+                    <h3>公司名单</h3>
+                    <button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加公司</button>
+                  </div>
+                  <div class="company-line" v-for="(company,i) in prefs.companies" :key="i">
+                    <input ref="companyRows" :aria-label="'公司名称 ' + (i+1)" type="text" placeholder="公司名称" v-model="company.name">
+                    <select :aria-label="'公司偏好 ' + (i+1)" v-model="company.mode">
+                      <option v-for="(name,id) in companyModes" :key="id" :value="id">{{ name }}</option>
+                    </select>
+                    <button class="icon-action remove" :aria-label="'移除公司 ' + (i+1)" type="button" @click="prefs.companies.splice(i,1)">×</button>
+                  </div>
+                  <p class="profile-help">按公司名称或已核实的全称匹配。</p>
+                </section>
+                <section class="pref-section" v-for="key in ['required','preferred']" :key="key">
+                  <div class="profile-subhead"><h3>{{ titles[key] }}</h3>
+                    <button class="profile-link" type="button" @click="addLine(prefs[key],key)">＋ 添加{{ titles[key] }}</button>
+                  </div>
+                  <div v-for="(value,i) in prefs[key]" :key="i" class="fact-line">
+                    <textarea :ref="key" rows="2" :aria-label="titles[key] + ' ' + (i + 1)" v-model="prefs[key][i]" :placeholder="key === 'required' ? '例如 不接受外包' : '例如 自研产品优先'"></textarea>
+                    <button type="button" class="icon-action remove" :aria-label="'移除' + titles[key] + (i + 1)" @click="prefs[key].splice(i,1)">×</button>
+                  </div>
+                </section>
+              </div>
+            </details>
+            <details ref="allowReview">
+              <summary>条件不明确时投递<span>{{ prefs.allowReviewCategories.length ? '允许 ' + prefs.allowReviewCategories.length + ' 类' : '全部先核实' }}</span></summary>
+              <div class="pref-fields">
+                <p class="profile-help">勾选允许投递的未知条件。一个岗位的所有未知条件都需选中。</p>
+                <div class="review-picks" role="group" aria-label="允许投递的待核实条件">
+                  <label v-for="label in source.allowedReviewCategoryLabels" :key="label" class="review-pick">
+                    <input type="checkbox" v-model="prefs.allowReviewCategories" :value="label" @change="changeReviewAllowance">
+                    <span><strong>{{label}}</strong><small>{{reviewHints[label]}}</small></span>
+                  </label>
                 </div>
+                <div class="review-pick-actions"><button class="profile-link" type="button" @click="prefs.allowReviewCategories=source.allowedReviewCategoryLabels.filter(label=>['作息','公司条件'].includes(label))">推荐选择（作息、公司条件）</button><button class="profile-link" type="button" @click="prefs.allowReviewCategories=[...source.allowedReviewCategoryLabels]">全选</button><button class="profile-link" type="button" @click="prefs.allowReviewCategories=[]">清空</button></div>
+                <p class="profile-help">明确不符合的岗位会被排除。历史投递状态须核实平台回执。</p>
               </div>
             </details>
             <details ref="distance">
@@ -479,7 +547,7 @@
                   <label>最大距离（公里）<input type="number" step="any" min="0" v-model.number="prefs.maxDistanceKm" placeholder="不限"></label>
                 </div>
                 <label>无法确认距离时<select v-model="prefs.unknownDistance"><option value="review">设了距离上限时待核实</option><option value="keep">保留候选</option><option value="exclude">排除岗位</option></select></label>
-                <p class="profile-help">按住址到实际工作地点的直线距离计算。清空两个距离即可取消限制。</p>
+                <p class="profile-help">按直线距离计算，留空表示不限。距离待核实时，按「条件不明确时投递」的选择处理。</p>
                 <tag-field v-for="key in ['preferredAreas','excludedAreas']" :key="key" :label="titles[key]" :items="prefs[key]"
                   :pending="pending[key]" placeholder="输入区、镇或街道" @type="pending[key] = $event" @commit="commitTag(key)" @remove="prefs[key].splice($event,1)"></tag-field>
               </div>
@@ -522,37 +590,26 @@
             </details>
           </div>
           <aside class="pref-side">
-            <div class="panel pref-jump">
-              <h2>偏好设置</h2>
-              <button v-for="(item,key) in sections" type="button" :key="key" @click="openPreferenceSection(key)">
-                {{item}} <span aria-hidden="true">›</span>
-              </button>
-            </div>
             <div class="panel pref-counts" aria-label="筛选结果">
-              <h2>{{trialChanged?'试算结果':'岗位匹配'}}</h2>
-            <p v-if="criteria" class="trial-criteria">
-              <b>{{ criteria.label }}</b> {{ criteria.summary || '尚未设置' }}
-              <span v-if="criteria.missing?.length"> · 待补 {{ criteria.missing.join('、') }}</span>
-            </p>
-            <div aria-live="polite">
-              <span v-if="previewError">{{ previewError }}</span>
-              <span v-else-if="previewing || !preview">正在试算本地岗位…</span>
-              <span v-else-if="!prefs.platforms.length">请先选择求职平台。</span>
-              <span v-else-if="!jobs.length">在对话中让求职助手找岗位后，这里会实时显示筛选结果。</span>
-              <template v-else>
-                <span>本地 {{ preview.after.total }} 个</span>
-                <strong>通过初筛 <template v-if="trialChanged && preview.before.eligible !== preview.after.eligible">{{ preview.before.eligible }} → </template>{{ preview.after.eligible }}</strong>
-                <span>其中未跟踪 {{ preview.after.untracked }}</span>
-                <span>待核实 {{ preview.after.review }}</span>
-                <span>已排除 {{ preview.after.excluded }}</span>
-                <span v-if="!preview.after.eligible && preview.exclusions?.length">
-                  主要排除原因 {{ preview.exclusions.slice(0,2).map(item => item.reason + ' ' + item.count + ' 个').join('、') }}
-                </span>
-              </template>
+              <h2>本地岗位初筛</h2>
+              <div aria-live="polite">
+                <p v-if="previewError">{{ previewError }}</p>
+                <p v-else-if="previewing || !preview">正在试算…</p>
+                <p v-else-if="!prefs.platforms.length">请先选择求职平台。</p>
+                <p v-else-if="!jobs.length">收录岗位后自动显示试算结果。</p>
+                <template v-else>
+                  <p class="trial-total">{{ trialChanged ? '调整后' : '已保存条件' }} · 共 {{ preview.after.total }} 个岗位</p>
+                  <dl class="trial-stats">
+                    <div class="trial-stat-primary"><dt>通过初筛 <small>未跟踪 {{ preview.after.untracked }}</small></dt><dd><template v-if="trialChanged && preview.before.eligible !== preview.after.eligible"><small>{{ preview.before.eligible }} → </small></template>{{ preview.after.eligible }}</dd></div>
+                    <div><dt>待核实 <small>允许投递 {{ preview.after.reviewAllowed }}（未跟踪 {{ preview.after.reviewAllowedUntracked }}）</small></dt><dd>{{ preview.after.review }}</dd></div>
+                    <div><dt>已排除</dt><dd>{{ preview.after.excluded }}</dd></div>
+                  </dl>
+                  <p class="profile-help" v-if="!preview.after.eligible && preview.exclusions?.length">主要排除原因 {{ preview.exclusions.slice(0,2).map(item => item.reason + ' ' + item.count + ' 个').join('、') }}</p>
+                </template>
+              </div>
+              <button v-if="jobs.length" type="button" :disabled="previewing || !preview || !!previewError || !prefs.platforms.length || saving"
+                class="button" @click="$refs.trial.showModal()">查看筛选结果</button>
             </div>
-            <button v-if="jobs.length" type="button" :disabled="previewing || !preview || !!previewError || !prefs.platforms.length || saving"
-              class="button" @click="$refs.trial.showModal()">{{ trialChanged ? '仅本次筛选' : '查看岗位' }}</button>
-          </div>
           </aside>
         </fieldset>
 

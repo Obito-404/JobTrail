@@ -9,6 +9,27 @@ const reasonRules = [
 ];
 
 export const reviewCategoryLabels = [...reasonRules.map(([label]) => label), '其他'];
+export const allowedReviewCategoryLabels = reviewCategoryLabels.filter(label => label !== '投递状态');
+
+export function allowsReview(categories, allowed = []) {
+  return categories.length > 0 && categories.every(label => allowedReviewCategoryLabels.includes(label) && allowed.includes(label));
+}
+
+export function combineAssessment(screen, assessment) {
+  if (!screen) return { status: 'unassessed' };
+  if (screen.status === 'excluded') return { status: 'excluded', reason: screen.reasons[0] };
+  if (assessment?.status === 'excluded') return assessment;
+  if (screen.status === 'review') return { status: 'review', reason: screen.reasons[0] };
+  return assessment ?? { status: 'unassessed' };
+}
+
+export function applicationDecision(screen, model, prefs) {
+  const assessment = combineAssessment(screen, model ?? { status: 'eligible' });
+  const categories = reviewCategories({ assessment, screenReasons: screen.reasons, matchAssessment: model });
+  const reviewAllowed = assessment.status === 'review' && allowsReview(categories, prefs.allowReviewCategories);
+  return { status: assessment.status, reason: assessment.reason, reviewCategories: categories, reviewAllowed,
+    allowed: ['eligible','matched'].includes(assessment.status) || reviewAllowed };
+}
 
 export function unresolvedExclusion(reason) {
   if (typeof reason !== 'string') return null;
@@ -33,6 +54,22 @@ export function historicalRecheck(row) {
   if (row?.assessment?.status !== 'excluded') return null;
   const reason = row.matchAssessment?.status === 'excluded' ? row.matchAssessment.reason : row.assessment.reason;
   return unresolvedExclusion(reason);
+}
+
+// Keep independent model judgments, including older reports which did not
+// distinguish the model assessment from the initial hard-filter reasons.
+export function observationAssessment(row) {
+  if (!row) return null;
+  const recheck = historicalRecheck(row);
+  if (recheck) return { status:'review', reason:recheck.reason, reviewCategories:[recheck.category] };
+  if (row.assessment.status === 'review' && reviewCategories(row).includes('投递状态')) {
+    return { status:'review', reason:row.assessment.reason, reviewCategories:['投递状态'] };
+  }
+  if (row.matchAssessment) return row.matchAssessment;
+  if (['excluded','review'].includes(row.assessment.status) && row.assessment.reason && !row.screenReasons?.includes(row.assessment.reason)) {
+    return row.assessment;
+  }
+  return null;
 }
 
 export function exclusionCategory(reason, role) {

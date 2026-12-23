@@ -6,6 +6,7 @@ import { choice, companySizePreference, defaultPrefs, educationChoices, educatio
 import { platforms } from './platforms.mjs';
 import { legacyWeekendMode, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules, interviewExclusions } from './interviews.mjs';
+import { allowedReviewCategoryLabels } from './review-reasons.mjs';
 
 const activeResumeSetting = 'activeResumeId';
 
@@ -115,6 +116,8 @@ function normalizePrefs(prefs) {
   if (min !== null && max !== null && min > max) throw new Error('薪酬下限不能超过上限');
   const legacy = choice(prefs.doubleWeekend, ['any', 'prefer', 'require'], '双休偏好');
   const schedule = normalizeWorkSchedule(prefs.schedule, legacy);
+  const allowedReview = stringList(prefs.allowReviewCategories, '允许投递的待核实条件')
+    .map(label => choice(label, allowedReviewCategoryLabels, '允许投递的待核实条件'));
   if (prefs.maxDistanceKm && prefs.preferredDistanceKm > prefs.maxDistanceKm) {
     throw new Error('优先距离不能大于最大距离');
   }
@@ -137,6 +140,7 @@ function normalizePrefs(prefs) {
     platforms: stringList(prefs.platforms, 'platforms').map(platformId),
     educationMax: prefs.educationMax == null ? null : choice(prefs.educationMax, educationChoices, '岗位学历上限'),
     companySize: companySizePreference(prefs.companySize),
+    allowReviewCategories: allowedReviewCategoryLabels.filter(label => allowedReview.includes(label)),
     required: stringList(prefs.required, 'required'),
     preferred: stringList(prefs.preferred, 'preferred'),
   };
@@ -173,6 +177,7 @@ export function describeSearch(prefs) {
       schedule.preferred && `${workScheduleLabels[schedule.preferred]}优先`,
       educationMax && educationMax !== 'any' && `${educationLabels[educationMax]}及以下`,
       prefs.companySize && prefs.companySize.mode !== 'any' && `公司规模 ${formatCompanySize(prefs.companySize)}`,
+      prefs.allowReviewCategories?.length && `允许待核实投递 ${prefs.allowReviewCategories.join('、')}`,
       prefs.platforms.map(id => platforms[id].name).join('、'),
     ].filter(Boolean).join(' · '),
     missing: [

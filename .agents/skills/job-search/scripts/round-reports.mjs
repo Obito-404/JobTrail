@@ -53,7 +53,7 @@ function mergeSearch(groups, incoming, observedAt) {
   }
 }
 
-const searchCounts = ({ exclusionReasons, ...counts }) => counts;
+const searchCounts = ({ exclusionReasons, reviewAllowedIds, ...counts }) => counts;
 
 const jobIdentity = id => JSON.stringify(['job', id]);
 const threadIdentity = row => JSON.stringify([row.platform, row.account, row.threadId]);
@@ -158,6 +158,16 @@ function mergeReports(reports, jobs) {
 
 function currentJobs(db, sources) {
   return new Map((sources.jobs ?? listJobs(db, null, {}, [])).map(job => [JSON.stringify([job.platform, job.id]), job]));
+}
+
+export function latestSearchObservation(db, job) {
+  const row = db.prepare(`
+    SELECT rr.updated_at, item.value AS body
+    FROM round_reports AS rr, json_each(rr.body) AS platform, json_each(platform.value, '$.rows') AS item
+    WHERE rr.kind = 'search' AND json_extract(platform.value, '$.platform') = ? AND json_extract(item.value, '$.id') = ?
+    ORDER BY rr.updated_at DESC, rr.rowid DESC LIMIT 1
+  `).get(job.platform, job.id);
+  return row ? { ...correctSalaryOutcome(JSON.parse(row.body), job), observedAt: row.updated_at } : null;
 }
 
 export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources = {}) {

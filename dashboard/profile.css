@@ -13,7 +13,6 @@
 .profile-actions, .profile-subhead, .fact-line, .confirm-actions,
 .pref-home { display: flex; align-items: center; gap: 10px; }
 .profile-actions { flex-wrap: wrap; justify-content: flex-end; }
-.change-count { font-size: 13px; font-weight: 600; color: var(--accent); }
 .profile-layout, .platform-picks { min-width: 0; border: 0; margin: 0; padding: 0; }
 .profile-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,30%); align-items: start; gap: 20px; }
 .profile-layout > * { min-width: 0; scroll-margin-top: 134px; }
@@ -52,7 +51,7 @@
 .text-foot { margin-top: 6px; }
 .attachment-note { margin: 4px 0 12px; color: var(--waiting); }
 .preferences details { border-bottom: 1px solid var(--line); }
-.preferences details, .pref-group { scroll-margin-top: 150px; }
+.preferences details, .pref-group, .pref-section { scroll-margin-top: 150px; }
 .preferences details:last-child { border-bottom: 0; }
 .preferences summary {
   display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 700;
@@ -68,14 +67,12 @@
 .preferences details[open] > summary, .preferences summary:hover { color: var(--accent); }
 .pref-fields { display: grid; gap: 11px; padding: 0 20px 14px; }
 .pref-section { display: grid; gap: 10px; }
-.pref-section + .pref-section, .pref-options { border-top: 1px solid var(--line); }
+.pref-section + .pref-section { border-top: 1px solid var(--line); }
 .pref-section + .pref-section { padding-top: 12px; }
 .profile-layout label.pref-inline { display: grid; grid-template-columns: 1fr minmax(118px, 45%); align-items: center; gap: 8px; }
 .pay-fields.has-range { display: grid; grid-template-columns: minmax(0,1.25fr) repeat(2,minmax(0,1fr)); gap: 9px; }
 .pay-fields input, .pay-fields select { width: 100%; }
 .job-basics-options { grid-template-columns: minmax(0,2fr) minmax(0,3fr); }
-.pref-options .pref-extra > summary { padding-inline: 0; font-size: 13px; font-weight: 560; }
-.pref-options .pref-fields { padding-inline: 0; }
 .pref-group + .pref-group { border-top: 1px solid var(--line); padding-top: 13px; }
 .pref-fields > * { min-width: 0; }
 .pref-fields .profile-help { margin-top: -3px; }
@@ -98,6 +95,28 @@
 .schedule-picks { gap: 6px; }
 .schedule-picks label { padding: 5px 7px; min-height: 34px; border: 1px solid var(--line-strong); border-radius: 7px; }
 .schedule-picks label:has(input:checked) { border-color: var(--accent); background: var(--tint); }
+.review-picks { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.profile-layout .review-pick { display: flex; align-items: flex-start; gap: 9px; min-height: 54px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); cursor: pointer; }
+.review-pick:has(input:checked) { border-color: var(--accent); background: var(--tint); }
+.review-pick input { width: 16px; height: 16px; min-height: 0; accent-color: var(--accent); margin: 3px 0 0; flex-shrink: 0; }
+.review-pick strong, .review-pick small { display: block; }
+.review-pick small { color: var(--muted); font-weight: 400; margin-top: 3px; font-size: 12px; line-height: 1.5; }
+.review-pick-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.preference-overview-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; align-items: stretch; }
+.preference-overview-card { padding: 14px 20px; min-width: 0; }
+.preference-overview-card header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line-strong); }
+.preference-overview-card h2 { font-size: 16px; margin: 0; }
+.preference-overview-card header button { min-height: 28px; padding-inline: 6px; }
+.preference-overview-card dl { margin: 0; }
+.preference-overview-card dl > div { display: grid; grid-template-columns: minmax(94px,25%) minmax(0,1fr); gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+.preference-overview-card dl > div:last-child { border: 0; padding-bottom: 0; }
+.preference-overview-card dt { color: var(--muted); font-size: 13px; }
+.preference-overview-card dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
+.preference-overview-card .pref-value-empty { color: var(--muted); }
+.preference-overview-card .pref-value-emphasis { color: var(--accent); font-weight: 650; }
+.pref-inline-edit { margin-inline-start: 5px; white-space: nowrap; }
+@media (max-width:770px) { .preference-overview-grid { grid-template-columns: 1fr; } }
+@media (max-width:480px) { .review-picks { grid-template-columns: 1fr; } .preference-overview-card { padding: 12px 14px; } .preference-overview-card dl > div { grid-template-columns: minmax(86px,25%) minmax(0,1fr); } }
 .size-picks label { white-space: nowrap; }
 .tag-entry {
   background: var(--field); border-radius: 8px; padding: 5px 7px; min-height: 40px; border: 1px solid var(--line-strong);
@@ -133,10 +152,9 @@
   .profile-top { padding-block: 13px 10px; }
   .profile-top .page-heading { gap: 8px; flex-wrap: wrap; }
   .profile-top h1 { font-size: 22px; }
-  .profile-top .page-heading p { display: none; }
+  .profile-page .profile-top .page-heading p { font-size: 12px; }
   .profile-actions { gap: 6px; }
   .profile-actions .button { font-size: 12px; min-height: 44px; padding: 5px 8px; }
-  .change-count { display: none; }
 }
 @media (max-width: 560px) {
   .pref-pair { gap: 8px; }
@@ -145,16 +163,18 @@
   .job-basics-options { grid-template-columns: 1fr; }
   .confirm-actions small { flex-basis: 100%; }
 }
-.pref-side {display:grid;gap:16px;position:sticky;top:116px}
+.pref-side {position:sticky;top:116px}
 .pref-side .panel {padding:18px 20px}
-.pref-side h2 {font-size:16px;margin:0 0 12px}
-.pref-jump button {display:flex;align-items:center;justify-content:space-between;width:100%;font-size:14px;padding:9px 0;color:var(--ink)}
-.pref-jump button span {color:var(--muted)}
-.pref-jump button:hover {color:var(--accent)}
+.pref-side h2 {font-size:16px;margin:0 0 8px}
 .pref-counts {font-size:13px;overflow-wrap:anywhere}
-.pref-counts .trial-criteria {color:var(--muted);line-height:1.7}
-.pref-counts [aria-live] {display:flex;flex-wrap:wrap;gap:6px 14px;border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
-.pref-counts strong {color:var(--accent)}
+.trial-total {color:var(--muted);font-size:12px;margin:0 0 6px}
+.trial-stats {margin:0}
+.trial-stats > div {display:flex;justify-content:space-between;align-items:baseline;gap:11px;padding:10px 0;border-bottom:1px solid var(--line)}
+.trial-stats dt {color:var(--ink);font-size:13px}
+.trial-stats dt small {display:block;color:var(--muted);font-size:11px;margin-top:3px}
+.trial-stats dd {color:var(--ink);font-size:19px;font-weight:650;white-space:nowrap;margin:0}
+.trial-stat-primary dd {color:var(--accent)}
+.trial-stats dd small {font-size:12px;color:var(--muted);font-weight:400}
 .pref-counts button {width:100%;margin-top:14px}
 @media(max-height:810px) { .pref-side {position:static} }
 @media(max-width:770px) {
@@ -162,8 +182,7 @@
   .profile-layout>* {width:100%}
   .pref-side {position:static;order:-1}
   .pref-side .panel {padding:12px 15px}
-  .pref-jump,.pref-counts .trial-criteria {display:none}
-  .pref-counts h2 {display:none}
-  .pref-counts [aria-live] {border:0;padding:0;margin:0}
+  .pref-counts h2 {font-size:14px}
+  .trial-stats > div {padding-block:7px}
   .pref-counts button {min-height:32px;margin-top:8px}
 }

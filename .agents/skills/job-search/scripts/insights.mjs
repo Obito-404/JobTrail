@@ -63,12 +63,16 @@ export function selectJobs(jobs, pipeline, prefs, now = new Date()) {
 }
 
 function counts(rows) {
-  const result = { total: 0, eligible: 0, review: 0, excluded: 0, untracked: 0 };
+  const result = { total: 0, eligible: 0, review: 0, excluded: 0, untracked: 0, reviewAllowed: 0, reviewAllowedUntracked: 0 };
   for (const { job, tracked, inScope } of rows) {
     if (!inScope) continue;
     result.total++;
     result[job.screen.status]++;
     if (!tracked && job.screen.status === 'eligible') result.untracked++;
+    if (job.screen.status === 'review' && job.applicationCheck.reviewAllowed) {
+      result.reviewAllowed++;
+      if (!tracked) result.reviewAllowedUntracked++;
+    }
   }
   return result;
 }

@@ -77,12 +77,44 @@ test('Vue 模板可编译，空库的各个视图可渲染', async () => {
   assert.match(await renderView(snapshot,'resume'),/我的简历.*导出 PDF/s);
   assert.match(await renderView(snapshot,'preferences'),/求职偏好/);
   assert.doesNotMatch(await renderView(snapshot,'preferences'),/导出 PDF|简历正文/);
-  for(const [hash,target] of Object.entries({'#profile':'resume','#resume':'resume','#preferences':'preferences','#greetings':'preferences','#companies':'preferences'})){
+  for(const [hash,target] of Object.entries({'#profile':'resume','#resume':'resume','#preferences':'preferences','#preferences-overview':'preferences','#preferences-edit':'preferences','#greetings':'preferences','#companies':'preferences'})){
     assert.equal(loadBoard(snapshot,hash).component.data().view,target);
   }
   assert.match(await renderView(snapshot,'analysis'),/已核实样本回复率/);
   assert.doesNotMatch(await renderView(snapshot,'analysis'),/招呼文案/);
   assert.match(await renderView(snapshot,'nearby'),/暂无工作地点|当前筛选没有工作地点/);
+});
+
+test('求职偏好首页先展示完整总览，分组编辑与未明条件规则均有入口',async()=>{
+  const snapshot=readSnapshot(emptyDir);
+  const {window}=loadBoard(snapshot,'#preferences');
+  const panel=window.JobTrailProfile;
+  const source=readDashboardProfile(emptyDir);
+  source.preferences={...source.preferences,roles:['示例岗位'],locations:['示例城市'],allowReviewCategories:['作息','公司条件'],
+    monthlyMinCny:10000,required:['示例必须条件']};
+  function render(overviewMode){
+    const app=createSSRApp({...panel,data(){
+      const state={...panel.data(),source,overviewMode};
+      panel.methods.fillPreferences.call(state,source.preferences);
+      return state;
+    }},{active:true,connected:true,platforms:{boss:'BOSS直聘'},jobs:[]});
+    app.component('job-list',window.JobTrailSelection);
+    return renderToString(app);
+  }
+  assert.equal(panel.data().overviewMode,true);
+  const overview=await render(true);
+  assert.equal((overview.match(/class="panel preference-overview-card"/g)||[]).length,4);
+  assert.match(overview,/修改岗位与待遇/);
+  assert.match(overview,/修改公司与筛选/);
+  assert.match(overview,/作息、公司条件不明确可投/);
+  assert.match(overview,/修改条件不明确时的投递规则/);
+  assert.match(overview,/示例必须条件/);
+  assert.match(overview,/class="profile-layout"[^>]*style="display:none;/);
+  const editor=await render(false);
+  assert.doesNotMatch(editor,/class="panel preference-overview-card"/);
+  assert.match(editor,/查看总览/);
+  assert.match(editor,/保存偏好/);
+  assert.match(editor,/本地岗位初筛/);
 });
 
 test('今天用一张平台总览显示找岗和实际投递，合并待处理数量', async () => {
@@ -181,6 +213,14 @@ test('首页按平台和结果下钻，找岗位按搜岗日期保留历史筛�
   assert.match(review,/仅薪资未确认的岗位/);
   assert.doesNotMatch(review,/仅地点未确认的岗位|本日符合的岗位/);
   assert.match(review,/部分岗位有多个待核实原因/);
+  snapshot.allowReviewCategories=['薪资'];
+  const allowed=await renderView(snapshot,'jobs',{jobScope:'review',jobContext:{platform:'boss',dateFrom:today,dateTo:today,reviewDisposition:'allowed'}});
+  assert.match(allowed,/仅薪资未确认的岗位.*允许投递/s);
+  assert.doesNotMatch(allowed,/作息和薪资未确认的岗位|仅地点未确认的岗位/);
+  const waiting=await renderView(snapshot,'jobs',{jobScope:'review',jobContext:{platform:'boss',dateFrom:today,dateTo:today,reviewDisposition:'waiting'}});
+  assert.match(waiting,/作息和薪资未确认的岗位/);
+  assert.match(waiting,/仅地点未确认的岗位/);
+  assert.doesNotMatch(waiting,/仅薪资未确认的岗位/);
   const applied = await renderView(snapshot,'jobs',{jobScope:'all',jobContext:{platform:'boss',dateFrom:today,dateTo:today,dateSource:'application',applicationFilter:'sent'}});
   assert.match(applied,/本日投递的旧岗位.*已投递/s);
   assert.doesNotMatch(applied,/本日符合的岗位/);

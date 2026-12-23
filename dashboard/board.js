@@ -45,7 +45,7 @@
     const hash=location.hash?.slice(1);
     if(hash==='chats')return 'records';
     if(hash==='profile')return 'resume';
-    if(['greetings','companies'].includes(hash))return 'preferences';
+    if(['greetings','companies','preferences-overview','preferences-edit'].includes(hash))return 'preferences';
     return ['resume','preferences','analysis','nearby','jobs','records','interviews'].includes(hash)?hash:'progress';
   };
 
@@ -119,10 +119,11 @@
       jobListItems() { return [...this.snapshot.workplaceJobs, ...(this.snapshot.activityJobs ?? [])]; },
       mapJobs() {
         if (!this.mapContext) return this.snapshot.workplaceJobs;
-        const { scope, reviewCategory, exclusionCategory } = this.mapContext;
-        return window.JobTrailJobDates.datedJobs(this.snapshot.workplaceJobs, this.mapContext).filter(job =>
+        const { scope, reviewCategory, reviewDisposition, exclusionCategory } = this.mapContext;
+        return window.JobTrailJobDates.datedJobs(this.snapshot.workplaceJobs, { ...this.mapContext, allowReviewCategories:this.snapshot.allowReviewCategories }).filter(job =>
           (!['matched','review','excluded','already','unassessed'].includes(scope) || job.assessment.status === scope)
           && (scope !== 'review' || !reviewCategory || (job.reviewCategories.length ? job.reviewCategories : ['其他']).includes(reviewCategory))
+          && (scope !== 'review' || !reviewDisposition || (reviewDisposition === 'allowed') === job.reviewAllowed)
           && (scope !== 'excluded' || !exclusionCategory || job.exclusionCategory === exclusionCategory));
       },
       dailyOverview() {
@@ -135,7 +136,7 @@
         const overviewRow = (platform, name, search, apply) => ({
           platform, name, found: search?.found ?? null, missingId: search?.missingId ?? 0, already: search?.final.already ?? 0,
           matched: search?.final.matched ?? null,
-          review: search?.final.review ?? null, excluded: search?.final.excluded ?? null, unassessed: search?.final.unassessed ?? null,
+          review: search?.final.review ?? null, reviewAllowed: search?.reviewAllowed ?? 0, excluded: search?.final.excluded ?? null, unassessed: search?.final.unassessed ?? null,
           reviewDetail: search?.reviewCategories?.map(reason => `${reason.label} ${number.format(reason.count)}`).join(' · ') || null,
           sent: apply?.sent ?? null, contactOnly: apply?.contactOnly ?? null,
           pending: apply ? apply.pending + apply.failed + apply.unprocessed : null,
@@ -284,6 +285,7 @@
           if (['#greetings','#companies'].includes(location.hash)) {
             this.$refs.profile?.openPreferenceSection(location.hash.slice(1));
           }
+          if (['#preferences','#preferences-overview','#preferences-edit'].includes(location.hash)) this.$refs.profile?.setOverview(location.hash !== '#preferences-edit');
         }
       },
       chooseView(view, scope = 'eligible') {
@@ -292,6 +294,7 @@
         if (view === 'nearby') this.mapContext = null;
         this.view = view;
         if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
+        if (view === 'preferences') this.$refs.profile?.setOverview(true);
         window.scrollTo(0, 0);
       },
       openDailyJobs(platform, scope = 'all', dateSource = 'search', applicationFilter = '', reviewCategory = '') {
@@ -368,7 +371,7 @@
         const {query,platform,city,scope}=source;
         const listContext = map ? this.mapContext : {
           dateFrom: source.dateFrom, dateTo: source.dateTo, dateSource: source.dateSource,
-          applicationFilter: source.applicationFilter, reviewCategory: source.reviewCategory, exclusionCategory: source.exclusionCategory, scope,
+          applicationFilter: source.applicationFilter, reviewCategory: source.reviewCategory, reviewDisposition: source.reviewDisposition, exclusionCategory: source.exclusionCategory, scope,
         };
         const mapScope = listContext?.dateFrom || listContext?.dateTo || listContext?.applicationFilter
           || ['matched','review','excluded','already','unassessed'].includes(scope) ? 'all' : scope;
