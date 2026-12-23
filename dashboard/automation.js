@@ -6,6 +6,7 @@
     { id:'review', name:'半自动', hint:'先看岗位与文案，逐条确认' },
     { id:'auto', name:'全自动', hint:'按偏好投递、回复和跟进' },
   ];
+  const previewRuns=3;
   const tasks = list => list.map(id => names[id]).join('、');
   const date = iso => new Date(iso).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false });
   const SharedIntervals = {
@@ -81,10 +82,11 @@
     props: ['info','connected','active','loadError'],
     emits: ['updated','navigate','refresh','draft'],
     data() {
-      return { form:null, intervalsDirty:false, busy:false, error:'', notice:'', original:'', revision:null, accountKey:'', states, names, modes };
+      return { form:null, openRunId:null, showAllRuns:false, previewRuns, intervalsDirty:false, busy:false, error:'', notice:'', original:'', revision:null, accountKey:'', states, names, modes };
     },
     computed: {
       enabled() { return this.info?.config.enabled; },
+      visibleRuns() { return this.showAllRuns ? this.info.runs : this.info.runs.slice(0,previewRuns); },
       pausedSites() { return (this.info?.sites || []).filter(site=>site.hold || site.exhausted); },
       issues() { return (this.info?.issues || []).filter(row=>!this.pausedSites.some(site=>site.platform===row.platform)); },
       hasDraft() { return Boolean(this.dirty || this.intervalsDirty); },
@@ -111,12 +113,26 @@
     },
     watch: {
       'form.platforms': {deep:true,handler(ids){ if (ids && !ids.includes('boss')) this.form.jobs.greet=false; }},
-      info: { immediate:true, handler(value) { if (value && !this.dirty && this.stale) this.reset(value); } },
+      info: { immediate:true, handler(value,previous) {
+        if (!value) return;
+        if (!this.dirty && this.stale) this.reset(value);
+        const latest=value.runs[0];
+        const index=value.runs.findIndex(run=>run.id===this.openRunId);
+        if (index<0) this.openRunId=null;
+        if (index>=previewRuns) this.showAllRuns=true;
+        if (!this.openRunId && latest?.status==='running' && latest.id!==previous?.runs[0]?.id) {
+          this.openRunId=latest.id;
+        }
+      } },
       hasDraft(value) { this.$emit('draft',value); },
       dirty(value) { if (value) this.notice=''; },
     },
     methods: {
       date, tasks,
+      toggleRunList() {
+        if (this.showAllRuns && this.info.runs.findIndex(r=>r.id===this.openRunId)>=previewRuns) this.openRunId=null;
+        this.showAllRuns=!this.showAllRuns;
+      },
       chooseMode(id) {
         this.form.mode=id;
         const auto=id==='auto';
@@ -183,7 +199,36 @@
       <p v-else-if="loadError" role="alert" class="status-line error">{{ loadError }} <button class="profile-link" @click="$emit('refresh')">重试</button></p>
       <p v-else-if="!info" class="empty">正在读取计划…</p>
       <template v-if="info && form">
-        <activity-panel v-if="connected && active" :info="info" @refresh="$emit('refresh')"></activity-panel>
+        <section class="panel auto-log" aria-label="最近运行">
+          <header>
+            <h2>最近运行</h2>
+            <button v-if="info.runs.length>previewRuns" type="button" class="profile-link" :aria-expanded="showAllRuns" @click="toggleRunList">
+              {{ showAllRuns ? '只看最近 '+previewRuns+' 次' : '查看全部 '+info.runs.length+' 次' }}
+            </button>
+          </header>
+          <p v-if="enabled && info.worker">后台服务{{ info.worker.online?'运行中':'正在启动或离线' }}　{{info.worker.error}}</p>
+          <p v-for="t in info.queue" :key="t.platform+t.task">{{name(t.platform)}} · {{ names[t.task] }}　预计 {{date(t.after)}} {{ t.attempt ? '补查' : '执行' }}</p>
+          <p v-if="!info.runs.length">首次运行后，展开任务可查看运行日志、AI 判断摘要和平台结果。</p>
+          <article v-for="run in visibleRuns" :key="run.id" class="run-entry">
+            <button type="button" class="run-toggle" :aria-expanded="openRunId===run.id" :aria-controls="'run-'+run.id"
+              @click="openRunId=openRunId===run.id ? null : run.id">
+              <time :datetime="run.startedAt">{{ date(run.startedAt) }}</time>
+              <strong>{{ run.attempt ? '补查 · ' : '' }}{{ tasks(run.tasks) }}</strong>
+              <span class="run-state" :class="'run-'+run.status">{{ states[run.status] }}</span>
+              <span class="run-link">{{openRunId===run.id ? '收起日志' : '查看日志'}}</span>
+            </button>
+            <div :id="'run-'+run.id" v-show="openRunId===run.id" class="run-content">
+              <activity-panel v-if="connected && active && openRunId===run.id" :info="info" :run="run" @refresh="$emit('refresh')"></activity-panel>
+              <div v-if="run.quickChecks || run.usage?.length || run.sent || run.pending || run.results?.length" class="run-results">
+                <h3>平台结果与用量</h3>
+                <p v-if="run.quickChecks">{{run.quickChecks}} 个平台由本地脚本检查</p>
+                <p v-if="run.sent || run.pending">已核实发送 {{run.sent}} 次 · 待核实 {{run.pending}} 次</p>
+                <p v-for="meter in run.usage" :key="meter.platform">{{ name(meter.platform) }} · 页面操作 {{ meter.pages }} 次 · 尝试发送 {{ meter.sends }} 次</p>
+                <p v-for="r in run.results" :key="r.platform+r.scope">{{ name(r.platform) }} · {{ names[r.scope] }}　{{ r.reason || states[r.status] }}</p>
+              </div>
+            </div>
+          </article>
+        </section>
         <div v-if="issues.length || info.changed.length || pausedSites.length" class="auto-warning" role="status">
           <p v-if="info.changed.length">账号或偏好已变更，请核对平台后重新保存。</p>
           <p v-for="site in pausedSites" :key="site.platform">{{ name(site.platform) }} · {{ site.reason || '今日访问已达上限，明天按计划继续' }}
@@ -284,19 +329,6 @@
           </div>
         </fieldset>
         <p v-if="error || notice" role="status" class="status-line" :class="{error:!!error}">{{ error || notice }}</p>
-        <section class="panel auto-log">
-          <h2>最近运行</h2>
-          <p v-if="enabled && info.worker">后台服务{{ info.worker.online?'运行中':'正在启动或离线' }}　{{info.worker.error}}</p>
-          <p v-for="t in info.queue" :key="t.platform+t.task">{{name(t.platform)}} · {{ names[t.task] }}　预计 {{date(t.after)}} {{ t.attempt ? '补查' : '执行' }}</p>
-          <p v-if="!info.runs.length">首次运行后，这里会显示各平台的结果。</p>
-          <details v-for="run in info.runs" :key="run.id">
-            <summary><time>{{ date(run.startedAt) }}</time>　{{ tasks(run.tasks) }} <strong>{{ states[run.status] }}</strong></summary>
-            <p v-if="run.quickChecks">{{run.quickChecks}} 个平台由本地脚本检查</p>
-            <p v-for="meter in run.usage" :key="meter.platform">{{ name(meter.platform) }} · 页面操作 {{ meter.pages }} 次 · 尝试发送 {{ meter.sends }} 次</p>
-            <p v-if="run.sent || run.pending">已核实发送 {{run.sent}} 次 · 待核实 {{run.pending}} 次</p>
-            <p v-for="r in run.results" :key="r.platform+r.scope">{{ name(r.platform) }} · {{ names[r.scope] }}　{{ r.reason || states[r.status] }}</p>
-          </details>
-        </section>
       </template>
     </section>`,
   };

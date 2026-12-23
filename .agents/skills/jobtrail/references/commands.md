@@ -210,7 +210,7 @@
 
 用 `doctor --local` 返回的 `dashboard.path` 定位看板目录。若 `dashboard.status` 为 `needs_install`，先在该目录运行 `npm ci`。进入看板目录运行 `node start.mjs --summary`。命令读取本地数据库，输出看板网址和按平台统计的 JSON。Windows 可直接双击项目根目录下的「打开投递看板.cmd」。`node update.mjs --summary` 可刷新本地静态快照 `dashboard/index.html`，页面源码保存在 `dashboard/index.template.html`。需要指定数据目录时追加 `--data-dir`。
 
-「自动求职」`#automation` 设置计划并查看运行详情。「今天」显示下一次执行和仍需处理的问题。静态快照没有调度功能。恢复数据库备份后看板计划保持暂停。
+「自动求职」`#automation` 设置计划。「最近运行」默认显示 3 次，可查看最近 10 次。点任意任务展开该次运行日志、平台结果与用量。运行中的任务会实时更新，回看历史不会触发任务。「今天」显示下一次执行和仍需处理的问题。静态快照没有调度功能。恢复数据库备份后看板计划保持暂停。
 
 `savedJobs` 是该平台收录的岗位数。`resumesSent` 计入已确认正式投递或在会话里实际发出简历的岗位。同一条本地进展同时有两种已确认动作时只计一次。`contactOnly` 统计只开聊的记录。`stages` 汇总所有跟踪岗位或会话的四个主状态及进展待核实。`readWithoutReply` 是独立标记，可与主状态重叠。`pendingApplications` 单列结果待核实的正式投递，`lastCheckedAt` 是平台下最近一次已记录的状态核对时间，使用北京时间展示。
 

@@ -71,7 +71,8 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   assert.equal(loadBoard(snapshot,'#automation').component.data().view,'automation');
   assert.match(await renderView({},'automation',{automation}),/保存并开启/);
   const html = await renderView(snapshot,'automation',{automation});
-  assert.match(html,/运行日志.*AI 判断摘要/s);
+  assert.match(html,/最近运行.*首次运行后.*运行日志.*AI 判断摘要/s);
+  assert.doesNotMatch(html,/选择运行记录|class="activity-panel"/);
   assert.match(html,/允许访问开始时间.*查看访问限制与今日用量.*检查间隔.*min="15"/s);
   assert.match(html,/操作间隔/);
   assert.match(html,/保存间隔/);
@@ -84,6 +85,65 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   automation.config.enabled=true;
   automation.issues=['messages','interviews'].map(scope=>({platform:'boss',scope,reason:'请重新登录'}));
   assert.equal((await renderView(snapshot,'progress',{automation})).split('请重新登录').length,2);
+});
+
+test('最近运行只自动展开新运行的任务，回看历史或主动收起后刷新不抢焦点',async()=>{
+  const snapshot=readSnapshot(emptyDir);
+  const info=automationRequest(emptyDir);
+  const run=(id,status='complete')=>({id,status,startedAt:'2026-12-20T09:00:00Z',tasks:['progress']});
+  info.runs=[run('active','running'),run('prior'),run('earlier'),run('old')];
+  const html=await renderView(snapshot,'automation',{automation:info});
+  assert.match(html,/查看全部 4 次/);
+  assert.match(html,/aria-expanded="true" aria-controls="run-active"/);
+  assert.match(html,/aria-expanded="false" aria-controls="run-prior"/);
+  assert.doesNotMatch(html,/选择运行记录|aria-controls="run-old"/);
+  assert.equal(html.match(/class="activity-panel"/g)?.length,1);
+  const component=loadBoard(snapshot).window.JobTrailAutomation;
+  const state={...component.data(),info,dirty:false,stale:false};
+  const refresh=component.watch.info.handler.bind(state);
+  refresh(info);
+  assert.equal(state.openRunId,'active');
+  state.openRunId=null;
+  refresh({...info},info);
+  assert.equal(state.openRunId,null);
+  state.openRunId='earlier';
+  state.info={...info,runs:[run('next','running'),run('active'),...info.runs.slice(1)]};
+  refresh(state.info,info);
+  assert.equal(state.openRunId,'earlier');
+  assert.equal(state.showAllRuns,true);
+  component.methods.toggleRunList.call(state);
+  assert.equal(state.openRunId,null);
+  assert.equal(state.showAllRuns,false);
+});
+
+test('展开历史日志始终按运行 ID 查询，收起后到达的响应不会混入其他任务',async()=>{
+  const window={};
+  const paths=[];
+  let respond;
+  window.JobTrailProfileRequest=(_body,path)=>{
+    paths.push(path);
+    return new Promise(resolve=>{respond=resolve;});
+  };
+  runInNewContext(read('activity.js'),{window,document:{hidden:false},URLSearchParams,clearTimeout,setTimeout:assert.fail});
+  const panel=window.JobTrailActivity;
+  const vm={...panel.data(),run:{id:'history',status:'complete'},generation:0,$emit:assert.fail};
+  for (const [key,method] of Object.entries(panel.methods)) vm[key]=method.bind(vm);
+  for (const [key,get] of Object.entries(panel.computed)) Object.defineProperty(vm,key,{get:get.bind(vm)});
+  const response=(runId,seq)=>({runId,status:'complete',limit:200,events:[{seq,kind:'ai'}]});
+  const first=vm.load();
+  const old=respond;
+  vm.cancel();
+  vm.run={id:'different',status:'complete'};
+  const second=vm.load();
+  respond(response('different',4));
+  await second;
+  old(response('history',10));
+  await first;
+  assert.equal(vm.runId,'different');
+  assert.equal(vm.rows.length,1);
+  assert.equal(vm.rows[0].seq,4);
+  vm.visibility();
+  assert.deepEqual(paths,['/automation/activity?after=0&run=history','/automation/activity?after=0&run=different']);
 });
 
 test('猎聘登录检查以受保护个人中心和页面内容为准，识别登录及安全验证',()=>{
