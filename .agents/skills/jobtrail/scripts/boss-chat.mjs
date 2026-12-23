@@ -2,7 +2,9 @@
 // list is clicked. No editor, send button, attachment or hidden endpoint is used.
 function listState() {
   if (location.hostname !== 'www.zhipin.com' || location.pathname !== '/web/geek/chat') return { stop:'page' };
-  if (/安全验证|访问过于频繁|人机验证|滑动验证/.test(document.title + (document.querySelector('h1')?.innerText ?? ''))) return { stop:'blocked' };
+  const header=document.title + (document.querySelector('h1')?.innerText ?? '');
+  if (/访问过于频繁|请求过于频繁|Too Many Requests/i.test(header)) return { stop:'limited' };
+  if (/安全验证|人机验证|滑动验证/.test(header)) return { stop:'blocked' };
   if (document.querySelector('.label-list li.selected')?.innerText.trim() !== '全部') return { stop:'filter' };
   if (document.querySelector('.nav-chat-num')?.textContent.trim() !== '0') return { stop:'unread' };
   const list = document.querySelector('.user-list-content');
@@ -82,7 +84,7 @@ function readBubbles() {
     more: Boolean(chat.querySelector('.pre-loading')?.innerText.trim()) };
 }
 
-export async function collectBossChats(page, { start = 0, limit = 20, unreadChecked = false }, store) {
+export async function collectBossChats(page, { start = 0, limit = 20, unreadChecked = false }, store, beforeAccess) {
   if (unreadChecked !== true) throw new Error('先在未读筛选确认没有未读联系人，再回到全部列表');
   if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(limit) || limit < 1) {
     throw new Error('请指定有效的起点和会话数');
@@ -92,6 +94,7 @@ export async function collectBossChats(page, { start = 0, limit = 20, unreadChec
     let status = await page.evaluate(listState);
     if (status.stop) return { ...info, stop:status.stop };
     if (index >= status.total && !status.end) {
+      await beforeAccess();
       await page.evaluate(()=>{const el=document.querySelector('.user-list-content');el.scrollTop=el.scrollHeight;});
       await page.waitForFunction(n=>document.querySelector('.user-list-content')?.scrollHeight > n+100,
         status.total*status.height,{timeout:4000}).catch(()=>{});
@@ -106,6 +109,7 @@ export async function collectBossChats(page, { start = 0, limit = 20, unreadChec
       list.scrollTop=Math.max(0,(index-1)*height);
     }, {index,height:status.height});
     await page.snapshot();
+    await beforeAccess();
     const selected = await page.evaluate(selectReadContact,{index,height:status.height});
     if (!selected || selected.stop) return { ...info, stop:selected?.stop ?? 'position' };
     const skip = reason => { info.skipped.push({index,reason}); info.next=index+1; };
@@ -120,6 +124,7 @@ export async function collectBossChats(page, { start = 0, limit = 20, unreadChec
     let chat = await page.evaluate(readBubbles);
     if (chat?.canScroll) {
       for (let step=0;step<30;step++) {
+        await beforeAccess();
         await page.evaluate(()=>{document.querySelector('.chat-record .chat-message').scrollTop=0;});
         const changed = await page.waitForFunction(first=>
           document.querySelector('.chat-record .im-list')?.firstElementChild?.getAttribute('data-mid') !== first,

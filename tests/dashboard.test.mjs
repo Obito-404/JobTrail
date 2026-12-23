@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { documentData, documentFrom, editorState, insertSection, pageBreak, setKind } from '../dashboard/resume-document.mjs';
 import { createDashboardServer } from '../dashboard/serve.mjs';
+import { automationRequest } from '../dashboard/automation-service.mjs';
 import { readDashboardProfile } from '../dashboard/profile-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
 import { doctor } from '../.agents/skills/jobtrail/scripts/doctor.mjs';
@@ -36,6 +37,8 @@ function loadBoard(snapshot, hash = '') {
   runInNewContext(read('profile.js'), context);
   runInNewContext(read('resume.js'), context);
   runInNewContext(read('interviews.js'), context);
+  runInNewContext(read('activity.js'), context);
+  runInNewContext(read('automation.js'), context);
   runInNewContext(read('board.js'), context);
   return { component, window, location };
 }
@@ -45,6 +48,8 @@ export async function renderView(snapshot, view, overrides = {}) {
   const app = createSSRApp({ ...component, template:root, data:()=>({...component.data(),view,...overrides}) });
   app.component('nearby-panel', window.JobTrailNearby);
   app.component('profile-panel', window.JobTrailProfile);
+  app.component('automation-panel', window.JobTrailAutomation);
+  app.component('activity-panel', window.JobTrailActivity);
   app.component('resume-editor', window.JobTrailResume);
   app.component('interview-panel', window.JobTrailInterviews);
   app.component('job-list', window.JobTrailSelection);
@@ -58,6 +63,27 @@ test('全新安装时不写数据库，doctor 本机模式列出四个平台', a
   assert.equal(result.platforms.length,4);
   assert.ok(result.platforms.every(platform=>platform.login==='not_checked'));
   assert.equal((await doctor(emptyDir,['zhaopin'],true)).platforms.length,1);
+});
+
+test('自动求职可直达，默认不发送，今天展示去重后的异常提示',async()=>{
+  const snapshot = readSnapshot(emptyDir);
+  const automation = automationRequest(emptyDir);
+  assert.equal(loadBoard(snapshot,'#automation').component.data().view,'automation');
+  assert.match(await renderView({},'automation',{automation}),/保存并开启/);
+  const html = await renderView(snapshot,'automation',{automation});
+  assert.match(html,/运行日志.*AI 判断摘要/s);
+  assert.match(html,/允许访问开始时间.*查看访问限制与今日用量.*检查间隔.*min="15"/s);
+  assert.match(html,/操作间隔/);
+  assert.match(html,/保存间隔/);
+  assert.match(html,/同平台页面间隔（秒）.*切换平台间隔（秒）.*同平台发送间隔（秒）.*随机加时上限（秒）/s);
+  assert.match(html,/同平台页面 6–8 秒 · 切换平台 2–4 秒 · 同平台发送 30–32 秒/);
+  assert.equal(automation.config.progress.interval,60);
+  assert.deepEqual(automation.config.activeHours,{start:'08:00',end:'22:00'});
+  assert.match(html,/自动求职.*找岗时间.*自动回复 HR.*只同步和保存.*保存并开启/s);
+  assert.match(await renderView(snapshot,'automation',{connected:false}),/打开本机看板/);
+  automation.config.enabled=true;
+  automation.issues=['messages','interviews'].map(scope=>({platform:'boss',scope,reason:'请重新登录'}));
+  assert.equal((await renderView(snapshot,'progress',{automation})).split('请重新登录').length,2);
 });
 
 test('猎聘登录检查以受保护个人中心和页面内容为准，识别登录及安全验证',()=>{
@@ -373,7 +399,7 @@ test('主导航按求职顺序排列，进入面试的投递移出沟通队列�
   snapshot.interviews=[{...linked,id:'meeting',recordKeys:['one'],status:'scheduled',rounds:[{date:null}]}];
   snapshot.effectiveness.funnel={sent:2,replies:1,interviews:1,offers:0,onboarded:0};
   const {component,window}=loadBoard(snapshot);
-  assert.deepEqual(Object.values(component.data().navigation),['今天','找岗位','投递与沟通','面试','复盘']);
+  assert.deepEqual(Object.values(component.data().navigation),['今天','找岗位','投递与沟通','面试','复盘','自动求职']);
   const board=component.data();
   board.filters.stage='meeting_upcoming';
   assert.deepEqual(Array.from(component.computed.rows.call(board),r=>r.key),['one']);

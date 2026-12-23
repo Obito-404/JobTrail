@@ -16,9 +16,27 @@ $files = @(
     "$skill/scripts/setup.ps1"
     "$skill/scripts/dashboard.mjs"
     "$skill/scripts/schedule.mjs"
+    "$skill/scripts/automation.mjs"
+    "$skill/scripts/access/browser.mjs"
+    "$skill/scripts/access/intervals.mjs"
+    foreach ($name in 'state','clock','limits','access','activity','plan','queue','authorization','store','executor','runner','launcher','worker') {
+        "$skill/scripts/scheduler/$name.mjs"
+    }
+    foreach ($name in 'index','probe','boss','51job','liepin','zhaopin') {
+        "$skill/scripts/platforms/$name.mjs"
+    }
+    "$skill/scripts/workflows/incremental.mjs"
+    "$skill/scripts/workflows/review.mjs"
+    "$skill/scripts/workflows/ranking.mjs"
+    "$skill/scripts/workflows/browser.mjs"
+    'dashboard/automation-service.mjs'
+    'dashboard/automation.js'
+    'dashboard/activity.js'
+    'dashboard/automation.css'
     "$skill/references/schedule.md"
+    "$skill/references/architecture.md"
     $tracked | Where-Object {
-        $_ -match "^$skill/(SKILL\.md|agents/openai\.yaml|references/[\w-]+\.md|scripts/[\w-]+\.mjs)$" -or
+        $_ -match "^$skill/(SKILL\.md|agents/openai\.yaml|references/[\w-]+\.md|scripts/(?:[\w-]+/)*[\w-]+\.mjs)$" -or
         $_ -match '^dashboard/([\w-]+\.(js|mjs|css)|index\.template\.html|package(-lock)?\.json)$' -or
         $_ -match '^dashboard/assets/[\w/-]+\.(js|css|svg|woff|txt)$'
     }

@@ -1,5 +1,5 @@
 import { choice, platformId, requiredString, stringList } from './core.mjs';
-import { listJobs } from './listings.mjs';
+import { listJobs, reusableMatch } from './listings.mjs';
 import { effectivePrefs } from './profile.mjs';
 import { platforms } from './platforms.mjs';
 import { jobKey } from './repair.mjs';
@@ -53,7 +53,7 @@ function summarize(found, missingId, rows) {
 
 function batchCheck(value) {
   if (value == null) return null;
-  const status = choice(value.status, ['already', 'pending', 'excluded', 'detail', 'repeat'], '本地检查结果');
+  const status = choice(value.status, ['already', 'pending', 'excluded', 'detail', 'repeat', 'cached'], '本地检查结果');
   if (status === 'repeat') return null;
   if (status === 'already' || status === 'pending') return { status, reason: requiredString(value.reason, '此前处理依据') };
   return { status, initial: choice(value.initial, ['eligible', 'review', 'excluded'], '列表初筛结果'),
@@ -133,7 +133,9 @@ export function searchGroups(db, input) {
       const job = recorded.has(key) ? stored.get(id) : null;
       const receipt = recorded.get(key);
       const record = job ? (receipt.wasNew ? 'added' : 'existing') : 'unrecorded';
-      const outcome = searchOutcome(job, receipt?.check, checked.get(key));
+      const cached = job && receipt?.check?.status==='cached' && !job.matchStale
+        ? reusableMatch(job,prefs,job.match?.resumeId) : null;
+      const outcome = searchOutcome(job, receipt?.check, checked.get(key) ?? cached);
       const categories = reviewCategories(outcome);
       return { id, record, ...outcome, reviewAllowed: outcome.assessment.status === 'review' && allowsReview(categories, prefs.allowReviewCategories) };
     });

@@ -12,10 +12,20 @@
 | `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
 | `resume-versions`、`resume-restore` | 列出本地历史版本、预览指定内容，或确认后切换唯一的当前简历。 |
 | `grant-save` | 按平台和账号分别设置持续代投 `apply`、自动回复 `reply`、主动跟进 `followup`，省略 kind 时为代投。暂停时指定同样的类型和账号，传 `enabled: false`。 |
-| `schedule-plan` | 只读预览[定时求职](schedule.md)的任务范围、当前账号授权和调度正文。实际调度由 Codex 本地自动化执行。 |
+| `automation` | 读取看板的[自动求职](schedule.md)计划、可选平台、账号变更、下次时间、异常和最近运行。 |
+| `intervals` | 读取手动和自动共用的 `values`、版本 `revision`、默认值与范围 `fields`。只读本机数据。 |
+| `intervals-save` | 只写用户要求的秒数，带上刚读到的版本。首次示例 `{"revision":null,"values":{"pageSeconds":5,"crossPlatformSeconds":2,"sendSeconds":25,"jitterSeconds":2}}`。`jitterSeconds` 是额外随机等待的上限，可设为 0–10 秒的整数，默认 2 秒，设为 0 关闭。恢复默认传最新 `revision` 和 `reset:true`。冲突时重新读取，不能覆盖其他窗口的修改。 |
+| `access-step --platform boss` | 翻页、加载更多或切会话前使用一次，自动等到允许操作。看板任务另加 `--run-id`。禁止用于外发或重复计入已有保护的入口。 |
+| `access-resume` | 用户明确确认已处理后，取 `automation` 的计划版本 `revision`、对应平台的 `heldAt` 和平台标识 `resumePlatform` 解除暂停。限流未到期无法恢复。 |
+| `automation-save` | 提交最新 `revision`、`accountKey` 和完整 `config`。暂停只传 `revision` 和 `pause:true`。正式调整时加 `--start` 同步独立后台，测试数据目录不加。 |
+| `review-save`、`review-item` | [半自动模式](schedule.md)保存候选和回复草稿，单次确认轮次读取对应目标。 |
+| `run-log` | 查询最近一轮本地日志。可用 `--input` 指定 `runId` 和增量游标 `after`，返回按顺序排列的事件。 |
+| `activity-save` | 自动任务报告[当前处理步骤或跳过原因](schedule.md#运行日志)，只接受本轮平台和已定义的枚举。 |
+| `schedule-plan` | 预览任务和授权。看板定时执行时加 `--run-id`，仅返回本轮实际范围。 |
+| `interview-save` | 把已确认的安排登记到唯一对应的投递。输入 `platform, account, jobId` 或会话 `threadId`，以及 `date`（YYYY-MM-DD）、`time`（HH:mm）、`evidence`，可填 `mode, place`。同场幂等，时间冲突交给用户核对。 |
 | `account-save` | 保存用户已核实的当前平台账号标识，供后续搜岗、投递、查进展和跟进复用。 |
 | `jobs-save` | 写入观察到的岗位数组。返回新增或变更的 ID，以及每条成功入库的 `receipts`（含 `wasNew`）。 |
-| `search-batch` | 分批保存搜岗列表并按账号检查此前处理记录和列表硬条件，返回原始入库回执和需要读取详情的 `detailIds`。 |
+| `search-batch` | 分批保存搜岗列表并按账号检查此前处理记录和列表硬条件，返回原始入库回执、需要读取详情的 `detailIds`、可复用的 `reused` 和排序依据 `ranking`。 |
 | `jobs [--platform 51job]` | 含硬条件结果的岗位记录。可用 `--input` 传本轮偏好覆盖值，适用 `--job <ID>` 只读这轮岗位。 |
 | `search-report` | 汇总本轮实际观察、去重、入库、初筛和匹配结果。提供 `roundId` 和 `revision` 时保存当日统计，无 ID 时只读。输入见[本轮找岗统计](#本轮找岗统计)。 |
 | `favorites [--platform boss]`、`favorite-save` | 查询岗位收藏或按平台和岗位 ID 设置收藏状态。 |
@@ -126,7 +136,7 @@
 ```
 
 - `observed` 是各平台实际浏览到的结果条目，初筛前收集，包括明显不符合的职位。相同岗位在不同关键词或结果位置重复出现时保留各次 ID。同一列表条目的再次读取、打开详情、更新公司信息或补录历史资料沿用原条目。暂时无法取得原生 ID 的条目填 `null`，核实后替换为实际 ID。只搜索到零条的平台可填空列表。
-- 分批 `search-batch` 返回的 `receipts` 原样追加，保留其中的 `check`，后续 `jobs-save` 详情补录的回执也可追加。`wasNew` 区分本轮新写入和已有岗位。历史已收录且尚未处理的岗位参与本轮筛选。
+- 分批 `search-batch` 返回的 `receipts` 原样追加（包括 `cached`，统计会重验匹配结果），保留其中的 `check`，后续 `jobs-save` 详情补录的回执也可追加。`wasNew` 区分本轮新写入和已有岗位。历史已收录且尚未处理的岗位参与本轮筛选。
 - `assessments` 是当前模型实际核对 JD、要求和简历后的逐岗结论。明确符合用 `matched`，关键信息不确定用 `review`，明确不符合用 `excluded`。`review` 可同时传 `reviewCategories` 分类列表，分类为「作息」「薪资」「学历」「地点与距离」「公司条件」「岗位匹配」「投递状态」「其他」，已有硬条件原因自动加入分类。详情页面若明确显示已有投递或沟通，保存对应凭据并用 `already` 和实际依据记录。尚未完成核对的岗位可省略。程序保留列表检查结果并以最终硬条件约束匹配。`override` 与本轮 `search-batch`、`jobs --input` 一致。
 
 输出中的 `total` 为本轮总计，`platforms` 为各平台统计。`found = duplicates + unique + missingId`（按平台和原生岗位 ID 去重）。`unique = added + existing + unrecorded`，其中 `unrecorded` 是尚未确认本轮成功入库的职位。`initial` 汇总列表硬条件通过、待核实、排除、此前已处理和尚未初筛；`final` 汇总明确符合、待核实、排除、此前已处理和尚未评估，两组各自合计 `unique`。`already` 指前置检查或候选原页确认此前已有处理的岗位，`newMatched` 是最终符合中本轮新收录的数量，`exclusionReasons` 按每个已排除岗位的一条主要原因计数。
@@ -199,6 +209,8 @@
 ## 本地看板
 
 用 `doctor --local` 返回的 `dashboard.path` 定位看板目录。若 `dashboard.status` 为 `needs_install`，先在该目录运行 `npm ci`。进入看板目录运行 `node start.mjs --summary`。命令读取本地数据库，输出看板网址和按平台统计的 JSON。Windows 可直接双击项目根目录下的「打开投递看板.cmd」。`node update.mjs --summary` 可刷新本地静态快照 `dashboard/index.html`，页面源码保存在 `dashboard/index.template.html`。需要指定数据目录时追加 `--data-dir`。
+
+「自动求职」`#automation` 设置计划并查看运行详情。「今天」显示下一次执行和仍需处理的问题。静态快照没有调度功能。恢复数据库备份后看板计划保持暂停。
 
 `savedJobs` 是该平台收录的岗位数。`resumesSent` 计入已确认正式投递或在会话里实际发出简历的岗位。同一条本地进展同时有两种已确认动作时只计一次。`contactOnly` 统计只开聊的记录。`stages` 汇总所有跟踪岗位或会话的四个主状态及进展待核实。`readWithoutReply` 是独立标记，可与主状态重叠。`pendingApplications` 单列结果待核实的正式投递，`lastCheckedAt` 是平台下最近一次已记录的状态核对时间，使用北京时间展示。
 

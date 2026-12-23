@@ -1,0 +1,107 @@
+import { adapter } from '../platforms/index.mjs';
+import { publicJobUrl } from '../job-links.mjs';
+import { saveSearchBatch } from '../search-batch.mjs';
+import { transaction } from '../core.mjs';
+import { runContext } from '../scheduler/authorization.mjs';
+import { listJobs, saveJobs } from '../listings.mjs';
+import { listMessages } from '../messages.mjs';
+import { requireStep } from '../scheduler/limits.mjs';
+import { guardedPage, stopAccess, waitForDispatch } from '../access/browser.mjs';
+import { assertActiveAccount, readProfile } from '../profile.mjs';
+import { actionType, recordActivity } from '../scheduler/activity.mjs';
+
+// For an already opened, account-verified results page. Reads never invoke a send.
+export async function collectCandidates(page, db, {platform,account,roundId,runId}) {
+  const { jobs, unrecognized } = await adapter(platform).listings(page);
+  checkAccount(db,runId,platform,account);
+  const batch = saveSearchBatch(db,{platform,account,roundId,jobs},runId);
+  return { ...batch, unrecognized, observed:jobs.map(job=>job.id) };
+}
+
+export async function collectCandidateDetail(page, db, {platform,account,id,runId}) {
+  checkAccount(db,runId,platform,account);
+  const job = listJobs(db,platform,{},[id])[0];
+  if (!job) throw new Error('请先收录列表岗位');
+  const guarded=guardedPage(page,db,platform,runId);
+  const result = await adapter(platform).detail(guarded,job);
+  if (['verification','login'].includes(result.status)) {
+    stopAccess(db,runId,platform,result.status==='login'?'login':'blocked');
+  }
+  checkAccount(db,runId,platform,account);
+  if (result.patch) saveJobs(db,[{...result.patch,platform,id}]);
+  return result.status;
+}
+
+function checkAccount(db,id,platform,account) {
+  if (id==null) {
+    assertActiveAccount(db,platform,account);
+    return {profile:readProfile(db),plan:null};
+  }
+  const context = runContext(db,id);
+  if (!context.scope.platforms.includes(platform) || context.plan.accounts[platform]!==account) throw new Error('账号或平台已变化');
+  return context;
+}
+
+function currentPage(spec) {
+  const selected = document.querySelector('[data-thread-id].selected, [aria-current=true][data-thread-id]');
+  const editor = document.querySelector('textarea:focus,[contenteditable=true]:focus,.chat-input textarea,.chat-input [contenteditable=true],.chat-conversation [contenteditable=true]');
+  return { href:location.href, threadId:selected?.getAttribute('data-thread-id'),
+    text:(editor?.value ?? editor?.innerText ?? '').trim(),
+    identity:document.querySelector(spec.identity)?.innerText?.trim(),
+    blocked:/安全验证|滑动验证|登录后查看|请先登录|人机验证|访问受限/.test(document.title+' '+document.body.innerText.slice(0,1000)),
+    limited:/访问过于频繁|操作过于频繁|Too Many Requests/i.test(document.title+' '+document.body.innerText.slice(0,300)) };
+}
+
+// Manual and automatic actions must match the reservation's execution mode.
+// A timeout or navigation error leaves it pending for subsequent verification.
+export async function clickReserved(page, db, {id,runId,label}) {
+  const lookup = db.prepare("SELECT body FROM actions WHERE id=? AND status='pending'");
+  const row = lookup.get(id);
+  if (!row) throw new Error('没有待执行动作');
+  const action = JSON.parse(row.body);
+  const {platform,account,kind}=action;
+  if ((action.automationRunId ?? null)!==(runId ?? null) || action.dispatchedAt) throw new Error('动作已尝试或不在本轮');
+  await waitForDispatch(db,runId,platform);
+  const site = adapter(platform);
+  const controls = await site.controls(page);
+  const current = await page.evaluate(currentPage,site.spec);
+  if (current.limited || current.blocked) stopAccess(db,runId,platform,current.limited?'limited':'blocked');
+  const anchored=kind==='message' && (runId!=null || /^(reply|follow-up):/.test(action.operation));
+  const live = kind==='message' && site.latestMessage ? await site.latestMessage(page) : null;
+  const url = new URL(current.href);
+  const allowed = kind==='apply' ? site.spec.apply : kind==='contact' ? site.spec.greet : ['发送'];
+  if (current.blocked || url.protocol!=='https:' || !url.hostname.endsWith('.'+site.spec.domain) ||
+    !allowed?.includes(label) || controls.filter(x=>x===label).length!==1) throw new Error('无法唯一核对可用操作');
+  if (kind==='message') {
+    // A manual first message has no previous bubble. Require a native thread ID.
+    const identified = anchored && site.latestMessage ? Boolean(live?.id) : current.threadId===action.target;
+    if (!identified || current.text!==action.text) throw new Error('当前会话或文案与登记不符');
+  } else {
+    const jobId=action.jobId ?? action.target;
+    if (!publicJobUrl(current.href,platform,jobId) || controls.some(c=>['已申请','已投递','继续沟通'].includes(c))) {
+      throw new Error('岗位不一致或已处理');
+    }
+  }
+  transaction(db,()=>{
+    const {profile,plan}=checkAccount(db,runId,platform,account);
+    const identity=profile.activeAccounts.find(a=>a.platform===platform)?.label;
+    if (!current.identity || identity!==current.identity || lookup.get(id)?.body!==row.body) throw new Error('页面账号或动作已变化');
+    if (kind==='message') {
+      const latest=listMessages(db,platform,account,action.target).at(-1);
+      if (anchored && (!latest || action.operation.split(':').slice(1).join(':')!==latest.id)) throw new Error('会话有新消息');
+      if (!anchored && (latest || live)) throw new Error('已有聊天记录，请先核实最新消息再回复');
+      if (live && (live.id!==(latest.sourceId ?? latest.id) || live.direction!==latest.direction)) {
+        throw new Error('页面最新消息与本地会话不一致，请先同步');
+      }
+    } else {
+      const job=listJobs(db,platform,{},[action.jobId ?? action.target])[0];
+      if (!job?.applicationCheck.allowed || job.matchStale || profile.resumes[0]?.id!==action.resumeId) throw new Error('简历或岗位已变化');
+    }
+    requireStep(db,plan?.config,runId,platform,'click');
+    action.dispatchedAt=new Date().toISOString();
+    recordActivity(db,runId,'dispatch',platform,{action:actionType(action)});
+    db.prepare('UPDATE actions SET body=?,updated_at=? WHERE id=?').run(JSON.stringify(action),action.dispatchedAt,id);
+  });
+  await page.click('text='+JSON.stringify(label));
+  return { id,status:'pending', verify:true };
+}

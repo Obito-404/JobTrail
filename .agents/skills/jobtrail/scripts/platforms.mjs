@@ -76,33 +76,44 @@ export function loginStatus(rules) {
 }
 
 // Invoked inside ego-browser by the doctor command.
-export async function probeLogins(ids) {
+export async function probeLogins(ids,directory) {
+  const {DatabaseSync}=await import('node:sqlite');
+  const {openStore}=await import('./core.mjs');
+  const {visitPage,stopAccess}=await import('./access/browser.mjs');
   const task = await createTaskSpace('JobTrail doctor ' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
   console.log('JOBTRAIL_SPACE ' + task.name);
   const page = task.page('p1');
   const results = {};
 
-  for (const id of ids) {
-    try {
-      if (task.ownership !== 'agent') {
-        console.log('JOBTRAIL_USER_CONTROL');
-        break;
+  const db=openStore(DatabaseSync,directory,true);
+  try {
+    await checkPages();
+  } finally { db.close(); }
+  console.log('JOBTRAIL_LOGIN ' + JSON.stringify(results));
+
+  async function checkPages() {
+    for (const id of ids) {
+      try {
+        if (task.ownership !== 'agent') {
+          console.log('JOBTRAIL_USER_CONTROL');
+          break;
+        }
+        await visitPage(page,db,{platform:id,url:platforms[id].probe,timeout:10000,loginProbe:true});
+        await page.waitForFunction(loginStatus, platforms[id], { timeout: 4500 }).catch(error => {
+          if (!/timeout|timed out/i.test(error.message)) throw error;
+        });
+        results[id] = await page.evaluate(loginStatus, platforms[id]) || 'unknown';
+        if (results[id]==='blocked') stopAccess(db,null,id,'blocked');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/hand.?off|unassigned|ownership|user control|space.*inactive/i.test(message)) {
+          console.log('JOBTRAIL_USER_CONTROL');
+          break;
+        }
+        results[id] = error.platformStatus==='login'?'needs_login':error.platformStatus?'blocked':'unavailable';
       }
-      await page.goto(platforms[id].probe, { timeout: 10000 });
-      await page.waitForFunction(loginStatus, platforms[id], { timeout: 4500 }).catch(error => {
-        if (!/timeout|timed out/i.test(error.message)) throw error;
-      });
-      results[id] = await page.evaluate(loginStatus, platforms[id]) || 'unknown';
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (/hand.?off|unassigned|ownership|user control|space.*inactive/i.test(message)) {
-        console.log('JOBTRAIL_USER_CONTROL');
-        break;
-      }
-      results[id] = 'unavailable';
     }
   }
-  console.log('JOBTRAIL_LOGIN ' + JSON.stringify(results));
 }
 
 export async function closeProbe(name) {

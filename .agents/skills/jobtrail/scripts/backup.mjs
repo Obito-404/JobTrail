@@ -2,7 +2,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { databaseName, openStore, transaction } from './store.mjs';
+import { databaseName, openStore, saveSetting, setting, transaction } from './store.mjs';
 
 const tables = ['settings', 'resumes', 'jobs', 'actions', 'messages', 'job_progress'];
 const locations = 'dashboard_workplace_locations';
@@ -95,6 +95,8 @@ export async function restoreStore(directory, { id, confirm }) {
       }
       const hasTable = (schema, table) => db.prepare("SELECT 1 FROM " + schema + ".sqlite_schema WHERE name=? AND type='table'").get(table);
       db.exec('DELETE FROM main.round_reports');
+        db.exec('DELETE FROM main.automation_events');
+        if (hasTable('saved','automation_events')) db.exec('INSERT INTO main.automation_events SELECT * FROM saved.automation_events');
       if (hasTable('saved', 'round_reports')) db.exec('INSERT INTO main.round_reports SELECT * FROM saved.round_reports');
       if (hasTable('main', locations)) db.exec('DELETE FROM main.' + locations);
       if (hasTable('saved', locations)) {
@@ -107,6 +109,18 @@ export async function restoreStore(directory, { id, confirm }) {
         if (!resume.file) continue;
         resume.file = resolve(directory, 'resumes', basename(resume.file));
         update.run(JSON.stringify(resume), row.id);
+      }
+      // Restoring a snapshot must never resume unattended sending.
+      const plan = setting(db, 'automationPlan', null);
+      if (plan) {
+        plan.config.enabled = false;
+        plan.config.startAtLogin = false;
+        saveSetting(db, 'automationPlan', { ...plan, accounts: {}, revision: randomUUID() });
+        const state = setting(db, 'automationState', { runs: [], last: {} });
+        if (state.runs[0]?.status === 'running') state.runs[0].status = 'stopped';
+        saveSetting(db, 'automationState', { ...state, issues: [],pending:[],checkpoints:{} });
+        saveSetting(db, 'automationReviews', []);
+        saveSetting(db, 'workerLease', null);
       }
       verify(db);
     });

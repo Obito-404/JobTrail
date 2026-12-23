@@ -1,18 +1,22 @@
 import { platformId, requiredString, transaction } from './core.mjs';
 import { listActions } from './history.mjs';
-import { screen, writeJobs } from './listings.mjs';
+import { reusableMatch, screen, writeJobs } from './listings.mjs';
 import { locationContext } from './locations.mjs';
-import { assertActiveAccount, effectivePrefs } from './profile.mjs';
+import { assertActiveAccount, currentResumeRow, effectivePrefs } from './profile.mjs';
 import { listPipeline } from './progress.mjs';
+import { orderDetails } from './workflows/ranking.mjs';
+import { recordActivity } from './scheduler/activity.mjs';
 
-function previouslyHandled(db, platform, account, ids) {
+function previouslyHandled(db, platform, account, ids, pipeline) {
   const results = new Map();
+  const wanted = new Set(ids);
   function record(id, status, reason) {
     if (id && (!results.has(id) || results.get(id).status === 'pending' && status === 'already')) {
       results.set(id, { status, reason });
     }
   }
-  for (const row of listPipeline(db, platform, account, ids, { includeUnlinked: true })) {
+  for (const row of pipeline) {
+    if (!wanted.has(row.jobId)) continue;
     const hasProgress = row.hasConversation || row.readWithoutReply || row.interview
       || ['talking', 'interview', 'rejected'].includes(row.stage);
     const reason = row.applied ? '本地已有正式投递记录' : row.resumeSent ? '本地已有发简历记录'
@@ -52,7 +56,7 @@ function screenListing(stored, observed, prefs, context) {
 
 // One collection batch commits the list observations and their local decisions
 // together. Detail updates continue to use the ordinary jobs-save command.
-export function saveSearchBatch(db, input) {
+export function saveSearchBatch(db, input, runId) {
   const platform = platformId(input?.platform);
   const account = requiredString(input.account, '已核对的平台账号标识');
   const override = input.override ?? {};
@@ -74,11 +78,22 @@ export function saveSearchBatch(db, input) {
     const prefs = effectivePrefs(db, override);
     if (prefs.unknownDistance === 'exclude') prefs.unknownDistance = 'review';
     const result = writeJobs(db, batch);
-    const checks = ids.length ? previouslyHandled(db, platform, account, ids) : new Map();
+    const pipeline = ids.length ? listPipeline(db,platform,account,[],{includeUnlinked:true}) : [];
+    const checks = ids.length ? previouslyHandled(db, platform, account, ids, pipeline) : new Map();
     const lookup = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
     const context = locationContext(db);
+    const resumeId = currentResumeRow(db)?.id;
+    const reused = [];
     for (const id of ids) {
-      if (!checks.has(id)) checks.set(id, screenListing(JSON.parse(lookup.get(platform, id).body), observed.get(id), prefs, context));
+      if (checks.has(id)) continue;
+      const job = JSON.parse(lookup.get(platform, id).body);
+      const check = screenListing(job, observed.get(id), prefs, context);
+      const assessment = check.status==='detail' && reusableMatch(job,prefs,resumeId);
+      if (assessment) {
+        check.status = 'cached';
+        reused.push({ platform,id,...assessment });
+      }
+      checks.set(id,check);
     }
     const detailIds = ids.filter(id => checks.get(id).status === 'detail');
     const receipts = result.receipts.map(receipt => {
@@ -86,6 +101,7 @@ export function saveSearchBatch(db, input) {
       seen.add(receipt.id);
       return { ...receipt, check };
     });
-    return { ...result, receipts, detailIds };
+    recordActivity(db,runId,'batch',platform,{receipts});
+    return { ...result, receipts, ...orderDetails(detailIds,observed,pipeline,prefs.roles), reused };
   });
 }

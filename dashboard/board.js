@@ -46,10 +46,10 @@
     if(hash==='chats')return 'records';
     if(hash==='profile')return 'resume';
     if(['greetings','companies','preferences-overview','preferences-edit'].includes(hash))return 'preferences';
-    return ['resume','preferences','analysis','nearby','jobs','records','interviews'].includes(hash)?hash:'progress';
+    return ['resume','preferences','analysis','nearby','jobs','records','interviews','automation'].includes(hash)?hash:'progress';
   };
 
-  const navigation={progress:'今天',jobs:'找岗位',records:'投递与沟通',interviews:'面试',analysis:'复盘'};
+  const navigation={progress:'今天',jobs:'找岗位',records:'投递与沟通',interviews:'面试',analysis:'复盘',automation:'自动求职'};
   // Daily totals use the platform action day in China. Import time can be months later.
   function activity(snapshot, days) {
     const today = snapshot.summary?.day || wall.format(new Date(snapshot.generatedAt || Date.now())).slice(0, 10);
@@ -89,7 +89,9 @@
         snapshot: { ...defaults, ...JSON.parse(document.getElementById('jobtrail-data').textContent) },
         connected: location.protocol !== 'file:', loadError: '', refreshing: false, expandedTasks: {},
         navigation, period: 14, pointIndex: null,
-        view: requestedView(), drafts:{resume:false,preferences:false}, mode: 'records', filters: filters(), page: 0, pageSize: 20,
+        view: requestedView(), drafts:{resume:false,preferences:false,automation:false}, mode: 'records', filters: filters(), page: 0, pageSize: 20,
+        automation:null, automationError:'', automationRequest:0, decisionPending:false, decisionNotice:'',
+        reviewLabels:{apply:'投递简历',greet:'首次开聊',reply:'回复 HR',followup:'跟进'},
         stages, stageFilters, recordStage, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
         fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', jobContext: {}, mapContext: null, listingNotice: '',
@@ -101,15 +103,39 @@
     },
     mounted() {
       window.addEventListener('hashchange', this.readView);
-      this.reloadDashboard();
+      if (this.view==='automation') this.loadAutomation();
+      else this.reloadDashboard();
+      if (this.connected) {
+        this.autoTimer = setInterval(() => { if (!document.hidden) this.loadAutomation(); }, 20000);
+        document.addEventListener('visibilitychange',this.loadAutomation);
+      }
       if (location.hash === '#chats') this.$refs.chats?.open();
     },
-    beforeUnmount() { window.removeEventListener('hashchange', this.readView); },
+    beforeUnmount() {
+      window.removeEventListener('hashchange', this.readView);
+      document.removeEventListener('visibilitychange',this.loadAutomation);
+      clearInterval(this.autoTimer);
+    },
     computed: {
+      autoProblem() {
+        if (this.automationError) return this.automationError;
+        if (this.automation?.changed.length) return '账号或偏好已变化，请核对平台';
+        if (this.automation?.worker?.error) return this.automation.worker.error;
+        const issues = this.automation?.issues || [];
+        return [...new Set(issues.map(i => (this.platforms[i.platform] || i.platform) + ' · ' + i.reason))].join('，');
+      },
+      dayMetrics() {
+        const total = this.dailyOverview?.rows.at(-1);
+        const day=this.snapshot.summary?.day;
+        const replies=new Set(this.snapshot.records.filter(r=>r.lastInboundAt && this.pretty(r.lastInboundAt).slice(0,10)===day)
+          .map(r=>r.chatKey || r.key));
+        return [['搜到岗位',total?.found],['符合条件',total?.matched],['已发简历',total?.sent],
+          ['仅沟通',total?.contactOnly],['收到来信的会话',replies.size],['待面试',this.activeInterviews.filter(r=>r.status==='scheduled').length]];
+      },
       trend() { return activity(this.snapshot, this.period); },
       point() { return this.trend.points[this.pointIndex] || this.trend.points.at(-1); },
       localStamp() { return this.snapshot.generatedAt ? this.pretty(this.snapshot.generatedAt) : ''; },
-      loading() { return this.connected && !this.snapshot.generatedAt && !this.loadError; },
+      loading() { return this.view!=='automation' && this.connected && !this.snapshot.generatedAt && !this.loadError; },
       interviewLabels() { return this.snapshot.interviewLabels ?? {}; },
       activeInterviews() { return this.snapshot.interviews.filter(row => !row.ended); },
       todayLabel(){
@@ -160,6 +186,7 @@
         const booked=meetings.filter(r=>['scheduled','interviewing'].includes(r.status));
         return [
           {key:'today',name:'今天的面试',action:'看安排',rows:booked.filter(r=>r.date===day)},
+          {key:'upcoming',name:'接下来的面试',action:'看安排',rows:booked.filter(r=>r.date>day).slice(0,3)},
           {key:'reply',name:'HR 来信',action:'查看沟通',rows:records.filter(r=>r.needsReply).sort((a,b)=>(b.lastInboundAt||'').localeCompare(a.lastInboundAt||''))},
           {key:'confirm',name:'待确认',action:'更新进展',rows:meetings.filter(r=>['passed','needs_review'].includes(r.status)||booked.includes(r)&&(!r.date||r.date<day))},
           {key:'followup',name:'可跟进',action:'查看沟通',rows:records.filter(r=>r.followupReady)},
@@ -264,7 +291,13 @@
           .sort((a,b) => (b.date ?? '').localeCompare(a.date ?? '') || (b.at ?? '').localeCompare(a.at ?? '') || b.id - a.id);
       },
     },
-    watch: { pages(pages) { this.page = Math.min(this.page, pages - 1); } },
+    watch: {
+      pages(pages) { this.page = Math.min(this.page, pages - 1); },
+      view(value, previous) {
+        if (value==='automation') this.loadAutomation();
+        else if (previous==='automation') this.reloadDashboard(false);
+      },
+    },
     methods: {
       inspectDate(event) {
         if (event.pointerType !== 'mouse') return;
@@ -302,9 +335,40 @@
         this.chooseView('jobs', scope);
         this.jobContext = { platform: platform ?? '', dateFrom: date, dateTo: date, dateSource, applicationFilter, reviewCategory };
       },
-      async reloadDashboard() {
+      async decideReview(item,decision) {
+        if (this.decisionPending) return;
+        this.decisionPending=true;
+        try {
+          const result=await window.JobTrailProfileRequest({id:item.id,revision:this.automation.revision,decision},'/automation');
+          this.updateAutomation(result);
+          this.decisionNotice=decision==='approve'?'已加入执行队列，发送前会再次核实。':'已跳过这条建议。';
+        } catch(error) { this.decisionNotice=error.message; }
+        finally { this.decisionPending=false; }
+      },
+      updateAutomation(info) {
+        this.automationRequest++;
+        this.automation = info;
+        this.automationError = '';
+      },
+      async loadAutomation() {
+        if (!this.connected || document.hidden) return;
+        const request = ++this.automationRequest;
+        try {
+          const info = await window.JobTrailProfileRequest(null,'/automation');
+          if (this.automationRequest !== request) return;
+          const last = info.runs[0];
+          const refresh = this.automation && last && (last.finishedAt !== this.automation.runs[0]?.finishedAt ||
+            JSON.stringify(last.receipts)!==JSON.stringify(this.automation.runs[0]?.receipts));
+          this.updateAutomation(info);
+          if (refresh && !this.refreshing && this.view!=='automation') this.reloadDashboard(false);
+        } catch {
+          if (this.automationRequest === request) this.automationError = '无法读取自动求职计划，请重新打开本地看板。';
+        }
+      },
+      async reloadDashboard(includeAutomation = true) {
         if (!this.connected || this.refreshing) return;
         this.refreshing = true;
+        if (includeAutomation) this.loadAutomation();
         try {
           const response = await fetch('./api/dashboard');
           if (!response.ok) throw new Error();
@@ -334,6 +398,7 @@
         if(key==='matches')return [row.city,row.salary,this.matches[row.match]].filter(Boolean).join('　');
         if(key==='reply')return [row.recruiter||'HR', this.platforms[row.platform],this.pretty(row.lastInboundAt)].join('　');
         if(key==='followup')return '上次发信 '+this.pretty(row.sentAt);
+          if(key==='upcoming')return [row.date,row.time||'时间待定',row.mode].filter(Boolean).join('　');
         if(key==='today')return [row.time||'时间待定','第 '+row.rounds.length+' 轮',row.mode].filter(Boolean).join('　');
         if(key==='offer')return '已收到 Offer，等待决定';
         if(row.status==='passed')return '本轮已通过，确认下一步';
@@ -512,6 +577,8 @@
     },
   }).component('resume-editor',window.JobTrailResume).component('nearby-panel', window.JobTrailNearby).component('profile-panel', window.JobTrailProfile)
     .component('interview-panel', window.JobTrailInterviews)
+    .component('automation-panel', window.JobTrailAutomation)
+    .component('activity-panel', window.JobTrailActivity)
     .component('chat-panel', window.JobTrailChats)
     .component('job-list', window.JobTrailSelection).mount('#app');
 })();

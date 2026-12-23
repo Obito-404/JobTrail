@@ -7,6 +7,7 @@ import { jobScheduleInfo, normalizeWorkSchedule, workScheduleLabels } from './wo
 import { interviewCompanyRules } from './interviews.mjs';
 import { allowsReview, applicationDecision, obsoleteSalaryReason, reviewCategories, reviewCategoryLabels, unresolvedExclusion } from './review-reasons.mjs';
 import { monthlyCeiling, monthlyFloor } from './salary.mjs';
+import { recordActivity } from './scheduler/activity.mjs';
 export { workplaceAddressKey } from './locations.mjs';
 
 const companyProfileFields = [
@@ -328,6 +329,7 @@ export function listJobs(db, platform, override, jobIds) {
     const fit = screen(job, prefs, undefined, context);
     const matchStale = Boolean(job.match && (job.match.resumeId !== resumeId ||
       job.match.basis !== matchBasis(job, prefs) ||
+      (job.match.reuseBasis && job.match.reuseBasis !== reuseBasis(job, prefs)) ||
       (fit.salaryRangeMatches && ['low', 'review'].includes(job.match.level) && obsoleteSalaryReason(job.match.reason))));
     const item = { ...job, firstSeen: row.first_seen, lastSeen: row.last_seen, matchStale, screen: fit };
     return { ...item, applicationCheck: applicationDecision(fit, savedMatchAssessment(item), prefs) };
@@ -353,7 +355,24 @@ function matchBasis(job, prefs) {
     prefs.required, prefs.preferred])).digest('hex');
 }
 
-export function saveMatches(db, inputs) {
+// Exclude timestamps and UI-only fields. Old assessments remain visible but
+// are not reused until their full set of inputs has been recorded.
+function reuseBasis(job, prefs) {
+  const { greeting, followupDays, maxFollowups, ...criteria } = prefs;
+  return createHash('sha256').update(JSON.stringify([matchBasis(job,prefs),criteria,
+    job.availability?.status,job.district,job.workSchedule,job.workScheduleEvidence,job.monthlyMaxCny,
+    job.companyProfile,job.workplaceCoordinates?.map(({lat,lng,crs})=>[lat,lng,crs])])).digest('hex');
+}
+
+export function reusableMatch(job, prefs, resumeId, now=Date.now()) {
+  const match = job.match;
+  if (!match || match.resumeId!==resumeId || !job.description || job.availability?.status==='closed') return null;
+  const age = now - Math.min(Date.parse(match.assessedAt),Date.parse(job.detailCheckedAt));
+  if (!(age>=0 && age<24*60*60_000) || match.reuseBasis!==reuseBasis(job,prefs)) return null;
+  return savedMatchAssessment(job);
+}
+
+export function saveMatches(db, inputs, runId) {
   if (!Array.isArray(inputs)) throw new Error('匹配分析应为列表');
   return transaction(db, () => {
     const current = currentResumeRow(db)?.id;
@@ -371,7 +390,7 @@ export function saveMatches(db, inputs) {
         resumeId: current, level: choice(input.level, ['high', 'medium', 'low', 'review'], '匹配程度'),
         strengths: stringList(input.strengths, '匹配优势'), gaps: stringList(input.gaps ?? [], '潜在不足'),
         reason: requiredString(input.reason, '匹配依据'), advice: requiredString(input.advice, '建议'),
-        role: requiredString(input.role, '岗位方向'), basis: matchBasis(job, prefs), assessedAt: new Date().toISOString(),
+        role: requiredString(input.role, '岗位方向'), basis: matchBasis(job, prefs), reuseBasis:reuseBasis(job,prefs), assessedAt: new Date().toISOString(),
       };
       if (job.match.level === 'review') {
         const categories = stringList(input.reviewCategories ?? ['岗位匹配'], '匹配待核实分类');
@@ -379,6 +398,9 @@ export function saveMatches(db, inputs) {
       }
       update.run(JSON.stringify(job), platform, id);
     }
+      if (runId) for (const platform of new Set(inputs.map(row=>row.platform))) {
+        recordActivity(db,runId,'match',platform,{rows:inputs.filter(row=>row.platform===platform)});
+      }
     return { saved: inputs.length };
   });
 }

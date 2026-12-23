@@ -11,6 +11,10 @@ import { listProgress } from './history.mjs';
 import { greetingVariant } from './greetings.mjs';
 import { applicationDecision, observationAssessment } from './review-reasons.mjs';
 import { latestSearchObservation } from './round-reports.mjs';
+import { authorizeRun } from './automation.mjs';
+import { requireStep } from './scheduler/limits.mjs';
+import { readPlan, readState } from './scheduler/state.mjs';
+import { actionType, recordActivity } from './scheduler/activity.mjs';
 
 // An initial chat can be the platform's only application entry point.
 function checkTarget(db, job, override) {
@@ -53,29 +57,42 @@ function insertAction(db, action, status, evidence = null, time = now()) {
   return Number(row.lastInsertRowid);
 }
 
-export function reserveAction(db, input) {
-  const kind = choice(input.kind, ['apply', 'message'], 'kind');
+export function reserveAction(db, input, runId) {
+  const kind = choice(input.kind, runId ? ['apply','message','contact'] : ['apply', 'message'], 'kind');
   const action = {
     kind,
     platform: platformId(input.platform),
     account: requiredString(input.account, '已核对的平台账号标识'),
-    target: requiredString(kind === 'apply' ? input.jobId : input.threadId, '岗位或会话 ID'),
-    operation: kind === 'apply' ? '' : requiredString(input.operation, '本次发送的稳定操作标识'),
+    target: requiredString(kind !== 'message' ? input.jobId : input.threadId, '岗位或会话 ID'),
+    operation: kind !== 'message' ? '' : requiredString(input.operation, '本次发送的稳定操作标识'),
     authorization: choice(input.authorization, ['selected', 'standing'], 'authorization'),
   };
 
   return transaction(db, () => {
     assertActiveAccount(db, action.platform, action.account);
     const time = now();
+    if (runId && input.override != null) throw new Error('自动求职只使用已保存的偏好');
+    const runGrant = runId ? authorizeRun(db, runId, action, time.localDay, input) : null;
+    if (runId) action.automationRunId = runId;
     const previous = previousAction(db, action);
-    if (previous) return { id: previous.id, status: previous.status, evidence: previous.evidence, proceed: false };
-    const newOpportunity = kind === 'apply' || (input.jobId && !/^(?:reply:|follow-up:)/.test(action.operation));
+    if (previous) {
+      recordActivity(db,runId,'duplicate',action.platform);
+      return { id: previous.id, status: previous.status, evidence: previous.evidence, proceed: false };
+    }
+    const newOpportunity = kind !== 'message' || (input.jobId && !/^(?:reply:|follow-up:)/.test(action.operation));
     if (newOpportunity) {
       const target = kind === 'apply' ? action.target : input.jobId;
       const unresolved = db.prepare(`SELECT id, status, evidence FROM actions WHERE platform=? AND account=? AND status='pending'
         AND ((kind='apply' AND target=?) OR json_extract(body,'$.jobId')=?) ORDER BY id DESC LIMIT 1`)
         .get(action.platform, action.account, target, target);
-      if (unresolved) return { ...unresolved, proceed:false };
+      if (unresolved) {
+        recordActivity(db,runId,'duplicate',action.platform);
+        return { ...unresolved, proceed:false };
+      }
+      if (runId && listPipeline(db,action.platform,action.account,[target],{includeUnlinked:true})
+        .some(row=>row.applied || row.contacted || row.resumeSent || row.hasConversation || row.interview || row.stage)) {
+        throw new Error('该岗位已有投递、沟通或进展，跳过自动发送');
+      }
     }
     if (kind === 'message') {
       const unresolved = db.prepare(`
@@ -83,12 +100,15 @@ export function reserveAction(db, input) {
         WHERE platform = ? AND account = ? AND kind = 'message' AND target = ? AND status = 'pending'
         ORDER BY id DESC LIMIT 1
       `).get(action.platform, action.account, action.target);
-      if (unresolved) return { ...unresolved, proceed: false };
+      if (unresolved) {
+        recordActivity(db,runId,'duplicate',action.platform);
+        return { ...unresolved, proceed: false };
+      }
       const followup = action.operation.startsWith('follow-up:');
       const automaticFollowup = followup && action.authorization === 'standing';
       if (automaticFollowup) {
         const grants = setting(db, 'followupGrants', []);
-        if (!grants.some(grant => grant.platform === action.platform && grant.account === action.account)) {
+        if (!runGrant && !grants.some(grant => grant.platform === action.platform && grant.account === action.account)) {
           throw new Error('这个平台账号缺少自动跟进授权');
         }
         if (input.override != null) throw new Error('自动跟进使用已保存的间隔和次数');
@@ -128,7 +148,7 @@ export function reserveAction(db, input) {
         if (/[{}]/.test(input.text)) throw new Error('请先补全招呼里的占位符');
       } else if (input.variant != null) action.variant = requiredString(input.variant, '招呼文案类型');
       if (action.authorization === 'standing' && !followup) {
-        const grant = setting(db, 'replyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
+        const grant = runGrant ?? setting(db, 'replyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
         if (!grant) throw new Error('这个平台账号缺少自动回复授权');
         const messages = listMessages(db, action.platform, action.account, action.target);
         const incoming = messages.at(-1);
@@ -150,20 +170,33 @@ export function reserveAction(db, input) {
       if (!resumeRow) throw new Error('先归档实际使用的简历版本');
       if (resumeRow.id !== action.resumeId) throw new Error('当前简历已变化，请先核对实际投递版本');
       const resume = JSON.parse(resumeRow.body);
-      const hasFile = resume.file && !resume.fileOutdated && existsSync(resume.file)
-        && (!resume.sha256 || createHash('sha256').update(readFileSync(resume.file)).digest('hex') === resume.sha256);
-      let onlineVersion = input.onlineResumeVersion;
-      if (onlineVersion == null && resume.online?.platform === action.platform && resume.online.account === action.account) {
-        onlineVersion = resume.online.version;
+      if (kind === 'contact') {
+        if (!runGrant || action.platform !== 'boss' || input.control !== '立即沟通' || input.historyEmpty !== true) {
+          throw new Error('首次开聊须核实 BOSS 立即沟通入口、空会话和本轮授权');
+        }
+        if (!model || !['matched','review'].includes(model.status)) throw new Error('请先核实岗位与简历匹配');
+        action.jobId = action.target;
+        action.text = requiredString(input.text,'首次招呼');
+        if (/[{}]/.test(action.text)) throw new Error('请完成招呼文案');
+        action.initiatedByUser = true;
+        action.operation = 'first-contact';
+        action.target = 'job:' + action.jobId;
+      } else {
+        const hasFile = resume.file && !resume.fileOutdated && existsSync(resume.file)
+          && (!resume.sha256 || createHash('sha256').update(readFileSync(resume.file)).digest('hex') === resume.sha256);
+        let onlineVersion = input.onlineResumeVersion;
+        if (onlineVersion == null && resume.online?.platform === action.platform && resume.online.account === action.account) {
+          onlineVersion = resume.online.version;
+        }
+        if (onlineVersion != null) onlineVersion = requiredString(onlineVersion, '已核对的当前平台简历版本');
+        const methods = [...(hasFile ? ['file'] : []), ...(onlineVersion ? ['online'] : [])];
+        if (!methods.length && resume.fileOutdated) throw new Error('简历正文已修改，请先更新附件或核对在线简历版本');
+        if (!methods.length) throw new Error('提供可用的本地简历文件或已核对的当前平台简历版本');
+        action.resumeMethod = choice(input.resumeMethod ?? (methods.length === 1 ? methods[0] : null), methods, 'resumeMethod');
+        if (action.resumeMethod === 'online') action.onlineResumeVersion = onlineVersion;
       }
-      if (onlineVersion != null) onlineVersion = requiredString(onlineVersion, '已核对的当前平台简历版本');
-      const methods = [...(hasFile ? ['file'] : []), ...(onlineVersion ? ['online'] : [])];
-      if (!methods.length && resume.fileOutdated) throw new Error('简历正文已修改，请先更新附件或核对在线简历版本');
-      if (!methods.length) throw new Error('提供可用的本地简历文件或已核对的当前平台简历版本');
-      action.resumeMethod = choice(input.resumeMethod ?? (methods.length === 1 ? methods[0] : null), methods, 'resumeMethod');
-      if (action.resumeMethod === 'online') action.onlineResumeVersion = onlineVersion;
       if (action.authorization === 'standing') {
-        const grant = setting(db, 'applyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
+        const grant = runGrant ?? setting(db, 'applyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
         if (!grant) throw new Error('这个平台账号缺少持续投递授权');
         const matchedRole = requiredString(input.matchedRole, '符合的授权方向');
         const currentRole = requiredString(input.currentRole ?? matchedRole, '本轮匹配的求职方向');
@@ -176,13 +209,15 @@ export function reserveAction(db, input) {
         }
         const used = db.prepare(`
           SELECT count(*) AS count FROM actions WHERE platform = ? AND account = ?
-          AND kind = 'apply' AND local_day = ? AND status <> 'failed'
+          AND kind IN ('apply','contact') AND local_day = ? AND status <> 'failed'
           AND json_extract(body, '$.authorization') = 'standing'
         `).get(action.platform, action.account, time.localDay).count;
         if (grant.maxPerDay !== null && used >= grant.maxPerDay) throw new Error('已达到该账号的每日投递上限');
         action.scope = grant.scope;
       }
     }
+    requireStep(db,runId ? readPlan(db).config : null,runId,action.platform,'reserve');
+    recordActivity(db,runId,'reserved',action.platform,{action:actionType(action)});
     return { id: insertAction(db, action, 'pending', null, time), status: 'pending', proceed: true };
   });
 }
@@ -225,6 +260,12 @@ export function finishAction(db, input) {
     const action = JSON.parse(current.body);
     const verified = status === 'verified' ? { ...action, ...historyMetadata(input, action.kind) } : null;
     const checkedAt = new Date().toISOString();
+    if (verified?.kind === 'contact') {
+      verified.target = requiredString(input.threadId,'已核实的 BOSS 会话 ID');
+      verified.operation = '';
+      if (!verified.eventAt) throw new Error('请提供首次打招呼的实际发信时间');
+      db.prepare("UPDATE actions SET target=?, operation='' WHERE id=?").run(verified.target,input.id);
+    }
     db.prepare('UPDATE actions SET body = ?, status = ?, evidence = ?, updated_at = ? WHERE id = ?')
       .run(verified ? JSON.stringify(verified) : current.body, status, evidence, checkedAt, input.id);
     if (verified?.kind === 'apply') {
@@ -236,6 +277,9 @@ export function finishAction(db, input) {
           metadata: linkedMetadata(verified), stage: { value: 'waiting', checkedAt, evidence },
         }, true);
       }
+    }
+    if (action.automationRunId && readState(db).runs.slice(0,10).some(run=>run.id===action.automationRunId)) {
+      recordActivity(db,action.automationRunId,'outcome',action.platform,{action:actionType(action),status});
     }
     return { id: input.id, status, evidence };
   });

@@ -33,6 +33,11 @@ export function openStore(DatabaseSync, directory, write = false) {
     if (write) {
       db.exec(`
         CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS automation_events (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at TEXT NOT NULL,
+          platform TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS automation_events_by_run ON automation_events(run_id,seq);
         CREATE TABLE IF NOT EXISTS resumes (id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS jobs (
           platform TEXT NOT NULL, job_id TEXT NOT NULL, body TEXT NOT NULL,

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { recordActivity } from './scheduler/activity.mjs';
 import { choice, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction } from './core.mjs';
 
 export const chatKey = ({platform,account,threadId}) =>
@@ -6,8 +7,15 @@ export const chatKey = ({platform,account,threadId}) =>
 export const archiveKey = item => 'archive:' + chatKey(item);
 export const chatMetadata = (db,item) => item.threadId ? setting(db,archiveKey(item),{}) : {};
 
-export function saveMessages(db, inputs) {
-  return transaction(db, () => writeMessages(db, inputs));
+export function saveMessages(db, inputs, runId) {
+  return transaction(db, () => {
+    const result=writeMessages(db, inputs);
+    if (runId && inputs.length) {
+      const sites=new Set(inputs.map(row=>row.platform));
+      recordActivity(db,runId,'messages',sites.size===1?inputs[0].platform:null,result);
+    }
+    return result;
+  });
 }
 
 // An archive import also commits the observed order and coverage under this lock.

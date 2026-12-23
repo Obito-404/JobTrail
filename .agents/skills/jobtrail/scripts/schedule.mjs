@@ -13,13 +13,15 @@ export function schedulePlan(profile, input) {
   if (!tasks.length) throw new Error('请至少选择一项任务');
   for (const task of tasks) choice(task, Object.keys(steps), '任务');
   const send = stringList(input.send ?? [], '发送范围');
-  for (const action of send) choice(action, tasks.map(task => steps[task]), '发送范围');
+  const allowed = tasks.map(task => steps[task]);
+  if (tasks.includes('jobs')) allowed.push('greet');
+  for (const action of send) choice(action, allowed, '发送范围');
   const platforms = stringList(input.platforms ?? profile.preferences.platforms, '平台').map(platformId);
   if (!platforms.length) throw new Error('请至少选择一个平台');
   const scope = { tasks: Object.keys(steps).filter(task => tasks.includes(task)), platforms, send };
   const checks = platforms.map(platform => {
     const account = profile.activeAccounts.find(item => item.platform === platform)?.account;
-    const authorized = send.filter(kind => account && profile[kind + 'Grants'].some(
+    const authorized = send.filter(kind => account && profile[kind + 'Grants']?.some(
       grant => grant.platform === platform && grant.account === account));
     return { platform, accountKnown: Boolean(account), authorized };
   });
@@ -27,6 +29,7 @@ export function schedulePlan(profile, input) {
     '使用 $jobtrail 执行本次定时求职，按 references/schedule.md 核对当前账号、偏好与授权。',
     '用以下范围重新运行 schedule-plan，按顺序执行其中的任务。' + JSON.stringify(scope),
     '只有 send 明列且当前账号仍有相应持续授权才可发送，逐次使用 standing 登记。其他事项列入待办。',
+    '使用与手动求职相同的访问间隔，打开页面用 visitPage，翻页或换会话用 access-step，外发用 clickReserved。不要额外等待固定秒数。',
     '汇报本轮变化、未能检查的平台和需要本人处理的事项。',
   ].join('\n');
   return { scope, checks, prompt };

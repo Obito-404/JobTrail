@@ -5,9 +5,15 @@ import { parseArgs } from 'node:util';
 import { doctor } from './doctor.mjs';
 import { dashboardUrl } from './dashboard.mjs';
 import { schedulePlan } from './schedule.mjs';
+import { automationStatus, runContext, saveAutomation } from './automation.mjs';
+import { accessStep, reserveForExecution } from './access/browser.mjs';
+import { intervals, saveIntervals } from './access/intervals.mjs';
+import { resumePlatform } from './scheduler/limits.mjs';
+import { readActivity, recordActivity, reportStep } from './scheduler/activity.mjs';
+import { pendingReviews, saveReview } from './workflows/review.mjs';
 import {
   choice, finishAction, historyKinds, listActions, listHistory, listJobs, listMessages, listPipeline, listProgress,
-  openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, reserveAction, saveGrant,
+  openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, saveGrant,
   saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
 } from './store.mjs';
 import { activeAccounts, resumeVersion, resumeVersions, restoreResume, saveActiveAccount, saveCompany } from './profile.mjs';
@@ -21,14 +27,15 @@ import { applyReport } from './apply-report.mjs';
 import { saveRoundReport } from './round-reports.mjs';
 import { chats, saveChat } from './chats.mjs';
 import { greetingDraft } from './greetings.mjs';
-import { interviewStatuses, readInterviews } from './interviews.mjs';
+import { interviewStatuses, interviewTarget, interviewTargets, readInterviews, saveInterview } from './interviews.mjs';
 import { syncBossInterviews } from './boss-interviews.mjs';
 
 const writers = new Set([
+  'automation-save', 'intervals-save', 'access-resume', 'interview-save', 'review-save','activity-save',
   'prefs-save', 'resume-save', 'grant-save', 'account-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
-const readers = new Set(['profile', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
+const readers = new Set(['profile', 'automation', 'intervals','run-log', 'review-item', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
   'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions',
   'chats', 'greeting-draft', 'resume-text', 'search-report', 'apply-report', 'interviews']);
 
@@ -37,11 +44,31 @@ function jsonInput(file) {
   return JSON.parse(contents.replace(/^\uFEFF/, ''));
 }
 
+function registerInterview(db, input) {
+  const platform = platformId(input.platform);
+  const account = requiredString(input.account, '已核对账号');
+  if (!input.jobId && !input.threadId) throw new Error('请指定已关联的岗位或会话');
+  const rows = listPipeline(db, platform, account, input.jobId ? [input.jobId] : [], { thread: input.threadId });
+  if (rows.length !== 1 || !rows[0].company) throw new Error('请先核实面试关联的投递记录');
+  const row = rows[0];
+  const date = requiredString(input.date, '确认的面试日期');
+  const time = requiredString(input.time, '确认的面试时间');
+  const note = requiredString(input.evidence, '已确认的面试依据');
+  const existing = readInterviews(db).find(i => interviewTargets(i).includes(interviewTarget(row)) || i.id === row.interview?.id);
+  if (existing) {
+    if (existing.rounds.some(r => r.date === date && r.time === time)) return existing;
+    throw new Error('已有不同的面试安排，请核实后在看板更新');
+  }
+  return saveInterview(db, { status:'scheduled', date, time, note, mode:input.mode, place:input.place }, row);
+}
+
 async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
       'data-dir': { type: 'string' },
+      'run-id': { type: 'string' },
+      start: { type: 'boolean' },
       platform: { type: 'string', multiple: true },
       account: { type: 'string' },
       kind: { type: 'string' },
@@ -62,16 +89,30 @@ async function main() {
       usage: 'node scripts/jobs.mjs <command> [--platform 51job] [--input file.json] [--data-dir path]',
       doctor: 'doctor [--platform 51job|boss|liepin|zhaopin] [--local]',
       read: [...readers],
-      write: [...writers],
+      write: [...writers,'access-step'],
       maintenance: ['backup', 'backups', 'restore --input file.json'],
     };
   }
   if (positionals.length !== 1) throw new Error('每次执行一个命令');
 
   const selected = [...new Set((values.platform ?? []).map(platformId))];
-  const directory = resolve(values['data-dir'] ?? (process.env.LOCALAPPDATA
+  const runId = process.env.JOBTRAIL_RUN_ID || values['run-id'];
+  const directory = resolve((runId ? process.env.JOBTRAIL_DATA_DIR : null) ?? values['data-dir'] ?? (process.env.LOCALAPPDATA
     ? join(process.env.LOCALAPPDATA, 'JobTrail') : join(homedir(), '.jobtrail')));
-  if (command === 'doctor') return doctor(directory, selected, values.local ?? false);
+  if (runId && ['backup','restore','grant-save','account-save','prefs-save','automation-save','intervals-save','access-resume','company-save','resume-save','resume-restore','thread-save'].includes(command)) {
+    throw new Error('定时执行期间不能修改计划、账号、授权或档案');
+  }
+  if (command === 'doctor') {
+    if (runId && !values.local) throw new Error('自动求职只用 doctor --local，在受限访问页面核对当前账号');
+    return doctor(directory, selected, values.local ?? false);
+  }
+  if (command === 'access-step') {
+    if (selected.length!==1) throw new Error('访问检查需要指定一个平台');
+    const { DatabaseSync }=await import('node:sqlite');
+    const db=openStore(DatabaseSync,directory,true);
+    try { return await accessStep(db,runId,selected[0]); }
+    finally { db.close(); }
+  }
   if (['backup','backups','restore'].includes(command)) {
     const { backupStore, listBackups, restoreStore } = await import('./backup.mjs');
     if (command === 'backups') return listBackups(directory);
@@ -90,19 +131,58 @@ async function main() {
   const db = openStore(DatabaseSync, directory, writing);
   const [platform] = selected;
   try {
+    const context = runId && command !== 'finish' ? runContext(db, runId) : null;
+    if (context) {
+      if (platform && !context.scope.platforms.includes(platform)) throw new Error('平台不在本轮计划内');
+      if (['boss-interviews-save','interview-save'].includes(command) && !context.run.scopes.includes('interviews')) {
+        throw new Error('本轮未开启面试登记');
+      }
+      if (command === 'sync-save' && !context.run.scopes.includes(input.scope)) throw new Error('不在本轮同步范围内');
+      if (writing) for (const row of Array.isArray(input) ? input : [input]) {
+        const id = command === 'boss-interviews-save' ? 'boss' : row.platform;
+        if (id && (!context.scope.platforms.includes(id) || (row.account && row.account !== context.plan.accounts[id]))) {
+          throw new Error('平台或账号不在本轮计划内');
+        }
+      }
+    }
     switch (command) {
+      case 'automation': return automationStatus(db);
+      case 'intervals': return intervals(db);
+      case 'intervals-save': return saveIntervals(db,input);
+      case 'access-resume': {
+        resumePlatform(db,input);
+        return {resumed:input.resumePlatform};
+      }
+      case 'run-log': return readActivity(db,{runId:runId ?? input.runId,after:input.after});
+      case 'activity-save': return reportStep(db,runId,input);
+      case 'automation-save': {
+        const status = saveAutomation(db,input);
+        if (values.start) {
+          const { launchWorker, configureLogin } = await import('./scheduler/launcher.mjs');
+          launchWorker(directory);
+          configureLogin(directory);
+        }
+        return status;
+      }
+      case 'review-save': return saveReview(db,input,runId);
+      case 'review-item': {
+        if (!context?.run.reviewId) throw new Error('本轮没有确认的操作');
+        const item=pendingReviews(db,context.plan).find(r=>r.id===context.run.reviewId && !r.dismissed && r.approved);
+        if (!item || !context.scope.platforms.includes(item.platform)) throw new Error('确认已失效，请停止');
+        return item;
+      }
       case 'schedule-plan': {
         if (platform) throw new Error('定时任务请用 --input 中的 platforms 指定平台');
         db?.exec('BEGIN');
-        return schedulePlan(readProfile(db), input);
+        return context ? schedulePlan(context.profile, context.scope) : schedulePlan(readProfile(db), input);
       }
       case 'profile': {
         if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('本轮条件应为 JSON 对象');
         db?.exec('BEGIN');
-        return readProfile(db, values.input ? input : undefined);
+        return context?.profile ?? readProfile(db, values.input ? input : undefined);
       }
       case 'greeting-draft': return greetingDraft(db,input);
-      case 'chat-save': return saveChat(db,input);
+      case 'chat-save': return saveChat(db,input,runId);
       case 'chats': {
         const all = chats(db,platform,values.account,values.thread);
         return all.filter(t=>!values.company || [t.company,t.chatCompany].some(name=>name?.includes(values.company)))
@@ -153,10 +233,15 @@ async function main() {
       case 'summary': return insights(db).summary;
       case 'analytics': return insights(db).effectiveness;
       case 'company-save': return saveCompany(db, input);
-      case 'match-save': return saveMatches(db, input);
+      case 'match-save': return saveMatches(db, input, runId);
       case 'thread-save': return saveThreadSettings(db, input);
-      case 'sync-save': return recordSync(db, input);
-      case 'boss-interviews-save': return syncBossInterviews(db, input);
+      case 'sync-save': return recordSync(db, input, runId);
+      case 'interview-save': {
+        const result=registerInterview(db,input);
+        recordActivity(db,runId,'interview',input.platform);
+        return result;
+      }
+      case 'boss-interviews-save': return syncBossInterviews(db, input,runId);
       case 'interviews': return readInterviews(db).filter(entry=>!platform||entry.platform===platform||entry.platformAppointments?.some(row=>row.platform===platform));
       case 'repair-plan': return repairPlan(db, platform, values.account, input);
       case 'inbox':
@@ -175,9 +260,9 @@ async function main() {
       case 'grant-save': return saveGrant(db, input);
       case 'account-save': return saveActiveAccount(db, input);
       case 'jobs-save': return saveJobs(db, input);
-      case 'search-batch': return saveSearchBatch(db, input);
+      case 'search-batch': return saveSearchBatch(db, input,runId);
       case 'jobs': return listJobs(db, platform, input, values.job ?? []);
-      case 'reserve': return reserveAction(db, input);
+      case 'reserve': return await reserveForExecution(db,input,runId);
       case 'finish': return finishAction(db, input);
       case 'history-save': return syncHistory(db, input);
       case 'progress-save': return saveJobProgress(db, input);
@@ -195,7 +280,7 @@ async function main() {
         thread: values.thread,
       });
       case 'actions': return listActions(db, platform, values.account, values.job ?? []);
-      case 'messages-save': return saveMessages(db, input);
+      case 'messages-save': return saveMessages(db, input,runId);
       case 'messages': return listMessages(db, platform, values.account, values.thread);
     }
   } finally {

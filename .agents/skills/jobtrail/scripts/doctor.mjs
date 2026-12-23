@@ -1,9 +1,11 @@
+import { maxNavigationWait } from './access/intervals.mjs';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { platforms } from './platforms.mjs';
 import { insights } from './insights.mjs';
 import { dashboardStatus } from './dashboard.mjs';
+import { automationStatus } from './automation.mjs';
 import { databaseName, defaultPrefs, educationLabels, formatCompanySize, hasResumeDocument, openStore, readProfile } from './store.mjs';
 
 const platformLabels = {
@@ -27,10 +29,10 @@ function browserLine(output, prefix) {
   return output?.split(/\r?\n/).findLast(line => line.startsWith(prefix))?.slice(prefix.length);
 }
 
-function checkLogins(ids) {
+function checkLogins(ids,directory) {
   const module = JSON.stringify(new URL('./platforms.mjs', import.meta.url).href);
-  const probe = runEgo(['nodejs', '-e', `await (await import(${module})).probeLogins(${JSON.stringify(ids)})`],
-    6000 + 16000 * ids.length);
+  const probe = runEgo(['nodejs', '-e', `await (await import(${module})).probeLogins(${JSON.stringify(ids)},${JSON.stringify(directory)})`],
+    6000 + (16000+maxNavigationWait) * ids.length);
   const output = egoOutput(probe);
   const id = browserLine(output, 'JOBTRAIL_SPACE ');
   const userControlsBrowser = output.includes('JOBTRAIL_USER_CONTROL');
@@ -79,7 +81,9 @@ function inspectStore(DatabaseSync, directory) {
   try {
     db = openStore(DatabaseSync, directory);
     if (!db) return { status: 'missing', profile: emptyProfile };
-    return { status: 'ready', profile: readProfile(db), summary: insights(db).summary };
+    const { config, next, changed, issues } = automationStatus(db);
+    return { status: 'ready', profile: readProfile(db), summary: insights(db).summary,
+      automation: { enabled:config.enabled, next, changed, issues } };
   } catch {
     return { status: 'unavailable', profile: emptyProfile };
   } finally {
@@ -117,7 +121,7 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
   const ids = requestedPlatforms.length ? requestedPlatforms : Object.keys(platforms);
   const browser = localOnly || !cliReady || !ids.length
     ? { status: 'not_checked', message: '本次未连接浏览器', logins: {} }
-    : checkLogins(ids);
+    : checkLogins(ids,directory);
   const unknownLocalData = saved.status === 'unavailable' || saved.status === 'not_checked';
   const { monthlyMinCny, monthlyMaxCny, educationMax } = preferences;
   const missingPrefs = [
@@ -141,6 +145,7 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
     node: { status: 'ready', version: process.version },
     sqlite,
     dashboard: dashboardStatus(),
+    automation: saved.automation ?? (unknownLocalData ? null : { enabled:false, next:null, changed:[], issues:[] }),
     scriptsUrl: new URL('./', import.meta.url).href,
     dataDirectory: { path: directory, ...checkDataDirectory(directory) },
     database: {

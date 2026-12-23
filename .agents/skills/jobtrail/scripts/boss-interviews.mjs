@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { recordActivity } from './scheduler/activity.mjs';
 import { calendarDate, choice, employerKey, linkedMetadata, requiredString, saveSetting, timestamp, transaction } from './core.mjs';
 import { assertActiveAccount } from './profile.mjs';
 import { interviewStatuses, interviewTarget, interviewTargets, readInterviews } from './interviews.mjs';
@@ -88,7 +89,7 @@ function chatFinding(db, account, job, checks, checkedAt, appointment) {
     messageIds:ids, reason:requiredString(check.reason,'聊天核实依据'), checkedAt };
 }
 
-export function syncBossInterviews(db,input) {
+export function syncBossInterviews(db,input,runId) {
   const account=requiredString(input.account,'已核对的 BOSS 账号');
   const checkedAt=timestamp(input.checkedAt,'面试核对时间');
   const sourceUrl=requiredString(input.sourceUrl,'面试列表链接');
@@ -157,6 +158,7 @@ export function syncBossInterviews(db,input) {
         metadata:linkedMetadata({...sample,recruiter:sample.recruiter||null}),stage:null,read:null});
     }
     saveSetting(db,'interviews',entries);
+    recordActivity(db,runId,'interviews','boss',results);
     return results;
   });
 }

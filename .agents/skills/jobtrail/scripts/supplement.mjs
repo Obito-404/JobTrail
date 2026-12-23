@@ -1,3 +1,4 @@
+import { guardedPage } from './access/browser.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { openStore, platformId, requiredString, saveSetting, setting, transaction } from './core.mjs';
 import { collectDetail, placeholderCompany } from './detail-page.mjs';
@@ -15,21 +16,23 @@ export async function supplement(page, options, collect = collectDetail) {
   const account = requiredString(options.account, '已核对的账号');
   const db = openStore(DatabaseSync, directory, true);
   try {
+    const guarded=guardedPage(page,db,platform,options.runId);
     const plan = repairPlan(db, platform, account, { limit, refresh, reason });
     const items = [];
     let status = 'complete';
     for (const row of plan.items) {
       let result;
       try {
-        result = await collect(page, row);
+        result = await collect(guarded, row);
       } catch (error) {
-        if (!/timeout|timed out/i.test(error.message)) throw error;
-        result = { status: 'timeout' };
+        if (error.platformStatus) result={status:error.platformStatus==='blocked'?'verification':error.platformStatus};
+        else if (/timeout|timed out/i.test(error.message)) result = { status: 'timeout' };
+        else throw error;
       }
       const entry = { id: row.id, status: result.status };
       items.push(entry);
-      if (result.status === 'verification' || result.status === 'login') {
-        status = result.status === 'login' ? 'login' : 'blocked';
+      if (['verification','login','limited'].includes(result.status)) {
+        status = result.status === 'verification' ? 'blocked' : result.status;
         break;
       }
       const patch = result.patch;

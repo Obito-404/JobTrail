@@ -2,6 +2,7 @@ import { chinaDate, choice, linkedMetadata, platformId, requiredString, saveSett
 import { archiveKey, chatKey, chatMetadata, listMessages, writeMessages } from './messages.mjs';
 import { listActions } from './history.mjs';
 import { listPipeline } from './progress.mjs';
+import { recordActivity } from './scheduler/activity.mjs';
 
 const clean = text => text?.trim().replace(/\s+/gu,' ');
 const moment = msg => msg.sentAt?.slice(0,16);
@@ -12,7 +13,7 @@ function sameBubble(a,b) {
 
 // Keep the local identifier when an old manually recorded bubble gains a native
 // ID. Pending operations, reply anchors and handled flags may reference it.
-export function saveChat(db, input) {
+export function saveChat(db, input, runId) {
   const identity = {platform:platformId(input.platform),account:requiredString(input.account,'平台账号'),
     threadId:requiredString(input.threadId,'会话 ID')};
   const observedAt = input.observedAt ? timestamp(input.observedAt,'会话核对时间') : new Date().toISOString();
@@ -68,6 +69,7 @@ export function saveChat(db, input) {
       metadata.listObservedAt = observedAt;
     }
     saveSetting(db,archiveKey(identity),metadata);
+    recordActivity(db,runId,'messages',identity.platform,result);
     const systemAdded=batch.filter(m=>m.direction==='system' && !byId.has(m.id)).length;
     return { ...result, outgoingAdded:result.added-result.incomingAdded-systemAdded, systemAdded,
       total:order.length,coverage:metadata.coverage };

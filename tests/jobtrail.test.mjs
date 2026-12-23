@@ -10,7 +10,7 @@ import { runInNewContext } from 'node:vm';
 import {
   openStore, listPipeline, listJobs, saveJobs, saveResume, saveCompany, readProfile, savePreferences, saveGrant,
   saveMatches, reserveAction, finishAction, saveMessages, saveJobProgress, syncHistory, listHistory, saveSetting, saveFavorite,
-  chats, saveChat, listMessages,
+  chats, saveChat, listMessages, listProgress,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { bossImporter, bossTime } from '../.agents/skills/jobtrail/scripts/boss-archive.mjs';
 import { collectBossChats } from '../.agents/skills/jobtrail/scripts/boss-chat.mjs';
@@ -28,6 +28,10 @@ import { monthlyCeiling } from '../.agents/skills/jobtrail/scripts/salary.mjs';
 import { jobWorkSchedule } from '../.agents/skills/jobtrail/scripts/work-schedule.mjs';
 import { backupStore, restoreStore, listBackups } from '../.agents/skills/jobtrail/scripts/backup.mjs';
 import { createDashboardServer } from '../dashboard/serve.mjs';
+import { runDue } from '../dashboard/automation-service.mjs';
+import { automationStatus, claimRun, finishRun, runContext, saveAutomation } from '../.agents/skills/jobtrail/scripts/automation.mjs';
+import { resumePlatform } from '../.agents/skills/jobtrail/scripts/scheduler/limits.mjs';
+import { saveActiveAccount } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { createMapService } from '../dashboard/map-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
 
@@ -44,10 +48,10 @@ function fixture(t) {
   return { db, directory };
 }
 
-function roundReport(directory, command, input) {
+function roundReport(directory, command, input, runId) {
   const script = fileURLToPath(new URL('../.agents/skills/jobtrail/scripts/jobs.mjs', import.meta.url));
   return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, command,
-    '--data-dir', directory, '--input', '-'], {
+    '--data-dir', directory, '--input', '-', ...(runId ? ['--run-id',runId] : [])], {
     input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
   }));
 }
@@ -65,6 +69,241 @@ const saved = { ...thread, checkedAt: ago(5), stage: 'waiting', readWithoutReply
 const out = { ...thread, id: 'sent', direction: 'outgoing', sentAt: ago(6), text: '项目已上线' };
 const message = { ...thread, kind: 'message', operation: 'follow-up:sent', authorization: 'selected', text: '补充说明' };
 const resume = { label: '简历 A', facts: ['真实项目'], content: '已确认的经历' };
+function automationFixture(t) {
+  const { db, directory } = fixture(t);
+  savePreferences(db, { locations:['东莞'], roles:['开发'], platforms:['boss','51job'], monthlyMinCny:10000 });
+  const cv = saveResume(db, directory, resume);
+  for (const platform of ['boss','51job']) saveActiveAccount(db, { platform, account:'A', evidence:'测试' });
+  const input = automationStatus(db);
+  input.config.activeHours={start:'00:00',end:'23:59'};
+  input.config.progress.interval=30;
+  input.config.enabled = true;
+  return { db, directory, cv, input };
+}
+
+test('批量查进展按平台、账号和会话隔离，缺会话时按岗位取最近消息',t=>{
+  const {db} = fixture(t);
+  const alternate = { ...history, jobId:'other', threadId:undefined };
+  syncHistory(db,[history,alternate]);
+  saveMessages(db,[out,
+    {...out,account:'B',direction:'incoming',id:'b'},
+    {...out,platform:'51job',direction:'incoming',id:'c'},
+    {...out,threadId:'second',direction:'incoming',id:'d'},
+    {...out,threadId:'third',jobId:'other',direction:'incoming',id:'e'},
+    {...out,threadId:'fourth',jobId:'other',direction:'incoming',id:'f',sentAt:ago(2)}]);
+  const progress=listProgress(db,null,null,[],{});
+  const first=progress.find(row=>row.jobId==='job');
+  assert.equal(first.replyStatus,'unchecked');
+  assert.equal(first.lastOutboundAt,out.sentAt);
+  const [other]=listProgress(db,'boss','A',['other'],{replyStatus:'replied'});
+  assert.equal(other.replyAt,listMessages(db,'boss','A','fourth')[0].sentAt);
+});
+
+test('看板自动求职按本机时间合并到点任务，同分钟不重复，登录失败可恢复', async t => {
+  const { db, directory, input } = automationFixture(t);
+  const monday = (h, m) => new Date(2026, 11, 21, h, m);
+  const info = saveAutomation(db, input, monday(8, 59));
+  assert.deepEqual(info.next, { at:monday(9,0).toISOString(), tasks:['progress','jobs'] });
+  let attempts = 0;
+  let now = monday(8, 59);
+  const tick = () => runDue(directory, async work => {
+    attempts++;
+    assert.equal(claimRun(db, now), null);
+    assert.match(work.prompt, /--run-id/);
+    const { run, scope } = runContext(db, work.id, now);
+    assert.deepEqual(scope.send, []);
+    for (const platform of run.selected) for (const category of run.scopes) {
+      recordSync(db,{ platform, account:'A', scope:category, checkedAt:now.toISOString(), note:'已核对',
+        status: attempts < 3 && platform==='boss' && category!=='jobs' ? 'login':'complete' },work.id);
+    }
+  }, () => now);
+  await tick();
+  assert.equal(attempts,0);
+  now = monday(9,0);
+  const [a,b] = await Promise.all([tick(),tick()]);
+  assert.equal(a.status,'partial');
+  assert.equal(b,undefined);
+  assert.equal(a.results.length,6);
+  await tick();
+  assert.equal(attempts,1);
+  now = monday(9,30);
+  await tick();
+  assert.equal(automationStatus(db,now).issues.length,2);
+  assert.deepEqual(automationStatus(db,now).runs[0].selected,['51job']);
+  const boss=automationStatus(db,now).sites.find(s=>s.platform==='boss');
+  assert.equal(boss.hold,'login');
+  resumePlatform(db,{revision:info.revision,resumePlatform:'boss',heldAt:boss.heldAt},now);
+  now = monday(10,0);
+  assert.equal((await tick()).status,'complete');
+  const recovered = automationStatus(db,now);
+  assert.equal(recovered.issues.length,0);
+  assert.equal(recovered.runs.length,3);
+  assert.deepEqual(recovered.next, { at:monday(10,30).toISOString(), tasks:['progress'] });
+  assert.equal(automationStatus(db,new Date(2026,11,26,8)).next.tasks.join(),'progress');
+  assert.throws(()=>saveAutomation(db,input),/别处更新/);
+  const paused = saveAutomation(db,{revision:recovered.revision,pause:true},now);
+  assert.equal(paused.next,null);
+  now = monday(14,0);
+  await tick();
+  assert.equal(attempts,3);
+});
+
+test('自动任务只接受当前运行的同步结果，换账号跳过，失败和中断可见', async t => {
+  const { db, directory, input } = automationFixture(t);
+  input.config.jobs.enabled=false;
+  input.config.progress.interviews=false;
+  const now = new Date(2026,11,21,9,0);
+  saveAutomation(db,input,now);
+  saveActiveAccount(db,{ ...base, account:'B', evidence:'已切换' });
+  const result = await runDue(directory, async work=>{
+    assert.deepEqual(runContext(db,work.id,now).scope.platforms,['51job']);
+    recordSync(db,{ platform:'51job',account:'A',scope:'messages',status:'complete',checkedAt:now.toISOString(),note:'手动核对' });
+  },()=>now);
+  assert.deepEqual(result.results.map(r=>r.status), ['account','missing']);
+  now.setMinutes(30);
+  const failure = await runDue(directory,async()=>{throw new Error('私密内容');},()=>now);
+  assert.equal(failure.results[1].status,'error');
+  assert.doesNotMatch(JSON.stringify(automationStatus(db)),/私密内容/);
+  now.setHours(10,0);
+  const work = claimRun(db, now);
+  assert.ok(work);
+  now.setHours(11,0);
+  assert.equal(claimRun(db,now),null);
+  assert.equal(automationStatus(db,now).runs.find(r=>r.id===work.id).results[1].status,'interrupted');
+  assert.ok(automationStatus(db,now).sites.find(s=>s.platform==='51job').nextAt>+now);
+  now.setHours(13,0);
+  assert.ok(claimRun(db,now));
+  assert.equal(finishRun(db,work.id,null,now),null);
+});
+
+test('自动投递授权仅本轮可用，跨平台计数，暂停和换账号即失效',t=>{
+  const { db, directory, cv, input } = automationFixture(t);
+  const now = new Date();
+  const hm = [now.getHours(),now.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':');
+  Object.assign(input.config.jobs,{apply:true,limit:1,times:[hm],days:'daily'});
+  input.config.mode='custom';
+  Object.assign(input.config.progress,{start:hm,end:hm,reply:false,followup:true});
+  const savedPlan = saveAutomation(db,input,now);
+  const {id} = claimRun(db,now);
+  const plan = roundReport(directory,'schedule-plan',{},id);
+  assert.deepEqual(plan.checks[0].authorized,['followup','apply']);
+  assert.deepEqual(readProfile(db).applyGrants,[]);
+  saveJobs(db,[listing]);
+  const submit = { ...thread, kind:'apply', authorization:'standing', resumeId:cv.id,
+    onlineResumeVersion:'v1', matchedRole:'开发', matchEvidence:'项目经历' };
+  assert.throws(()=>reserveAction(db,submit),/缺少持续投递授权/);
+  assert.throws(()=>reserveAction(db,{...submit,authorization:'selected'},id),/超出/);
+  assert.throws(()=>reserveAction(db,{...message,authorization:'standing',operation:'reply:in'},id),/超出/);
+  assert.equal(roundReport(directory,'reserve',submit,id).proceed,true);
+  assert.throws(()=>reserveAction(db,{...submit,platform:'51job'},id),/自动求职每日投递上限/);
+  saveActiveAccount(db,{...base, account:'B', evidence:'切换'});
+  assert.deepEqual(runContext(db,id).scope.platforms,['51job']);
+  saveAutomation(db,{pause:true,revision:savedPlan.revision});
+  assert.throws(()=>reserveAction(db,{...submit,platform:'51job'},id),/暂停/);
+  assert.equal(finishRun(db,id).status,'stopped');
+  assert.deepEqual(automationStatus(db).issues,[]);
+});
+
+test('自动求职接口限制来源、校验表单，Skill 与看板共用同一个计划',async t=>{
+  const { db,directory,input } = automationFixture(t);
+  const server = createDashboardServer(directory,{execute:async()=>null});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const origin = 'http://127.0.0.1:'+server.address().port;
+  const url = origin + '/api/profile/automation';
+  const headers = {origin,'content-type':'application/json','x-jobtrail-profile':'1'};
+  const post = body=>fetch(url,{method:'POST',headers,body:JSON.stringify(body)});
+  assert.equal((await fetch(url)).status,403);
+  assert.equal((await fetch(url,{headers:{...headers,origin:'https://example.org'}})).status,403);
+  assert.equal((await (await fetch(url,{headers})).json()).config.enabled,false);
+  let wakeups=0;
+  server.on('plan-saved',()=>wakeups++);
+  const paced=await (await post({intervals:{revision:null,values:{pageSeconds:4,sendSeconds:18,jitterSeconds:3}}})).json();
+  assert.equal(paced.config.enabled,false);
+  assert.equal(paced.revision,null);
+  assert.equal(paced.limits.pageSeconds,4);
+  assert.deepEqual(roundReport(directory,'intervals',{}),paced.pacing);
+  assert.equal((await post({intervals:{revision:null,reset:true}})).status,400);
+  assert.equal((await post({intervals: paced.pacing,config:input.config})).status,400);
+  const custom=roundReport(directory,'intervals-save',{revision:paced.pacing.revision,values:{crossPlatformSeconds:1}});
+  assert.deepEqual(custom.values,{pageSeconds:4,crossPlatformSeconds:1,sendSeconds:18,jitterSeconds:3});
+  assert.deepEqual((await (await fetch(url,{headers})).json()).pacing,custom);
+  assert.equal(wakeups,0);
+  input.config.progress.interval=0;
+  assert.equal((await post(input)).status,400);
+  input.config.progress.interval=15;
+  input.config.jobs.times=['25:61'];
+  assert.equal((await post(input)).status,400);
+  input.config.jobs.times=['08:30'];
+  input.config.enabled=false;
+  const saved = await (await post(input)).json();
+  assert.equal(saved.config.jobs.times[0],'08:30');
+  assert.equal(roundReport(directory,'automation',{}).revision,saved.revision);
+  saveActiveAccount(db,{...base,account:'B',evidence:'切换'});
+  saved.config.enabled=true;
+  assert.equal((await post(saved)).status,400);
+  const current = automationStatus(db);
+  current.config.enabled=true;
+  const started = roundReport(directory,'automation-save',current);
+  assert.equal((await (await fetch(url,{headers})).json()).config.enabled,true);
+  assert.equal((await post({revision:started.revision,pause:true})).status,200);
+});
+
+test('根据已确认的聊天登记面试，同一场不重复，时间冲突保留原记录',t=>{
+  const {db,directory} = automationFixture(t);
+  saveJobs(db,[listing]);
+  syncHistory(db,[history]);
+  const event = {...thread,date:'2026-12-28',time:'14:00',evidence:'双方已确认面试时间'};
+  const entry = roundReport(directory,'interview-save',event);
+  assert.equal(entry.status,'scheduled');
+  assert.equal(roundReport(directory,'interview-save',event).id,entry.id);
+  assert.throws(()=>roundReport(directory,'interview-save',{...event,time:'16:00'}));
+  assert.equal(roundReport(directory,'interviews',{}).length,1);
+});
+
+test('从看板开启到点计划，模拟执行器通过 Skill 登记回复和运行结果，恢复备份保持暂停', async t=>{
+  const {db,directory,input} = automationFixture(t);
+  input.config.jobs.enabled=false;
+  input.config.platforms=['boss'];
+  Object.assign(input.config.progress,{start:'00:00',end:'23:59',interval:15,reply:true,interviews:false});
+  input.config.mode='custom';
+  saveJobs(db,[listing]);
+  syncHistory(db,[history]);
+  saveMessages(db,[{...out,direction:'incoming',id:'last'}]);
+  let calls=0;
+  const server=createDashboardServer(directory,{execute:async ({id})=>{
+    calls++;
+    roundReport(directory,'activity-save',{platform:'boss',step:'reply'},id);
+    const reply={...message,operation:'reply:last',authorization:'standing'};
+    const action=roundReport(directory,'reserve',reply,id);
+    if (!action.proceed) throw new Error('未授权');
+    roundReport(directory,'finish',{id:action.id,status:'verified',evidence:'模拟回执'},id);
+    const sync={...base,scope:'messages',status:'complete',checkedAt:ago(0),note:'模拟核对'};
+    roundReport(directory,'sync-save',sync,id);
+    recordSync(db,{...sync,status:'partial',checkedAt:ago(0)});
+  }});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const origin='http://127.0.0.1:'+server.address().port;
+  const now = new Date();
+  input.config.progress.start=[now.getHours(),now.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':');
+  const response=await fetch(origin+'/api/profile/automation',{method:'POST',
+    headers:{origin,'x-jobtrail-profile':'1','content-type':'application/json'},body:JSON.stringify(input)});
+  assert.equal(response.status,200);
+  assert.equal(calls,1);
+  const [run]=automationStatus(db).runs;
+  assert.equal(run.status,'complete');
+  assert.equal(run.sent,1);
+  assert.deepEqual(readProfile(db).replyGrants,[]);
+  const logs=roundReport(directory,'run-log',{runId:run.id});
+  assert.equal(logs.events.filter(row=>row.kind==='ai').length,1);
+  assert.ok(logs.events.some(e=>e.title==='回复来信已核实'));
+  assert.ok(!JSON.stringify(logs).includes(message.text));
+  const {id}=await backupStore(directory);
+  await restoreStore(directory,{id,confirm:true});
+  assert.equal(automationStatus(db).config.enabled,false);
+  assert.deepEqual(roundReport(directory,'run-log',{runId:run.id}),logs);
+});
 
 test('会话按原顺序和标识归档，保留已处理锚点，系统提示不产生待回复，补更早消息不改变末条',t=>{
   const {db}=fixture(t);
@@ -151,6 +390,7 @@ test('按列表真实日期排列，补录的时间不替代发信时间，跨�
 });
 
 test('招呼分类只用于首次联系，归档只显示已确认发送，重叠凭据只匹配一条同文气泡',t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date().setHours(12,0,0,0)});
   const {db}=fixture(t);
   saveJobs(db,[listing]);
   const opening={...message,operation:'first',greetingStyle:'problem'};
@@ -161,6 +401,7 @@ test('招呼分类只用于首次联系，归档只显示已确认发送，重�
   finishAction(db,{id:pending.id,status:'verified',evidence:'发送成功',eventAt:ago(2)});
   assert.equal(chats(db)[0].messages[0].source,'verified');
   assert.equal(chats(db)[0].messages[0].variant,'解决难题');
+  t.mock.timers.tick(32_000);
   const second=reserveAction(db,{...message,operation:'second'});
   finishAction(db,{id:second.id,status:'verified',evidence:'发送成功',eventAt:ago(1)});
   const bubble={id:'x',direction:'outgoing',text:message.text};
@@ -483,6 +724,7 @@ test('待核实原因按岗位和分类分别计数，保留硬条件与模型�
 });
 
 test('待核实投递遵循所有已选分类，明确不符或提交待核实仍会拦截', t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date().setHours(12,0,0,0)});
   const {db,directory}=fixture(t);
   savePreferences(db,{platforms:['boss'],schedule:{accepted:['double_weekend'],preferred:null},
     companySize:{mode:'require',bands:['20-99']}});
@@ -513,6 +755,7 @@ test('待核实投递遵循所有已选分类，明确不符或提交待核实�
   assert.deepEqual(report.platforms[0].reviewAllowedIds,['unknown']);
   assert.equal(report.total.reviewAllowed,1);
   assert.throws(()=>submit('observed'),/学历/);
+  t.mock.timers.tick(32_000);
   const allowed=submit('unknown');
   assert.equal(allowed.proceed,true);
   const body=JSON.parse(db.prepare('SELECT body FROM actions WHERE id=?').get(allowed.id).body);
@@ -525,6 +768,7 @@ test('待核实投递遵循所有已选分类，明确不符或提交待核实�
 });
 
 test('找新机会先检查本账号已处理、历史待确认及当前列表条件，保留可继续找的岗位', t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date().setHours(12,0,0,0)});
   const { db, directory } = fixture(t);
   const cv = saveResume(db, directory, resume);
   savePreferences(db, { locations: ['东莞'], platforms: ['boss'], monthlyMinCny: 10000 });
@@ -544,6 +788,7 @@ test('找新机会先检查本账号已处理、历史待确认及当前列表�
   const submit = jobId => reserveAction(db, { ...base, kind: 'apply', authorization: 'selected', jobId,
     resumeId: cv.id, resumeMethod: 'online', onlineResumeVersion: 'current' });
   submit('pending');
+  t.mock.timers.tick(32_000);
   finishAction(db, { id: submit('failed').id, status: 'failed', evidence: '明确提交失败' });
   const start = { roundId: 'new-search', observed: { boss: [] }, receipts: [] };
   roundReport(directory, 'search-report', start);
@@ -569,6 +814,7 @@ test('找新机会先检查本账号已处理、历史待确认及当前列表�
 
   const matched = { platform: 'boss', id: 'same-company-new', status: 'matched', reason: '符合职责' };
   saveJobs(db, [{ platform: 'boss', id: matched.id, description: '完整岗位描述' }]);
+  t.mock.timers.tick(32_000);
   const sent = submit(matched.id);
   finishAction(db, { id: sent.id, status: 'verified', evidence: '投递成功', eventAt: ago(0) });
   const second = roundReport(directory, 'search-batch', { ...input, jobs: ['same-company-new', 'applied', 'page-existing'].map(listEntry) });
@@ -633,6 +879,7 @@ test('批次检查识别唯一关联的会话发信，避免把同一 HR 的其�
 });
 
 test('本轮投递按平台和岗位汇总实际回执，重试、开聊和历史记录不重复计为新投递', t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date().setHours(12,0,0,0)});
   const { db, directory } = fixture(t);
   const cv = saveResume(db, directory, resume);
   const ids = ['a', 'chat', 'hello', 'pending', 'fail', 'old', 'skip', 'wait', 'wrong'];
@@ -648,8 +895,11 @@ test('本轮投递按平台和岗位汇总实际回执，重试、开聊和历�
     return event.id;
   };
   const firstFailed = submit('boss', 'a', 'failed');
+  t.mock.timers.tick(32_000);
   const direct = submit('boss', 'a', 'verified');
+  t.mock.timers.tick(32_000);
   const pending = submit('boss', 'pending', 'pending');
+  t.mock.timers.tick(32_000);
   const failed = submit('boss', 'fail', 'failed');
   const otherPlatform = submit('51job', 'a', 'verified');
   const conversation = { platform: 'boss', account: 'test', jobId: 'chat', threadId: 'chat', evidence: '当前会话回执' };
@@ -662,8 +912,10 @@ test('本轮投递按平台和岗位汇总实际回执，重试、开聊和历�
 
   const greeting = { platform: 'boss', account: 'test', kind: 'message', authorization: 'selected', jobId: 'hello',
     threadId: 'hello', text: '您好', operation: 'greet' };
+  t.mock.timers.tick(32_000);
   const message = reserveAction(db, greeting);
   finishAction(db, { id: message.id, status: 'verified', evidence: '已开聊' });
+  t.mock.timers.tick(32_000);
   const unsuccessfulSend = reserveAction(db, { ...greeting, operation: 'send-resume' });
   finishAction(db, { id: unsuccessfulSend.id, status: 'failed', evidence: '暂时无法发送简历' });
   const input = { targets: {
@@ -758,6 +1010,7 @@ test('今日汇总保存同一批次最新版本，跨批次去重并更新未�
 });
 
 test('今日统计同时计入真实发生于今天的历史动作，批次内外合并同岗位和会话', t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date().setHours(12,0,0,0)});
   const { db, directory } = fixture(t);
   const eventAt = new Date().toISOString();
   const evidence = { account: 'A', eventAt, evidence: '平台已确认' };
@@ -778,6 +1031,7 @@ test('今日统计同时计入真实发生于今天的历史动作，批次内�
   const submit = jobId => reserveAction(db, { platform:'liepin', account:'A', kind:'apply', authorization:'selected',
     jobId, resumeId:cv.id, resumeMethod:'online', onlineResumeVersion:'current' });
   submit('pending');
+  t.mock.timers.tick(32_000);
   finishAction(db,{id:submit('failed').id,status:'failed',evidence:'提交失败'});
 
   const reply = reserveAction(db,{platform:'boss',account:'A',kind:'message',authorization:'selected',jobId:'reply-only',
@@ -1202,12 +1456,14 @@ test('旧版面试转入首轮，补录下一轮时保留旧日期、备注与�
 });
 
 test('长期未回复只归档对应岗位，末次跟进仍有等待期，收到回信自动恢复', t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date().setHours(12,0,0,0)});
   const { db, directory } = fixture(t);
   saveJobs(db,[listing,{...listing,id:'another'}]);
   syncHistory(db,[{...history,eventAt:ago(15)}]);
   saveJobProgress(db,[{...saved,checkedAt:ago(12)}]);
   saveMessages(db,[{...out,sentAt:ago(12)}]);
   for (const [anchor,days] of [['sent',8],['follow1',4]]) {
+    t.mock.timers.tick(32_000);
     const action = reserveAction(db,{...message,operation:'follow-up:'+anchor});
     finishAction(db,{id:action.id,status:'verified',eventAt:ago(days),evidence:'已跟进'});
     saveMessages(db,[{...out,id:days === 8 ? 'follow1' : 'follow2',sentAt:ago(days)}]);

@@ -2,6 +2,10 @@
 
 先读取 ego-browser Skill 的当前用法，若单独安装后只有命令行工具则运行 `ego-browser skill` 获取当前指南。按指南管理浏览器和任务空间。登录、验证与人工接管按 ego-browser 指南处理。浏览器按网页可见能力读写，使用当前任务的登录会话。
 
+手动和自动都按[访问保护](schedule.md#访问保护)操作。用 `scripts/core.mjs` 的 `openStore(DatabaseSync,directory,true)` 打开当前数据目录的数据库，结束后在 `finally` 关闭。手动导航使用 `scripts/access/browser.mjs` 的 `await visitPage(page,db,{platform,url})`。点击翻页、展开新会话或滚动加载更多前调用 `await accessStep(db,undefined,platform)`。仅查看已加载的信息无需额外申请。看板任务传入本轮运行 ID。
+
+岗位详情走 `scripts/workflows/browser.mjs` 的 `collectCandidateDetail`。补录详情用 `supplement`，补采已读会话用 `syncBossChats`。这些入口会自动等待，不额外执行 `access-step`。外发先用 `reserve` 取得 `proceed:true`，再用同一工作流的 `clickReserved(page,db,{id,label})` 核实并点击，最后用 `finish` 记录回执。禁止根据过期页面、失败或不确定结果重复点击。
+
 打开平台后对照 `profile.activeAccounts` 核实当前登录身份，沿用已确认的账号标识。用户换账号时按[平台账号](commands.md#平台账号)更新标准。同名或曾经使用过的账号标识按实际平台历史凭据核对。
 
 | 平台 | 网页入口 | 开始时需核对 |

@@ -13,6 +13,7 @@ import { dashboardTemplate, dataDirectory, readSnapshot, recordKey, messageKey }
 import { layoutResume, exportResumePdf } from './resume-layout.mjs';
 import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
 import { createMapService, MapError } from './map-service.mjs';
+import { activityRequest, automationRequest, startAutomation } from './automation-service.mjs';
 import { readChatDirectory, readPendingChat, updatePendingChat } from './chat-service.mjs';
 import {
   currentAttachment, previewPreferences, ProfileError, readCurrentResumePdfText, readDashboardProfile, readVersion,
@@ -48,6 +49,9 @@ const assets = {
   '/overview.css': ['overview.css', 'text/css'],
   '/board.css': ['board.css', 'text/css'],
   '/board.js': ['board.js', 'text/javascript'],
+  '/automation.js': ['automation.js', 'text/javascript'],
+  '/activity.js': ['activity.js', 'text/javascript'],
+  '/automation.css': ['automation.css', 'text/css'],
   '/interviews.js': ['interviews.js', 'text/javascript'],
   '/interviews.css': ['interviews.css', 'text/css'],
   '/resume.js': ['resume.js', 'text/javascript'],
@@ -104,7 +108,7 @@ function json(res, body, status = 200) {
   res.end(JSON.stringify(body));
 }
 
-export function createDashboardServer(directory) {
+export function createDashboardServer(directory, { execute } = {}) {
   const map = createMapService(directory);
   let places = new Map();
 
@@ -228,6 +232,8 @@ export function createDashboardServer(directory) {
           || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
           return json(res, { error: '请从本机看板打开档案。' }, 403);
         }
+        if (req.method === 'GET' && path === '/api/profile/automation') return json(res, automationRequest(directory));
+        if (req.method === 'GET' && path === '/api/profile/automation/activity') return json(res,activityRequest(directory,url.searchParams));
         if (req.method === 'GET' && path === '/api/profile/preferences') {
           const {resume,history,...preferences}=readDashboardProfile(directory);
           return json(res,preferences);
@@ -254,6 +260,17 @@ export function createDashboardServer(directory) {
             return json(res,await extractPdfText(await readBody(req,12*1024*1024)));
           }
           const input = await jsonBody(req, 512 * 1024);
+          if (path === '/api/profile/automation') {
+            try {
+              const info = automationRequest(directory, input);
+              if (!Object.hasOwn(input,'intervals')) server.emit('plan-saved');
+              return json(res, info);
+            }
+            catch (error) {
+              if (error.code || error instanceof TypeError) throw new MapError('无法保存，请检查计划设置和本地数据库。');
+              throw new MapError(error.message);
+            }
+          }
           if (path === '/api/profile/resume-layout') return json(res,layoutResume(input));
           if (path === '/api/profile/resume-pdf') {
             const bytes=await exportResumePdf(input);
@@ -319,6 +336,7 @@ export function createDashboardServer(directory) {
       return json(res, { error: '本地看板暂时无法读取数据，请重新打开。' }, 500);
     }
   });
+  startAutomation(server, directory, execute);
   return server;
 }
 

@@ -1,3 +1,4 @@
+import { accessStep } from './access/browser.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { chinaDate, openStore, requiredString } from './core.mjs';
 import { listMessages } from './messages.mjs';
@@ -88,12 +89,12 @@ export async function syncBossChats(page, {directory,account,...options}) {
       added+=status.added ?? 0;
       if (item.partial) partial++;
       return status;
-    });
+    },()=>accessStep(db,options.runId,'boss'));
     const complete = result.start===0 && result.endLoaded && result.next===result.total
       && (!result.stop || result.stop==='end') && !partial && !result.skipped.length;
     recordSync(db,{ platform:'boss',account,scope:'messages',checkedAt:new Date().toISOString(),
-      status:result.stop==='blocked'?'blocked':complete?'complete':'partial',
-      note:'已读会话从第 '+(result.start+1)+' 个开始，读取 '+result.saved+' 个，新增 '+added+' 条，部分记录 '+partial+' 个，跳过 '+result.skipped.length+' 个' });
+      status:['blocked','limited'].includes(result.stop)?result.stop:complete?'complete':'partial',
+      note:'已读会话从第 '+(result.start+1)+' 个开始，读取 '+result.saved+' 个，新增 '+added+' 条，部分记录 '+partial+' 个，跳过 '+result.skipped.length+' 个' },options.runId);
     return {...result,added,partial};
   } finally { db.close(); }
 }

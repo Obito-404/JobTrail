@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="./node_modules/leaflet.markercluster/dist/MarkerCluster.css">
   <link rel="stylesheet" href="./board.css">
   <link rel="stylesheet" href="./profile.css">
+  <link rel="stylesheet" href="./automation.css">
   <link rel="stylesheet" href="./resume.css">
   <link rel="stylesheet" href="./selection.css">
   <link rel="stylesheet" href="./chats.css">
@@ -29,6 +30,8 @@
   <script defer src="./selection.js"></script>
   <script defer src="./chats.js"></script>
   <script defer src="./profile.js"></script>
+  <script defer src="./activity.js"></script>
+  <script defer src="./automation.js"></script>
   <script defer src="./resume.js"></script>
   <script defer src="./interviews.js"></script>
   <script defer src="./board.js"></script>
@@ -67,6 +70,7 @@
         <nav aria-label="求职流程" class="main-tabs" id="navigation">
           <button type="button" v-for="(label,id) in navigation" :key="id" :aria-label="label" :aria-pressed="(view==='nearby'?'jobs':view)===id" @click="go(id)">
             {{ label }}<span v-if="id==='progress' && dailyGroups.length" class="today-dot" aria-label="有待办"></span>
+            <span v-if="id==='automation' && drafts.automation" class="draft-dot" aria-label="有未保存的计划或操作间隔"></span>
           </button>
         </nav>
         <div class="header-actions">
@@ -92,6 +96,16 @@
       </p>
       <resume-editor v-if="view==='resume' || drafts.resume" v-show="view==='resume'" :active="view==='resume'"
         :connected="connected" @draft="drafts.resume=$event" @saved="reloadDashboard"></resume-editor>
+      <automation-panel v-if="view==='automation' || drafts.automation" v-show="view==='automation'"
+        :info="automation" :connected="connected" :active="view==='automation'" :load-error="automationError"
+        @navigate="chooseView" @updated="updateAutomation" @refresh="loadAutomation" @draft="drafts.automation=$event"></automation-panel>
+      <div v-if="view==='progress' && automation?.config.enabled" class="auto-today" :class="{'auto-warning':autoProblem}" role="status">
+          <span><strong>自动求职</strong>　{{ autoProblem || (automation.worker && !automation.worker.online ? '后台正在启动或离线' : automation.runs[0]?.status==='running' ? '正在运行' : '下次运行 ' + pretty(automation.next?.at)) }}
+            <small v-if="automation.runs[0]?.finishedAt">　上次运行 {{pretty(automation.runs[0].finishedAt)}}</small>
+            <activity-panel v-if="connected" :compact="true" :info="automation" @refresh="loadAutomation"></activity-panel>
+          </span>
+        <button type="button" class="profile-link" @click="chooseView('automation')">查看日志与计划</button>
+      </div>
       <profile-panel v-if="view==='preferences' || drafts.preferences" v-show="view==='preferences'" ref="profile"
         :active="view==='preferences'" :connected="connected" :platforms="platforms"
         :busy="saving" :jobs="snapshot.workplaceJobs" :listing-notice="listingNotice"
@@ -268,7 +282,7 @@
       <section v-else-if="view==='progress'" class="daily">
         <div class="page-heading">
           <div><h1>今天 <small>{{ todayLabel }}</small></h1>
-            <p>本地快照 {{localStamp}}　同步平台消息请对求职助手说「查进展」。</p>
+            <p>本地快照 {{localStamp}}<template v-if="!automation?.config.progress.enabled || !automation.config.enabled">　同步平台消息请对求职助手说「查进展」。</template></p>
           </div>
           <button type="button" class="button" @click="snapshot.dailyReport?.searchRounds ? openDailyJobs(null) : chooseView('jobs')">去找岗位 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button>
         </div>
@@ -276,7 +290,26 @@
           <p>补充{{ missingSetup.join('、') }}后，可按偏好筛选岗位。</p>
           <button type="button" class="profile-link" @click="chooseView(snapshot.setup.resume?'preferences':'resume')">完善档案</button>
         </div>
-        <section v-if="dailyOverview" class="panel daily-statistics" aria-label="今日求职统计">
+        <div v-if="automation?.config.enabled" class="panel auto-totals">
+          <div v-for="[label,count] in dayMetrics" :key="label"><span>{{ label }}</span><strong>{{ count==null?'—':number(count) }}</strong></div>
+        </div>
+        <p v-if="decisionNotice" class="status-line" role="status">{{decisionNotice}}</p>
+        <section v-if="automation?.reviews?.length || automation?.approved" class="panel auto-review">
+          <h2>等你确认 <small>{{automation.reviews.length}} 条</small></h2>
+          <p v-if="automation.approved" class="muted">已确认 {{ automation.approved }} 条，正在等待核实和执行。</p>
+          <article v-for="r in automation.reviews" :key="r.id">
+            <div><strong>{{r.company}} · {{r.title || reviewLabels[r.kind]}}</strong>
+              <p>{{platforms[r.platform]}} · {{r.reason}}</p>
+              <blockquote v-if="r.text">{{ r.text }}</blockquote>
+            </div>
+            <div class="auto-buttons"><button class="button" :disabled="decisionPending" @click="decideReview(r,'dismiss')">跳过</button>
+              <button class="button primary" :disabled="decisionPending" @click="decideReview(r,'approve')">确认{{reviewLabels[r.kind]}}</button>
+            </div>
+          </article>
+        </section>
+        <details v-if="dailyOverview" class="panel daily-statistics" :open="!automation?.config.enabled" aria-label="今日求职统计">
+          <summary v-if="automation?.config.enabled" class="auto-expand">查看各平台明细</summary>
+          <summary v-else hidden>今日求职统计</summary>
           <div class="section-heading">
             <h2>今日求职统计</h2>
             <small class="daily-report-hint">点击平台或数字查看岗位明细</small>
@@ -311,7 +344,7 @@
             <small v-if="dailyOverview.multipleReviewReasons">部分岗位有多个待核实原因</small>
           </div>
           <p v-if="dailyOverview.rows.some(row => row.found == null || row.sent == null)" class="daily-report-caption">— 表示该项今日暂无统计记录。</p>
-        </section>
+        </details>
         <div class="panel daily-paper">
           <section v-for="group in dailyGroups" :key="group.key" class="daily-group">
             <div class="section-heading"><h2>{{group.name}} <small>{{group.rows.length}}</small></h2>
@@ -329,7 +362,7 @@
             <button class="profile-link" v-if="connected" @click="$refs.chats.open(null,'unlinked')">查看来信</button>
           </div>
           <div v-if="pendingCount" class="daily-extra"><p>还有 {{pendingCount}} 次操作需要核实</p><button class="profile-link" @click="showPending">查看操作</button></div>
-          <p v-if="!dailyGroups.length && !pendingCount && !snapshot.summary?.unlinkedReview" class="empty">今天的待办都处理完了。</p>
+          <p v-if="!dailyGroups.length && !pendingCount && !snapshot.summary?.unlinkedReview && !automation?.reviews?.length && !autoProblem" class="empty">今天的待办都处理完了。</p>
         </div>
       </section>
 

@@ -1,0 +1,877 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  openStore, readProfile, saveActiveAccount, savePreferences, saveResume, saveJobs, saveMatches, saveMessages,
+  reserveAction, finishAction, listHistory, listPipeline, syncHistory, saveJobProgress,
+} from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { automationStatus, claimRun, finishRun, runContext, saveAutomation } from '../.agents/skills/jobtrail/scripts/automation.mjs';
+import { workerStatus } from '../.agents/skills/jobtrail/scripts/scheduler/launcher.mjs';
+import { startWorker } from '../.agents/skills/jobtrail/scripts/scheduler/worker.mjs';
+import { runDue } from '../.agents/skills/jobtrail/scripts/scheduler/runner.mjs';
+import { recordSync } from '../.agents/skills/jobtrail/scripts/repair.mjs';
+import { saveSearchBatch } from '../.agents/skills/jobtrail/scripts/search-batch.mjs';
+import { searchReport } from '../.agents/skills/jobtrail/scripts/search-report.mjs';
+import { decideReview, saveReview } from '../.agents/skills/jobtrail/scripts/workflows/review.mjs';
+import { adapter, normalizeCards } from '../.agents/skills/jobtrail/scripts/platforms/index.mjs';
+import { probeLogins } from '../.agents/skills/jobtrail/scripts/platforms.mjs';
+import { syncBossChats } from '../.agents/skills/jobtrail/scripts/boss-archive.mjs';
+import { collectCandidateDetail, clickReserved } from '../.agents/skills/jobtrail/scripts/workflows/browser.mjs';
+import { needsAttention } from '../.agents/skills/jobtrail/scripts/workflows/incremental.mjs';
+import { saveChat } from '../.agents/skills/jobtrail/scripts/chats.mjs';
+import { orderDetails } from '../.agents/skills/jobtrail/scripts/workflows/ranking.mjs';
+
+import { transaction, saveSetting } from '../.agents/skills/jobtrail/scripts/core.mjs';
+import { resumePlatform, takeStep } from '../.agents/skills/jobtrail/scripts/scheduler/limits.mjs';
+import { visitPage, accessStep, reserveForExecution } from '../.agents/skills/jobtrail/scripts/access/browser.mjs';
+import { intervals, saveIntervals } from '../.agents/skills/jobtrail/scripts/access/intervals.mjs';
+import { syncBossInterviews } from '../.agents/skills/jobtrail/scripts/boss-interviews.mjs';
+import { readInterviews } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
+import { readActivity, reportStep, recordActivity } from '../.agents/skills/jobtrail/scripts/scheduler/activity.mjs';
+import { createDashboardServer } from '../dashboard/serve.mjs';
+
+const account={platform:'boss',account:'demo'};
+const listing={platform:'boss',id:'job',company:'测试企业',title:'工程师',location:'上海',monthlyMinCny:12000,description:'负责工程项目'};
+const message={...account,jobId:'job',threadId:'thread',id:'q',direction:'incoming',text:'请介绍项目',sentAt:new Date().toISOString()};
+const time = now=>[now.getHours(),now.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':');
+function fixture(t, platforms=['boss']) {
+  const dir=mkdtempSync(join(tmpdir(),'jobtrail-worker-'));
+  const db=openStore(DatabaseSync,dir,true);
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  for (const platform of platforms) saveActiveAccount(db,{...account,platform,evidence:'测试'});
+  savePreferences(db,{roles:['工程师'],locations:['上海'],monthlyMinCny:10000,platforms});
+  const cv=saveResume(db,dir,{label:'简历',content:'有项目经验',facts:['工程项目']});
+  saveJobs(db,[listing]);
+  saveMatches(db,[{platform:'boss',id:'job',role:'工程师',level:'high',strengths:['项目经验'],reason:'项目相关',advice:'推荐',resumeId:cv.id}]);
+  const now=new Date();
+  const config=automationStatus(db).config;
+  config.activeHours={start:'00:00',end:'23:59'};
+  config.enabled=true;
+  Object.assign(config.jobs,{enabled:false,times:[time(now)],days:'daily'});
+  Object.assign(config.progress,{start:time(now),end:time(now),interval:30,interviews:false});
+  const start = (at=now)=>saveAutomation(db,{...automationStatus(db,at),config},at);
+  return {db,dir,cv,now,config,start};
+}
+function complete(db,id,now,platform='boss',scope='messages',status='complete') {
+  return recordSync(db,{platform,account:'demo',scope,status,note:'测试',checkedAt:now.toISOString()},id);
+}
+
+test('四个平台使用同一采集接口，过滤跨站和缺字段的岗位链接',()=>{
+  for(const [platform,url] of Object.entries({boss:'https://www.zhipin.com/job_detail/demo.html',
+    '51job':'https://jobs.51job.com/shanghai/123.html',liepin:'https://www.liepin.com/job/123.shtml',
+    zhaopin:'https://www.zhaopin.com/jobdetail/demo.htm'})) {
+    const site=adapter(platform);
+    assert.equal(typeof site.detail,'function');
+    const result=normalizeCards(platform,[{...listing,url:url+'?track=ignore'},{...listing,url:'https://example.org/'},{url}]);
+    assert.equal(result.unrecognized,2);
+    assert.equal(result.jobs[0].url,url);
+  }
+  assert.throws(()=>adapter('other'));
+});
+
+test('仅复用近期且条件未变化的岗位，复用结果参与本轮统计',t=>{
+  const {db}=fixture(t);
+  const input={...account,jobs:[{id:'job',title:'工程师',company:'测试企业'}]};
+  const batch=saveSearchBatch(db,input);
+  assert.deepEqual(batch.detailIds,[]);
+  assert.equal(batch.reused.length,1);
+  assert.equal(searchReport(db,{observed:{boss:['job']},receipts:batch.receipts}).total.final.matched,1);
+  savePreferences(db,{monthlyMinCny:11000});
+  assert.deepEqual(saveSearchBatch(db,input).detailIds,['job']);
+  savePreferences(db,{monthlyMinCny:10000});
+  saveJobs(db,[{...listing,description:'岗位职责改变'}]);
+  assert.deepEqual(saveSearchBatch(db,input).detailIds,['job']);
+});
+
+test('BOSS 开聊独立授权，首次发送只归为沟通且后续跳过已聊岗位',async t=>{
+  const {db,cv,config,start,now}=fixture(t);
+  Object.assign(config.jobs,{enabled:true,apply:true,greet:true});
+  config.mode='custom';
+  start();
+  const {id}=claimRun(db,now);
+  const request={...account,jobId:'job',kind:'contact',text:'做过相关工程项目',matchedRole:'工程师',matchEvidence:'已核对',resumeId:cv.id,control:'立即沟通',historyEmpty:true,authorization:'standing'};
+  assert.throws(()=>reserveAction(db,{...request,historyEmpty:false},id),/空会话/);
+  assert.throws(()=>reserveAction(db,request));
+  const action=reserveAction(db,request,id);
+  assert.equal(action.proceed,true);
+  assert.equal(reserveAction(db,request,id).proceed,false);
+  const target={id:action.id,runId:id,label:'立即沟通'};
+  let clicks=0, identity='另一个账号';
+  const page={
+    evaluate:async fn=>fn.name==='readControls'?['立即沟通']:{identity,href:'https://www.zhipin.com/job_detail/job.html'},
+    click:async()=>{clicks++;},
+  };
+  await assert.rejects(clickReserved(page,db,target),/账号/);
+  identity='demo';
+  await clickReserved(page,db,target);
+  await assert.rejects(clickReserved(page,db,target),/已尝试/);
+  assert.equal(clicks,1);
+  assert.throws(()=>finishAction(db,{id:action.id,status:'verified',evidence:'发送成功'}),/会话/);
+  finishAction(db,{id:action.id,status:'verified',threadId:'thread',eventAt:now.toISOString(),evidence:'已发送'});
+  const [entry]=listHistory(db,'boss','demo',[]);
+  assert.equal(entry.kind,'contact');
+  assert.equal(entry.threadId,'thread');
+  assert.equal(listPipeline(db,'boss','demo',[])[0].applied,false);
+  assert.throws(()=>reserveAction(db,request,id),/已有投递/);
+  assert.equal(saveSearchBatch(db,{...account,jobs:[listing]}).receipts[0].check.status,'already');
+});
+
+test('只看机会和确认模式拒绝冲突授权，首次开聊不能继承投递权限',t=>{
+  const {db,config,now,start}=fixture(t);
+  config.jobs.enabled=true;
+  config.jobs.apply=true;
+  assert.throws(()=>start(),/只看机会/);
+  config.mode='review';
+  assert.throws(()=>start(),/确认/);
+  config.mode='custom';
+  start();
+  const run=claimRun(db,now);
+  assert.throws(()=>reserveAction(db,{...account,jobId:'job',kind:'contact',authorization:'standing'},run.id),/超出/);
+});
+
+test('反馈仅改变查看顺序，已核实样本不足时保留全部岗位原序',()=>{
+  const ids=['j1','j2'];
+  const jobs=new Map([['j1',{title:'销售'}],['j2',{title:'工程师'}]]);
+  const history=Array.from({length:5},(_,i)=>({jobId:'old'+i,title:'工程师',resumeReply:'replied',applied:true}));
+  const roles=['销售','工程师'];
+  assert.deepEqual(orderDetails(ids,jobs,history.slice(0,4),roles).detailIds,ids);
+  const {detailIds,ranking}=orderDetails(ids,jobs,history,roles);
+  assert.deepEqual(detailIds,['j2','j1']);
+  assert.equal(ranking[0].known,5);
+});
+
+test('半自动只允许用户确认的原会话和原文，禁止重复发送',t=>{
+  const {db,config,start,now}=fixture(t);
+  config.mode='review';
+  const {revision}=start();
+  saveMessages(db,[message]);
+  const {id}=claimRun(db,now);
+  const item=saveReview(db,{...account,kind:'reply',threadId:'thread',jobId:'job',text:'原文',reason:'项目介绍'},id);
+  const action={...account,kind:'message',authorization:'standing',threadId:'thread',jobId:'job',operation:'reply:q',text:'原文'};
+  assert.throws(()=>reserveAction(db,action,id),/超出/);
+  complete(db,id,now);
+  finishRun(db,id,null,now);
+  assert.equal(automationStatus(db).reviews.length,1);
+  decideReview(db,{revision,id:item.id,decision:'approve'});
+  assert.throws(()=>decideReview(db,{revision,id:item.id,decision:'approve'}));
+  const task=claimRun(db,new Date());
+  assert.equal(runContext(db,task.id).run.reviewId,item.id);
+  assert.throws(()=>reserveAction(db,{...action,text:'修改'},task.id),/确认/);
+  assert.equal(reserveAction(db,action,task.id).proceed,true);
+  assert.throws(()=>reserveAction(db,action,task.id),/确认/);
+  assert.equal(readProfile(db).replyGrants.length,0);
+});
+
+test('半自动确认后收到新来信，旧草稿不能发送',t=>{
+  const {db,config,start,now}=fixture(t);
+  config.mode='review';
+  const {revision}=start();
+  saveMessages(db,[message]);
+  const {id}=claimRun(db,now);
+  const item=saveReview(db,{...account,kind:'reply',threadId:'thread',jobId:'job',text:'原文',reason:'项目介绍'},id);
+  complete(db,id,now);
+  finishRun(db,id,null,now);
+  decideReview(db,{revision,id:item.id,decision:'approve'});
+  const task=claimRun(db,new Date());
+  saveMessages(db,[{...message,id:'new',sentAt:new Date(+now+1000).toISOString()}]);
+  assert.throws(()=>reserveAction(db,{...account,kind:'message',authorization:'standing',threadId:'thread',jobId:'job',operation:'reply:q',text:'原文'},task.id),/更新/);
+  complete(db,task.id,new Date());
+  const result=finishRun(db,task.id);
+  assert.equal(result.results[0].status,'skipped');
+  assert.equal(result.sent,0);
+  assert.equal(result.status,'failed');
+});
+
+test('BOSS 回复核对网页最新消息与本地历史编号，错会话或新来信时禁止点击',async t=>{
+  const {db,config,start,now}=fixture(t);
+  config.mode='custom';
+  config.progress.reply=true;
+  start();
+  saveMessages(db,[message]);
+  const nativeId='10000000001';
+  saveChat(db,{...account,threadId:'thread',nativeIds:true,messages:[{...message,id:nativeId}]});
+  const {id}=claimRun(db,now);
+  const action=reserveAction(db,{...account,kind:'message',authorization:'standing',threadId:'thread',
+    jobId:'job',operation:'reply:q',text:'项目介绍'},id);
+  const target={id:action.id,runId:id,label:'发送'};
+  let clicks=0;
+  const bubble={id:'other',direction:'incoming'};
+  const page={
+    evaluate:async fn=>fn.name==='readControls' ? ['发送'] : fn.name==='readBossMessage' ? bubble :
+      {identity:'demo',href:'https://www.zhipin.com/web/geek/chat',text:'项目介绍'},
+    click:async()=>{clicks++;},
+  };
+  await assert.rejects(clickReserved(page,db,target),/页面最新消息/);
+  Object.assign(bubble,{id:nativeId,direction:'outgoing'});
+  await assert.rejects(clickReserved(page,db,target),/页面最新消息/);
+  assert.equal(clicks,0);
+  bubble.direction='incoming';
+  await clickReserved(page,db,target);
+  assert.equal(clicks,1);
+});
+
+test('只看机会不因本地旧来信反复启动模型，半自动仅对新内容拟稿',t=>{
+  const {db,config,start,now}=fixture(t);
+  saveMessages(db,[message]);
+  assert.equal(needsAttention(db,'boss','demo',{config},now),false);
+  config.mode='review';
+  start();
+  const {id}=claimRun(db,now);
+  const {plan}=runContext(db,id);
+  const needsDraft=()=>needsAttention(db,'boss','demo',plan,now);
+  assert.equal(needsDraft(),true);
+  saveReview(db,{...account,kind:'reply',threadId:'thread',jobId:'job',text:'原文',reason:'项目介绍'},id);
+  assert.equal(needsDraft(),false);
+  saveMessages(db,[{...message,id:'another',sentAt:new Date(+now+1000).toISOString()}]);
+  assert.equal(needsDraft(),true);
+});
+
+test('增量同步只复用成功核对的快照，未变时不启动模型，有新消息恢复处理',async t=>{
+  const {db,dir,config,start}=fixture(t);
+  const now = new Date(2026,11,21,9);
+  config.mode='custom';
+  Object.assign(config.progress,{start:'09:00',end:'12:00',reply:true});
+  start(now);
+  let signature='a', calls=0;
+  const tick=()=>runDue(dir,async ({id})=>{calls++;complete(db,id,now);},()=>now,undefined,
+    async()=>({status:'observed',signature}));
+  await tick();
+  now.setMinutes(30);
+  const run=await tick();
+  assert.equal(run.quickChecks,1);
+  assert.equal(run.status,'complete');
+  assert.equal(calls,1);
+  now.setHours(10,0);
+  signature='b';
+  await tick();
+  assert.equal(calls,2);
+  now.setMinutes(30);
+  saveMessages(db,[message]);
+  await tick();
+  assert.equal(calls,3);
+});
+
+test('失败仅补查相关平台，验证不自动重试，重启后仍可读取队列',async t=>{
+  const {db,dir,config,start}=fixture(t,['boss','liepin']);
+  const now = new Date(2026,11,21,9);
+  Object.assign(config.progress,{start:'09:00',end:'11:00'});
+  start(now);
+  const first=claimRun(db,now);
+  complete(db,first.id,now,'boss','messages','failed');
+  complete(db,first.id,now,'liepin','messages','blocked');
+  finishRun(db,first.id,null,now);
+  assert.equal(automationStatus(db,now).queue.length,1);
+  now.setMinutes(1);
+  assert.equal(claimRun(db,now),null);
+  now.setMinutes(2);
+  assert.equal(claimRun(db,now),null);
+  now.setMinutes(15);
+  const retry=await runDue(dir,async ({id})=>{complete(db,id,now);},()=>now);
+  assert.deepEqual(retry.platforms,['boss']);
+  assert.equal(retry.attempt,1);
+  assert.deepEqual(automationStatus(db,now).issues.map(i=>i.platform),['liepin']);
+  now.setMinutes(30);
+  const long=claimRun(db,now);
+  now.setHours(10,4);
+  complete(db,long.id,now,'boss');
+  assert.deepEqual(runContext(db,long.id,now).run.selected,['boss']);
+  finishRun(db,long.id,null,now);
+  assert.equal(claimRun(db,now),null);
+  now.setMinutes(9);
+  assert.ok(claimRun(db,now));
+  assert.equal(automationStatus(db,now).runs[0].tasks[0],'progress');
+});
+
+test('独立后台单实例，模拟执行、暂停、退出均不依赖看板进程',async t=>{
+  const {dir,db,now,start}=fixture(t);
+  const plan=start();
+  let calls=0;
+  const stop=startWorker(dir,{execute:async({id})=>{calls++;complete(db,id,now);},inspect:async()=>({status:'unknown'}),interval:30});
+  try {
+    assert.equal(workerStatus(dir).online,true);
+    assert.equal(startWorker(dir),null);
+    for (let i=0;i<20 && !calls;i++) await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(calls,1);
+    saveAutomation(db,{revision:plan.revision,pause:true});
+    for (let i=0;i<20 && workerStatus(dir).online;i++) await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(workerStatus(dir).online,false);
+  } finally { stop(); }
+});
+
+// All times and employers below are synthetic. Use the real SQLite queue,
+// authorization checks and browser action code, with no network or real sends.
+function automatic(t,platforms=['boss']) {
+  t.mock.timers.enable({apis:['Date'],now:+new Date(2027,1,1,9)});
+  const f=fixture(t,platforms);
+  f.config.mode='auto';
+  f.config.activeHours={start:'08:00',end:'22:00'};
+  Object.assign(f.config.jobs,{enabled:true,apply:true,greet:true});
+  Object.assign(f.config.progress,{reply:true,followup:true,interviews:true,end:'21:00'});
+  return {...f,advance:seconds=>t.mock.timers.tick(seconds*1000)};
+}
+
+test('全自动跑通四平台同轮搜岗、申请、回复、跟进和面试登记，操作按回执入库',async t=>{
+  const platforms=['boss','51job','liepin','zhaopin'];
+  const {db,dir,cv,advance,start}=automatic(t,platforms);
+  start();
+  let count=0;
+  const run=await runDue(dir,async({id})=>{
+    const {scope,run}=runContext(db,id);
+    assert.deepEqual(scope.send,['reply','followup','apply','greet']);
+    assert.deepEqual(scope.platforms,platforms);
+    assert.deepEqual(run.scopes,['jobs','messages','interviews']);
+    const old=new Date(Date.now()-6*86400000).toISOString();
+    const linked={...account,threadId:'old',jobId:'previous'};
+    saveJobs(db,[{...listing,id:'previous',company:'历史企业'},{...listing,id:'incoming',company:'新来信企业'}]);
+    syncHistory(db,[{...linked,eventAt:old,evidence:'历史投递'}]);
+    saveJobProgress(db,[{...linked,stage:'waiting',checkedAt:old,evidence:'已投未回复'}]);
+    saveMessages(db,[{...message,jobId:'incoming',sentAt:new Date().toISOString()},
+      {...linked,id:'out',direction:'outgoing',text:'上次联系',sentAt:old}]);
+    const send=async (input,last,label)=>{
+      const action=reserveAction(db,{...account,...input,authorization:'standing'},id);
+      assert.equal(action.proceed,true);
+      const page={evaluate:async fn=>fn.name==='readControls'?[label]:fn.name==='readBossMessage'?last:
+        {identity:'demo',href:last?'https://www.zhipin.com/web/geek/chat':'https://www.zhipin.com/job_detail/job.html',text:input.text},
+        click:async()=>{count++;}};
+      await clickReserved(page,db,{id:action.id,runId:id,label});
+      finishAction(db,{id:action.id,status:'verified',eventAt:new Date().toISOString(),evidence:'测试回执'});
+    };
+    await send({kind:'message',threadId:'thread',jobId:'incoming',operation:'reply:q',text:'模拟回复'},
+      {id:'q',direction:'incoming'},'发送');
+    const follow={...linked,kind:'message',operation:'follow-up:out',text:'模拟跟进'};
+    advance(29);
+    assert.throws(()=>reserveAction(db,{...follow,authorization:'standing'},id),/访问过快/);
+    advance(3);
+    await send(follow,{id:'out',direction:'outgoing'},'发送');
+    advance(60);
+    const batch=saveSearchBatch(db,{...account,jobs:[listing,listing]});
+    assert.equal(batch.reused.length,1);
+    assert.equal(batch.receipts[1].check.status,'repeat');
+    const application={kind:'apply',jobId:'job',resumeId:cv.id,onlineResumeVersion:'v1',matchedRole:'工程师',matchEvidence:'项目'};
+    await send(application,null,'投递简历');
+    assert.equal(reserveAction(db,{...account,...application,authorization:'standing'},id).proceed,false);
+    assert.equal(saveSearchBatch(db,{...account,jobs:[listing]}).receipts[0].check.status,'already');
+    const interview={account:'demo',checkedAt:new Date().toISOString(),sourceUrl:'https://www.zhipin.com/web/geek/recommend?tab=3&page=1',
+      rows:[{jobId:'incoming',jobUrl:'https://www.zhipin.com/job_detail/incoming.html',company:'新来信企业',title:'工程师',
+        date:'2027-02-03',time:'10:00',status:'arranged',place:'演示地点',mode:'视频面试',evidence:'测试面试安排'}]};
+    assert.equal(syncBossInterviews(db,interview).added,1);
+    assert.equal(syncBossInterviews(db,interview).added,0);
+    for (const platform of platforms) for (const scope of run.scopes) complete(db,id,new Date(),platform,scope);
+  });
+  assert.equal(run.status,'complete',JSON.stringify(run.results));
+  assert.equal(run.results.length,12);
+  assert.equal(run.sent,3);
+  assert.equal(run.pending,0);
+  assert.equal(count,3);
+  assert.equal(readInterviews(db)[0].status,'scheduled');
+  assert.equal(claimRun(db),null);
+});
+
+test('并发抢占和高频访问按 SQLite 限制，改计划或重开库不会清零',async t=>{
+  const {db,dir,config,start,advance}=automatic(t);
+  start();
+  saveIntervals(db,{revision:null,values:{jitterSeconds:0}});
+  const claims=await Promise.all(Array.from({length:30},async()=>claimRun(db)));
+  assert.equal(claims.filter(Boolean).length,1);
+  const {id}=claims.find(Boolean);
+  const step=(kind='page')=>transaction(db,()=>takeStep(db,config,id,'boss',kind));
+  assert.equal(step(),0);
+  for (let i=0;i<100;i++) assert.equal(step(),6000);
+  const db2=openStore(DatabaseSync,dir,true);
+  try {
+    advance(5);
+    assert.equal(transaction(db2,()=>takeStep(db2,config,id,'boss','page')),1000);
+  } finally {db2.close();}
+  advance(1);
+  assert.equal(step(),0);
+  for(let i=0;i<3;i++){assert.equal(step('reserve'),0);advance(60);}
+  assert.throws(()=>step('reserve'),/发送上限/);
+  for(let i=2;i<16;i++){assert.equal(step(),0);advance(10);}
+  assert.throws(()=>step(),/页面访问上限/);
+  const result=finishRun(db,id);
+  assert.equal(result.usage[0].pages,16);
+  assert.equal(result.usage[0].sends,3);
+  const fresh=start(new Date());
+  assert.equal(fresh.sites[0].pages,16);
+  assert.equal(fresh.sites[0].sends,3);
+  assert.equal(claimRun(db),null);
+});
+
+test('模拟满日高频排程，单平台 32 轮封顶且次日不回放，页面和发送日额度独立',t=>{
+  const {db,config,start,advance}=automatic(t,['boss','liepin']);
+  config.progress.interval=15;
+  config.progress.end='22:00';
+  config.jobs.times=Array.from({length:24},(_,i)=>'09:'+String(i).padStart(2,'0'));
+  start();
+  const starts=[];
+  for(let n=0;n<52;n++){
+    const boundary=Date.now();
+    const work=claimRun(db);
+    if (work) {
+      const {run}=runContext(db,work.id);
+      starts.push(Date.now());
+      if (run.selected.includes('liepin')) {
+        const step=kind=>transaction(db,()=>takeStep(db,config,work.id,'liepin',kind));
+        for(let i=0;i<15;i++) {
+          assert.equal(step('page'),0);
+          if(i%6===0){
+            const site=automationStatus(db).sites.find(s=>s.platform==='liepin');
+            if(site.sends===20) assert.throws(()=>step('reserve'),/发送上限/);
+            else assert.equal(step('reserve'),0);
+          }
+          advance(10);
+        }
+      }
+      for (const p of run.selected) for(const scope of run.scopes) complete(db,work.id,new Date(),p,scope);
+      finishRun(db,work.id);
+    }
+    advance((boundary+900000-Date.now())/1000);
+  }
+  assert.equal(starts.length,32);
+  assert.ok(starts.slice(1).every((v,i)=>v-starts[i]>=900000));
+  const [boss,liepin]=automationStatus(db).sites;
+  assert.equal(boss.rounds,32);
+  assert.equal(liepin.rounds,8);
+  assert.equal(liepin.pages,120);
+  assert.equal(liepin.sends,20);
+  assert.equal(claimRun(db),null);
+  advance(10*3600);
+  assert.equal(claimRun(db),null);
+  assert.equal(automationStatus(db).sites[1].pages,0);
+  advance(3600);
+  const next=claimRun(db);
+  assert.deepEqual(runContext(db,next.id).scope.platforms,['boss','liepin']);
+  assert.equal(automationStatus(db).sites[0].rounds,1);
+});
+
+test('HTTP 429 按更长的 Retry-After 停止所有范围，不能改配置跳过，需手动恢复',async t=>{
+  const {db,start,advance,config}=automatic(t,['boss','liepin']);
+  start();
+  const {id}=claimRun(db);
+  let visits=0;
+  const page={goto:async()=>{visits++;return {status:429,headers:{'retry-after':'10800'}};}};
+  const visit=()=>visitPage(page,db,{runId:id,platform:'boss',url:'https://www.zhipin.com/'});
+  await assert.rejects(visit(),/平台限制/);
+  await assert.rejects(visit(),/已暂停/);
+  assert.equal(visits,1);
+  assert.throws(()=>transaction(db,()=>takeStep(db,config,id,'boss','reserve')),/已暂停/);
+  for(const scope of ['messages','jobs','interviews'])complete(db,id,new Date(),'liepin',scope);
+  const results=finishRun(db,id);
+  assert.equal(results.status,'partial');
+  assert.ok(results.results.filter(r=>r.platform==='boss').every(row=>row.status==='limited'));
+  assert.equal(automationStatus(db).queue.length,0);
+  const {revision,sites}=start();
+  const restore=()=>resumePlatform(db,{revision,resumePlatform:'boss',heldAt:sites[0].heldAt});
+  advance(7200);
+  assert.throws(restore,/限制访问/);
+  const healthy=claimRun(db);
+  assert.deepEqual(runContext(db,healthy.id).scope.platforms,['liepin']);
+  for(const scope of ['messages','interviews'])complete(db,healthy.id,new Date(),'liepin',scope);
+  finishRun(db,healthy.id);
+  advance(3660);
+  assert.equal(automationStatus(db).sites[0].hold,'limited');
+  restore();
+  assert.throws(restore,/已变化/);
+  assert.equal(automationStatus(db).sites[0].hold,undefined);
+  const late=claimRun(db);
+  assert.ok(!late || !runContext(db,late.id).scope.platforms.includes('boss'));
+});
+
+test('超出时段不发、不访问、不重试，跨日不补跑旧任务',async t=>{
+  const {db,config,start,advance}=automatic(t);
+  config.progress.interval=5;
+  assert.throws(()=>start(),/15–1440/);
+  config.progress.interval=15;
+  config.activeHours.end='09:01';
+  assert.throws(()=>start(),/时段/);
+  config.progress.end='09:01';
+  start();
+  const {id}=claimRun(db);
+  advance(120);
+  assert.throws(()=>runContext(db,id),/本轮已结束/);
+  await assert.rejects(visitPage({goto:()=>assert.fail()},db,{runId:id,platform:'boss',url:'https://www.zhipin.com/'}),/已结束/);
+  finishRun(db,id,'timeout');
+  assert.equal(automationStatus(db).queue.length,0);
+  advance(23*3600);
+  assert.equal(claimRun(db),null);
+  assert.equal(automationStatus(db).queue.length,0);
+});
+
+test('临时错误依次等待 15、30 分钟，连续三次失败后两小时内禁止补查',t=>{
+  const {db,config,start,advance}=automatic(t);
+  config.jobs.enabled=false;
+  config.progress.interval=15;
+  start();
+  function fail(){
+    const {id}=claimRun(db);
+    finishRun(db,id,'error');
+    return automationStatus(db);
+  }
+  assert.equal(Date.parse(fail().queue[0].after)-Date.now(),900000);
+  advance(900);
+  assert.equal(Date.parse(fail().queue[0].after)-Date.now(),1800000);
+  advance(900);
+  assert.equal(claimRun(db),null);
+  advance(900);
+  assert.equal(fail().queue.length,0);
+  for(let i=1;i<8;i++){advance(900);assert.equal(claimRun(db),null);}
+  advance(900);
+  assert.ok(claimRun(db));
+});
+
+test('默认全自动工作日四个平台各 13 轮，两个找岗时段合并，单次 5 秒心跳不产生新访问',async t=>{
+  const ids=['boss','51job','liepin','zhaopin'];
+  const {db,dir,advance}=automatic(t,ids);
+  const data=automationStatus(db);
+  Object.assign(data.config,{enabled:true,mode:'auto'});
+  data.config.jobs.apply=true;
+  Object.assign(data.config.progress,{reply:true,followup:true});
+  saveAutomation(db,data);
+  const starts=[],jobChecks=[];
+  const execute=async ({id})=>{
+    const {run}=runContext(db,id);
+    starts.push(time(new Date()));
+    if(run.tasks.includes('jobs')) jobChecks.push(time(new Date()));
+    for(const platform of run.selected) for(const scope of run.scopes) complete(db,id,new Date(),platform,scope);
+  };
+  for(let h=9;h<=23;h++){
+    await runDue(dir,execute);
+    if (h===23) assert.deepEqual(automationStatus(db).sites.map(s=>s.rounds),[13,13,13,13]);
+    advance(5);
+    assert.equal(claimRun(db),null);
+    advance(1795);
+    assert.equal(claimRun(db),null);
+    advance(1800);
+  }
+  assert.deepEqual(starts,Array.from({length:13},(_,i)=>String(i+9).padStart(2,'0')+':00'));
+  assert.deepEqual(jobChecks,['09:00','14:00']);
+  assert.equal(automationStatus(db).runs.length,10);
+  for(const site of automationStatus(db).sites) assert.equal(site.rounds,0);
+});
+
+test('验证码、登录或限流提示让页面采集立刻停止，状态写入后不能覆盖为成功',async t=>{
+  const platforms=['boss','liepin','51job'];
+  const {db,start,advance}=automatic(t,platforms);
+  start();
+  const {id}=claimRun(db);
+  for (const [platform,barrier,url] of [
+    ['boss','blocked','https://www.zhipin.com/'],
+    ['liepin','login','https://c.liepin.com/'],
+    ['51job','limited','https://we.51job.com/pc/my/myjob'],
+  ]) {
+    let calls=0;
+    const page={goto:async()=>{calls++;},evaluate:async()=>barrier};
+    await assert.rejects(visitPage(page,db,{runId:id,platform,url}),e=>e.platformStatus===barrier);
+    complete(db,id,new Date(),platform);
+    await assert.rejects(visitPage(page,db,{runId:id,platform,url}),/已暂停/);
+    assert.equal(calls,1);
+    advance(4);
+  }
+  const result=finishRun(db,id);
+  assert.equal(result.status,'failed');
+  assert.equal(result.results.filter(r=>r.status==='complete').length,0);
+  assert.equal(automationStatus(db).next,null);
+  advance(3600);
+  assert.equal(claimRun(db),null);
+  assert.deepEqual(automationStatus(db).sites.map(s=>s.hold),['blocked','login','limited']);
+});
+
+test('旧版运行中断且没有访问计数时不自动重放，下一正常时段仍可启动',t=>{
+  const {db,start,advance}=automatic(t);
+  start();
+  const {id}=claimRun(db);
+  saveSetting(db,'automationTraffic',{sites:{}});
+  assert.equal(finishRun(db,id,'interrupted').status,'failed');
+  assert.equal(automationStatus(db).queue.length,0);
+  advance(1800);
+  assert.ok(claimRun(db));
+});
+
+test('看板在运行时只读取新增日志，限制来源，不暴露原文或混入另一轮',async t=>{
+  const {db,dir,start,advance}=automatic(t);
+  start();
+  const server=createDashboardServer(dir,{execute:async()=>null});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.address().port+'/api/profile/automation/activity';
+  const headers={'X-JobTrail-Profile':'1'};
+  const read=async (query='')=>(await fetch(url+query,{headers})).json();
+  assert.equal((await fetch(url)).status,403);
+  assert.equal((await fetch(url,{headers:{...headers,origin:'https://example.org'}})).status,403);
+  assert.deepEqual((await read()).events,[]);
+  const {id}=claimRun(db);
+  const before=await read();
+  assert.equal(before.status,'running');
+  assert.equal(before.events.length,1);
+  const after='?after='+before.events[0].seq;
+  const step={platform:'boss',step:'chat'};
+  assert.throws(()=>reportStep(db,'other',step));
+  assert.throws(()=>reportStep(db,id,{...step,platform:'liepin'}));
+  assert.throws(()=>reportStep(db,id,{...step,text:'私密文字'}));
+  assert.throws(()=>reportStep(db,id,{...step,step:'skip',reason:'私密文字'}));
+  reportStep(db,id,step);
+  saveMessages(db,[{...message,text:'私密文字',id:'private-message',sentAt:new Date().toISOString()}],id);
+  reportStep(db,id,{platform:'boss',step:'skip',reason:'unclear'});
+  const delta=await read(after);
+  assert.deepEqual(delta.events.map(e=>e.kind),['ai','system','ai']);
+  assert.match(delta.events[1].detail,/来信 1/);
+  assert.match(delta.events[2].detail,/需要本人确认/);
+  assert.deepEqual((await read('?after='+delta.events.at(-1).seq)).events,[]);
+  for(const scope of ['jobs','messages','interviews']) complete(db,id,new Date(),'boss',scope);
+  finishRun(db,id);
+  const first=await read();
+  assert.equal(first.status,'complete');
+  assert.equal(first.events.at(-1).title,'本轮已完成');
+  assert.doesNotMatch(JSON.stringify(first),/私密文字|private-message|demo|测试企业/);
+  assert.throws(()=>reportStep(db,id,step));
+  advance(1800);
+  const next=claimRun(db);
+  assert.notEqual(next.id,id);
+  assert.deepEqual(await read('?run='+id),first);
+  assert.equal((await read()).events.length,1);
+  assert.equal((await read('?run=missing')).runId,null);
+});
+
+test('初筛和匹配汇总来自实际结果，回滚不留日志，历史限制在最近十轮各二百条',t=>{
+  const {db,cv,start,advance}=automatic(t);
+  start();
+  const {id}=claimRun(db);
+  saveSearchBatch(db,{...account,jobs:[listing,listing,{...listing,id:'below',monthlyMinCny:6000,salaryLabel:'6-8K'}]},id);
+  const input={platform:'boss',id:'job',resumeId:cv.id,level:'review',strengths:['私密经历'],reason:'私密原因',
+    advice:'私密建议',role:'私密岗位',reviewCategories:['学历','作息']};
+  saveMatches(db,[input],id);
+  assert.throws(()=>transaction(db,()=>{
+    recordActivity(db,id,'stage','boss',{step:'chat'});
+    throw new Error('回滚');
+  }));
+  const {events}=readActivity(db);
+  assert.equal(events.length,3);
+  assert.match(events[1].detail,/重复 1.*复用匹配 1.*已排除 1.*薪资/);
+  assert.match(events[2].detail,/待核实 1.*作息.*学历/);
+  assert.doesNotMatch(JSON.stringify(events),/私密|测试企业/);
+  transaction(db,()=>{
+    for(let i=0;i<210;i++) recordActivity(db,id,'page','boss',{pages:i+1});
+  });
+  assert.equal(readActivity(db).events.length,200);
+  let current=id;
+  for(let i=0;i<10;i++){
+    const run=runContext(db,current).run;
+    for(const scope of run.scopes)complete(db,current,new Date(),'boss',scope);
+    finishRun(db,current);
+    advance(1800);
+    current=claimRun(db).id;
+  }
+  assert.equal(db.prepare('SELECT count(*) n FROM automation_events WHERE run_id=?').get(id).n,0);
+  assert.equal(readActivity(db,{runId:id}).events.length,0);
+});
+
+test('操作间隔仅允许整数秒，单独保存、恢复和冲突检查不影响计划',t=>{
+  const {db,start}=automatic(t);
+  const defaults=intervals(db);
+  assert.deepEqual(defaults.values,{pageSeconds:6,crossPlatformSeconds:2,sendSeconds:30,jitterSeconds:2});
+  for (const values of [{},{pageSeconds:0},{sendSeconds:9},{sendSeconds:601},{pageSeconds:121},
+    {pageSeconds:3.5},{pageSeconds:'4'},{crossPlatformSeconds:null},{crossPlatformSeconds:61},{pagesPerRun:999}]) {
+    assert.throws(()=>saveIntervals(db,{revision:null,values}),/间隔/);
+  }
+  const plan=start();
+  for (const jitterSeconds of [-1,11,1.5,'2',null]) {
+    assert.throws(()=>saveIntervals(db,{revision:null,values:{jitterSeconds}}),/随机加时/);
+  }
+  const pace=saveIntervals(db,{revision:null,values:{pageSeconds:2,sendSeconds:10}});
+  assert.throws(()=>saveIntervals(db,{revision:null,reset:true}),/已在别处修改/);
+  assert.equal(automationStatus(db).limits.sendSeconds,10);
+  assert.deepEqual(saveIntervals(db,{revision:pace.revision,reset:true}).values,defaults.values);
+  assert.equal(automationStatus(db).revision,plan.revision);
+});
+
+test('两个连接的手动和自动操作共用页面、切换、发送间隔，改秒数不清零',async t=>{
+  const {db,dir,config,start,advance}=automatic(t,['boss','liepin']);
+  const plan=start();
+  const {id}=claimRun(db);
+  const manual=openStore(DatabaseSync,dir,true);
+  try {
+    const step=(kind,platform='boss')=>transaction(db,()=>takeStep(db,config,id,platform,kind));
+    const hand=kind=>transaction(manual,()=>takeStep(manual,null,null,'boss',kind));
+    const fixed=saveIntervals(manual,{revision:null,values:{jitterSeconds:0}});
+    await accessStep(manual,null,'boss');
+    assert.equal(step('page'),6000);
+    assert.equal(step('page','liepin'),2000);
+    advance(2);
+    assert.equal(step('page','liepin'),0);
+    assert.equal(hand('page'),4000);
+    saveIntervals(manual,{revision:fixed.revision,values:{pageSeconds:3,crossPlatformSeconds:1,sendSeconds:12}});
+    assert.equal(step('page'),1000);
+    advance(1);
+    assert.equal(step('page'),0);
+    assert.equal(hand('page'),3000);
+    assert.equal(hand('reserve'),0);
+    assert.equal(step('reserve'),12000);
+    advance(3);
+    assert.equal(hand('click'),0);
+    advance(9);
+    assert.equal(step('reserve'),0);
+    assert.equal(step('click'),3000);
+    advance(3);
+    assert.equal(step('click'),0);
+    assert.equal(hand('click'),12000);
+    const status=automationStatus(db);
+    assert.equal(status.revision,plan.revision);
+    assert.equal(status.sites[0].sends,2);
+    assert.equal(status.sites[0].pages,4);
+    assert.equal(status.runs[0].id,id);
+    assert.deepEqual(finishRun(db,id).usage[0],{platform:'boss',pages:2,sends:1});
+  } finally {manual.close();}
+});
+
+test('手动点击与自动点击核对相同条件，重复提交不消耗额外次数',async t=>{
+  const {db,cv}=automatic(t);
+  const input={...account,kind:'apply',jobId:'job',resumeId:cv.id,onlineResumeVersion:'v1',authorization:'selected'};
+  const action=await reserveForExecution(db,input);
+  assert.equal(action.proceed,true);
+  assert.equal((await reserveForExecution(db,input)).proceed,false);
+  let clicks=0;
+  const page={evaluate:async fn=>fn.name==='readControls'?['投递简历']:
+    {identity:'demo',href:'https://www.zhipin.com/job_detail/job.html'},click:async()=>{clicks++;}};
+  const args={id:action.id,label:'投递简历'};
+  await assert.rejects(clickReserved(page,db,{...args,runId:'other'}),/不在本轮/);
+  await clickReserved(page,db,args);
+  await assert.rejects(clickReserved(page,db,args),/动作已尝试/);
+  assert.equal(clicks,1);
+  const site=automationStatus(db).sites[0];
+  assert.equal(site.pages,1);
+  assert.equal(site.sends,1);
+});
+
+test('未开启计划也能暂停和恢复，手动触发的限流不能由定时任务或改秒数绕过',async t=>{
+  const {db,start,advance}=automatic(t);
+  let requests=0;
+  const url='https://www.zhipin.com/';
+  const page={goto:async()=>{requests++;return {status:429,headers:{'retry-after':'7400'}};}};
+  await assert.rejects(visitPage(page,db,{platform:'boss',url}),e=>e.platformStatus==='limited');
+  const site=automationStatus(db).sites[0];
+  assert.equal(site.hold,'limited');
+  const args={revision:null,resumePlatform:'boss',heldAt:site.heldAt};
+  saveIntervals(db,{revision:null,values:{pageSeconds:2}});
+  await assert.rejects(accessStep(db,null,'boss'),/已暂停/);
+  advance(7200);
+  assert.throws(()=>resumePlatform(db,args),/限制访问/);
+  advance(200);
+  resumePlatform(db,args);
+  assert.equal(automationStatus(db).config.enabled,false);
+  const plan=start();
+  await assert.rejects(visitPage(page,db,{platform:'boss',url}),e=>e.platformStatus==='limited');
+  assert.equal(claimRun(db),null);
+  assert.equal(automationStatus(db).revision,plan.revision);
+  assert.equal(requests,2);
+});
+
+test('手动登录检查、岗位详情和已读会话逐步计数，遇到平台限制即停止',async t=>{
+  const {db,dir,advance}=automatic(t);
+  const count=()=>automationStatus(db).sites[0].pages;
+  let visits=0;
+  const page={
+    goto:async()=>{visits++;},
+    waitForFunction:async()=>true,
+    snapshot:async()=>{},
+    evaluate:async fn=>({
+      readBarrier:null,
+      loginStatus:'signed_in',
+      readDetail:{status:'incomplete'},
+      listState:{total:1,height:60,end:true},
+      selectReadContact:{skip:'unread'},
+    })[fn.name],
+  };
+  const previous=globalThis.createTaskSpace;
+  globalThis.createTaskSpace=async name=>({name,ownership:'agent',page:()=>page});
+  t.after(()=>{if (previous) globalThis.createTaskSpace=previous;else delete globalThis.createTaskSpace;});
+  const log=t.mock.method(console,'log',()=>{});
+  await probeLogins(['boss'],dir);
+  assert.match(log.mock.calls.at(-1).arguments[0],/signed_in/);
+  assert.equal(count(),1);
+  advance(8);
+  saveJobs(db,[{...listing,url:'https://www.zhipin.com/job_detail/job.html'}]);
+  assert.equal(await collectCandidateDetail(page,db,{...account,id:'job'}),'incomplete');
+  assert.equal(count(),2);
+  advance(8);
+  const sync=await syncBossChats(page,{directory:dir,account:'demo',limit:1,unreadChecked:true});
+  assert.equal(sync.skipped[0].reason,'unread');
+  assert.equal(count(),3);
+  complete(db,undefined,new Date(),'boss','messages','blocked');
+  await probeLogins(['boss'],dir);
+  assert.match(log.mock.calls.at(-1).arguments[0],/blocked/);
+  assert.equal(count(),3);
+  assert.equal(visits,2);
+});
+
+test('手动首次消息核对当前会话，切换对象后不使用原先的发送许可',async t=>{
+  const {db}=automatic(t);
+  const action=await reserveForExecution(db,{...account,kind:'message',threadId:'new',operation:'greet',
+    authorization:'selected',text:'项目成果摘要'});
+  let clicks=0;
+  let threadId='different';
+  const page={evaluate:async fn=>fn.name==='readControls'?['发送']:fn.name==='readBossMessage'?null:
+    {identity:'demo',threadId,href:'https://www.zhipin.com/web/geek/chat',text:'项目成果摘要'},
+    click:async()=>{clicks++;}};
+  const args={id:action.id,label:'发送'};
+  await assert.rejects(clickReserved(page,db,args),/当前会话/);
+  assert.equal(clicks,0);
+  threadId='new';
+  await clickReserved(page,db,args);
+  assert.equal(clicks,1);
+});
+
+test('每次放行只抽一次随机加时，跨连接复查、预检和竞争等待不会重抽',t=>{
+  const {db,dir,config,start,advance}=automatic(t,['boss','liepin']);
+  start();
+  const {id}=claimRun(db);
+  const manual=openStore(DatabaseSync,dir,true);
+  try {
+    const step=(kind,platform='boss',preview=false)=>transaction(db,()=>takeStep(db,config,id,platform,kind,new Date(),preview));
+    const hand=kind=>transaction(manual,()=>takeStep(manual,null,null,'boss',kind));
+    const sample=t.mock.method(Math,'random',()=>0.5);
+    assert.equal(hand('page'),0);
+    assert.equal(step('page'),7000);
+    assert.equal(step('page','liepin'),3000);
+    advance(3);
+    assert.equal(hand('page'),4000);
+    assert.equal(step('click','boss',true),4000);
+    assert.equal(sample.mock.callCount(),1);
+    assert.equal(step('page','liepin'),0);
+    advance(4);
+    assert.equal(step('click','boss',true),0);
+    assert.equal(sample.mock.callCount(),2);
+    sample.mock.mockImplementation(()=>0.999999);
+    assert.equal(step('reserve'),0);
+    assert.equal(step('click'),0);
+    assert.equal(hand('reserve'),32000);
+    assert.equal(hand('click'),32000);
+    assert.equal(hand('page'),8000);
+    assert.equal(step('page','liepin'),4000);
+    advance(8);
+    assert.equal(hand('click'),24000);
+    const saved=saveIntervals(manual,{revision:null,values:{jitterSeconds:10}});
+    assert.equal(step('click'),32000);
+    saveIntervals(db,{revision:saved.revision,values:{jitterSeconds:0}});
+    assert.equal(hand('reserve'),22000);
+    assert.equal(sample.mock.callCount(),4);
+  } finally { manual.close(); }
+});
+
+test('旧的时间戳和三项间隔设置可沿用，首次放行后自动开始随机加时',t=>{
+  const {db,advance}=automatic(t);
+  saveSetting(db,'accessIntervals',{revision:'old',values:{pageSeconds:5,crossPlatformSeconds:2,sendSeconds:20}});
+  const step=()=>transaction(db,()=>takeStep(db,null,null,'boss','page'));
+  assert.equal(step(),0);
+  const data=JSON.parse(db.prepare("SELECT body FROM settings WHERE name='automationTraffic'").get().body);
+  delete data.lastPageSample;
+  delete data.sites.boss.lastPageSample;
+  saveSetting(db,'automationTraffic',data);
+  assert.equal(step(),5000);
+  advance(5);
+  t.mock.method(Math,'random',()=>0.25);
+  assert.equal(step(),0);
+  assert.equal(step(),5500);
+});
