@@ -2,9 +2,15 @@
   const names = { jobs:'找岗位', progress:'查进展', messages:'消息', interviews:'面试' };
   const states = { running:'运行中', complete:'已完成', partial:'部分完成', failed:'未完成', stopped:'已停止' };
   const modes = [
-    { id:'observe', name:'只看机会', hint:'找岗位、同步进展，不发送' },
-    { id:'review', name:'半自动', hint:'先看岗位与文案，逐条确认' },
-    { id:'auto', name:'全自动', hint:'按偏好投递、回复和跟进' },
+    { id:'observe', name:'只看机会', hint:'找岗位、同步进展，不发送简历或消息。' },
+    { id:'review', name:'半自动', hint:'在「今天」查看岗位和文案，逐条确认后发送。' },
+    { id:'auto', name:'全自动', hint:'按已开启的任务自动投递、回复和跟进。' },
+    { id:'custom', name:'自定义', hint:'按下方任务中勾选的项目执行。' },
+  ];
+  const panes = [
+    { id:'plan', label:'计划设置', icon:'calendar-check' },
+    { id:'runs', label:'最近运行', icon:'clock-3' },
+    { id:'pace', label:'操作间隔', icon:'list-filter' },
   ];
   const previewRuns=3;
   const tasks = list => list.map(id => names[id]).join('、');
@@ -61,7 +67,7 @@
           <div><h2>操作间隔</h2><p>手动与自动求职共用。每次在基础间隔上随机增加几秒，填 0 关闭随机加时。</p></div>
           <div class="auto-buttons">
             <button type="button" class="profile-link" :disabled="busy || stale" @click="defaults">恢复默认</button>
-            <button class="button" :disabled="busy || !dirty || stale">保存间隔</button>
+            <button class="button primary" :disabled="busy || !dirty || stale">保存间隔</button>
           </div>
         </header>
         <div class="interval-fields">
@@ -82,10 +88,31 @@
     props: ['info','connected','active','loadError'],
     emits: ['updated','navigate','refresh','draft'],
     data() {
-      return { form:null, openRunId:null, showAllRuns:false, previewRuns, intervalsDirty:false, busy:false, error:'', notice:'', original:'', revision:null, accountKey:'', states, names, modes };
+      return { form:null, pane:'plan', panes, openRunId:null, showAllRuns:false, previewRuns, intervalsDirty:false, busy:false, error:'', notice:'', original:'', revision:null, accountKey:'', states, names, modes };
     },
     computed: {
       enabled() { return this.info?.config.enabled; },
+      latest() { return this.info?.runs[0]; },
+      running() { return this.latest?.status==='running'; },
+      currentMode() { return modes.find(m=>m.id===this.form.mode) ?? modes.at(-1); },
+      progressCount() {
+        const {start,end,interval}=this.form.progress;
+        if (!start || !end || start>end || !Number.isInteger(interval) || interval<this.info.limits.intervalMinutes || interval>1440) return 0;
+        const minutes=value=>Number(value.slice(0,2))*60+Number(value.slice(3));
+        return Math.floor((minutes(end)-minutes(start))/interval)+1;
+      },
+      planProblem() {
+        const {jobs,progress,platforms,activeHours}=this.form;
+        const {start,end}=activeHours;
+        if (!platforms.length) return '请至少选择一个求职平台。';
+        if (!jobs.enabled && !progress.enabled) return '请至少开启一项定时任务。';
+        if (!start || !end || start>=end) return '允许访问的结束时间须晚于开始时间。';
+        if (jobs.enabled && (jobs.times.some(t=>!t || t<start || t>end) || new Set(jobs.times).size!==jobs.times.length)) return '请在允许访问时段内设置不重复的找岗时间。';
+        if (!Number.isInteger(jobs.limit) || jobs.limit<1) return '每日投递上限须为正整数。';
+        if (!Number.isInteger(progress.interval) || progress.interval<this.info.limits.intervalMinutes || progress.interval>1440) return '检查间隔须为 '+this.info.limits.intervalMinutes+'–1440 分钟的整数。';
+        if (progress.enabled && (!progress.start || !progress.end || progress.start>progress.end || progress.start<start || progress.end>end)) return '请将检查时段设在允许访问的时间内。';
+        return '';
+      },
       visibleRuns() { return this.showAllRuns ? this.info.runs : this.info.runs.slice(0,previewRuns); },
       pausedSites() { return (this.info?.sites || []).filter(site=>site.hold || site.exhausted); },
       issues() { return (this.info?.issues || []).filter(row=>!this.pausedSites.some(site=>site.platform===row.platform)); },
@@ -115,6 +142,7 @@
       'form.platforms': {deep:true,handler(ids){ if (ids && !ids.includes('boss')) this.form.jobs.greet=false; }},
       info: { immediate:true, handler(value,previous) {
         if (!value) return;
+        if (!previous && value.runs[0]?.status==='running') this.pane='runs';
         if (!this.dirty && this.stale) this.reset(value);
         const latest=value.runs[0];
         const index=value.runs.findIndex(run=>run.id===this.openRunId);
@@ -129,12 +157,21 @@
     },
     methods: {
       date, tasks,
+      showHistory() {
+        this.pane='runs';
+        this.openRunId=this.latest?.id ?? null;
+      },
+      goToPreview() {
+        this.$refs.preview?.focus({preventScroll:true});
+        this.$refs.preview?.scrollIntoView({block:'start'});
+      },
       toggleRunList() {
         if (this.showAllRuns && this.info.runs.findIndex(r=>r.id===this.openRunId)>=previewRuns) this.openRunId=null;
         this.showAllRuns=!this.showAllRuns;
       },
       chooseMode(id) {
         this.form.mode=id;
+        if (id==='custom') return;
         const auto=id==='auto';
         this.form.jobs.apply=auto;
         this.form.jobs.greet=false;
@@ -143,7 +180,9 @@
       },
       customize() {
         if (!this.form.jobs.apply) this.form.jobs.greet=false;
-        this.form.mode='custom';
+        const {jobs,progress}=this.form;
+        this.form.mode=jobs.apply && progress.reply && progress.followup ? 'auto'
+          : !jobs.apply && !progress.reply && !progress.followup ? 'observe' : 'custom';
       },
       name(id) { return this.info.choices.find(c => c.id === id)?.name ?? this.info.sites.find(s=>s.platform===id)?.name ?? id; },
       async resume(site) {
@@ -167,10 +206,17 @@
       },
       addTime() {
         const times = this.form.jobs.times;
+        const {start,end}=this.form.activeHours;
         for (let h = 1; h <= 24; h++) {
           const value = String(((Number(times.at(-1)?.slice(0,2)) || 0) + h) % 24).padStart(2,'0') + ':00';
-          if (!times.includes(value)) { times.push(value); return; }
+          if (value>=start && value<=end && !times.includes(value)) { times.push(value); return; }
         }
+        // A narrow window can fit more times within the same hour.
+        for (let i=0;i<1440;i++) {
+          const value=String(Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0');
+          if (value>=start && value<=end && !times.includes(value)) { times.push(value); return; }
+        }
+        this.error='请先调整允许访问的时段。';
       },
       async save(mode) {
         if (this.busy) return;
@@ -189,17 +235,34 @@
     },
     template: `
     <section class="auto-page">
-      <div class="page-heading">
-        <div><h1>自动求职 <span v-if="info" class="auto-status" :class="{on:enabled}">{{ enabled ? info.runs[0]?.status==='running' ? '运行中' : '已开启' : info.revision ? '已暂停' : '未开启' }}</span></h1>
-          <p v-if="info">{{ next }}</p>
+      <div class="page-heading auto-heading">
+        <div>
+          <div class="auto-title">
+            <h1>自动求职</h1>
+            <span v-if="info" class="auto-status" :class="{on:enabled}">{{ enabled ? running ? '运行中' : '已开启' : info.revision ? '已暂停' : '未开启' }}</span>
+            <button v-if="enabled" type="button" class="profile-link" :disabled="busy" @click="save('pause')">暂停自动求职</button>
+            <button v-if="form && pane==='plan'" type="button" class="profile-link preview-action" @click="goToPreview">预览与保存<svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+          </div>
+          <p v-if="info && running">{{ tasks(latest.tasks) }} · {{date(latest.startedAt)}} 开始
+            <button v-if="pane!=='runs'" class="profile-link" @click="showHistory">查看实时日志</button>
+          </p>
+          <p v-else-if="info && !enabled && latest">上次运行 {{date(latest.startedAt)}} · {{states[latest.status]}}
+            <button v-if="pane!=='runs'" class="profile-link" @click="showHistory">查看日志</button>
+          </p>
+          <p v-else-if="info">{{ next }}</p>
         </div>
-        <button v-if="enabled" class="button" :disabled="busy" @click="save('pause')">暂停自动求职</button>
+        <div v-if="info" class="auto-nav" role="group" aria-label="自动求职页面">
+          <button v-for="item in panes" :key="item.id" type="button" :aria-pressed="pane===item.id" @click="pane=item.id">
+            <svg class="icon" aria-hidden="true"><use :href="'#i-'+item.icon"/></svg>{{item.label}}
+            <i v-if="item.id==='plan' && dirty || item.id==='pace' && intervalsDirty" aria-label="有未保存的更改"></i>
+          </button>
+        </div>
       </div>
       <p v-if="!connected" class="status-line">请打开本机看板设置自动求职。</p>
       <p v-else-if="loadError" role="alert" class="status-line error">{{ loadError }} <button class="profile-link" @click="$emit('refresh')">重试</button></p>
       <p v-else-if="!info" class="empty">正在读取计划…</p>
       <template v-if="info && form">
-        <section class="panel auto-log" aria-label="最近运行">
+        <section v-show="pane==='runs'" class="panel auto-log" aria-label="最近运行">
           <header>
             <h2>最近运行</h2>
             <button v-if="info.runs.length>previewRuns" type="button" class="profile-link" :aria-expanded="showAllRuns" @click="toggleRunList">
@@ -218,7 +281,7 @@
               <span class="run-link">{{openRunId===run.id ? '收起日志' : '查看日志'}}</span>
             </button>
             <div :id="'run-'+run.id" v-show="openRunId===run.id" class="run-content">
-              <activity-panel v-if="connected && active && openRunId===run.id" :info="info" :run="run" @refresh="$emit('refresh')"></activity-panel>
+              <activity-panel v-if="connected && active && pane==='runs' && openRunId===run.id" :info="info" :run="run" @refresh="$emit('refresh')"></activity-panel>
               <div v-if="run.quickChecks || run.usage?.length || run.sent || run.pending || run.results?.length" class="run-results">
                 <h3>平台结果与用量</h3>
                 <p v-if="run.quickChecks">{{run.quickChecks}} 个平台由本地脚本检查</p>
@@ -238,97 +301,161 @@
           <p v-for="issue in issues" :key="issue.platform+issue.scope">{{ name(issue.platform) }} · {{ names[issue.scope] }}　{{ issue.reason }}</p>
         </div>
         <div v-if="stale" class="status-line">账号或计划已更新。<button class="profile-link" @click="reset(info)">读取最新设置</button></div>
-        <shared-intervals v-if="info.pacing" :pacing="info.pacing" :busy="busy" @draft="intervalsDirty=$event"
-          @saving="busy=$event" @updated="$emit('updated',$event)"></shared-intervals>
-        <fieldset :disabled="busy || stale" class="auto-form">
-          <div class="auto-modes" role="group" aria-label="求职模式">
-            <button type="button" v-for="m in modes" :key="m.id" class="panel" :aria-pressed="form.mode===m.id" @click="chooseMode(m.id)">
-              <b>{{ m.name }}</b><span>{{ m.hint }}</span>
-            </button>
-          </div>
-          <p v-if="form.mode==='custom'" class="muted">正在使用下方自定义的发送选项。</p>
-          <div class="panel auto-platforms">
-            <h2>求职平台</h2>
-            <label v-for="p in info.choices" :key="p.id" :title="p.label || '账号待核对'">
-              <input type="checkbox" v-model="form.platforms" :value="p.id">{{ p.name }}<small v-if="!p.label">待核对</small><small v-else-if="info.changed.includes(p.id)">现为 {{ p.label }}</small>
-            </label>
-            <button class="profile-link" @click="$emit('navigate','preferences')">修改偏好</button>
-          </div>
-          <section class="panel auto-hours">
-            <div class="auto-row"><h2>允许访问</h2>
-              <input type="time" aria-label="允许访问开始时间" v-model="form.activeHours.start"> 至
-              <input type="time" aria-label="允许访问结束时间" v-model="form.activeHours.end">
-              <span class="auto-zone">本机时间</span>
-            </div>
-            <p>每个平台两轮至少间隔 {{ info.limits.intervalMinutes }} 分钟。到点停止，遇到登录失效、验证或限流会暂停该平台。</p>
-            <details><summary>查看访问限制与今日用量</summary>
-              <p>手动和自动共用每日页面与发送额度。自动求职每轮最多 {{ info.limits.pagesPerRun }} 次页面操作、{{ info.limits.sendsPerRun }} 次发送。投递、开聊、回复和跟进共用发送额度，按尝试计数。</p>
-              <p v-for="site in info.sites" :key="site.platform">{{ name(site.platform) }}　{{ site.rounds }}/{{ info.limits.roundsPerDay }} 轮 · 页面 {{ site.pages }}/{{ info.limits.pagesPerDay }} · 发送 {{ site.sends }}/{{ info.limits.sendsPerDay }}</p>
-            </details>
+        <p v-if="pane!=='plan' && error" role="status" class="status-line error">{{error}}</p>
+        <div v-show="pane==='pace'">
+          <shared-intervals v-if="info.pacing" :pacing="info.pacing" :busy="busy" @draft="intervalsDirty=$event"
+            @saving="busy=$event" @updated="$emit('updated',$event)"></shared-intervals>
+          <section class="panel auto-usage">
+            <h2>访问限制与今日用量</h2>
+            <p>同一平台两轮至少间隔 {{info.limits.intervalMinutes}} 分钟。登录失效、需要验证或平台限流时，自动暂停该平台。</p>
+            <p>手动和自动共用每日额度。自动求职每轮最多 {{info.limits.pagesPerRun}} 次页面操作、{{info.limits.sendsPerRun}} 次发送尝试。</p>
+            <table v-if="info.sites.length" aria-label="查看访问限制与今日用量">
+              <thead><tr><th>平台</th><th>运行轮次</th><th>页面操作</th><th>发送尝试</th></tr></thead>
+              <tbody><tr v-for="site in info.sites" :key="site.platform"><th>{{name(site.platform)}}</th><td>{{site.rounds}} / {{info.limits.roundsPerDay}}</td><td>{{site.pages}} / {{info.limits.pagesPerDay}}</td><td>{{site.sends}} / {{info.limits.sendsPerDay}}</td></tr></tbody>
+            </table>
           </section>
-          <div class="auto-columns">
-            <section class="panel auto-task" v-for="key in ['jobs','progress']" :key="key">
-              <header>
-                <h2>{{ key==='jobs' ? '找岗位' : '查进展' }}</h2>
-                <button role="switch" :aria-checked="form[key].enabled" :aria-label="names[key]" class="auto-switch" @click="form[key].enabled=!form[key].enabled"><i></i></button>
+        </div>
+        <fieldset v-show="pane==='plan'" :disabled="busy || stale" class="auto-form" aria-label="计划设置">
+          <span hidden id="auto-days-label">重复日期</span>
+          <span hidden id="auto-start-label">开始时间</span>
+          <span hidden id="auto-end-label">结束时间</span>
+          <div class="auto-main">
+            <section class="panel auto-basics">
+              <header><h2>基本设置</h2>
+                <button type="button" class="profile-link" @click="$emit('navigate','preferences')">修改求职偏好<svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
               </header>
-              <p>{{ key==='jobs' ? '按最新简历和偏好筛选，跳过已投递或已沟通的岗位。' : '同步投递状态、聊天记录和新来信。' }}</p>
-              <template v-if="form[key].enabled">
-                <div class="auto-row"><span>重复</span>
-                  <select :aria-label="names[key]+'重复日期'" v-model="form[key].days">
-                    <option value="weekdays">周一至周五</option><option value="daily">每天</option>
-                  </select>
+              <div class="plan-field">
+                <span id="auto-mode-label">求职模式</span>
+                <div>
+                  <div class="auto-modes" role="radiogroup" aria-labelledby="auto-mode-label">
+                    <label v-for="m in modes" :key="m.id" :class="{chosen:form.mode===m.id}">
+                      <input type="radio" name="auto-mode" :aria-label="m.name" :value="m.id" :checked="form.mode===m.id" @change="chooseMode(m.id)">{{m.name}}
+                    </label>
+                  </div>
+                  <p class="auto-hint">{{currentMode.hint}}</p>
                 </div>
-                <template v-if="key==='jobs'">
-                  <div class="auto-row"><span>时间</span>
-                    <div class="auto-times">
-                      <div v-for="(_,i) in form.jobs.times" :key="i">
-                        <input type="time" :aria-label="'找岗时间 '+(i+1)" v-model="form.jobs.times[i]">
-                        <button v-if="form.jobs.times.length>1" :aria-label="'删除时间 '+(i+1)" @click="form.jobs.times.splice(i,1)">×</button>
+              </div>
+              <div class="plan-field">
+                <span id="auto-platform-label">求职平台</span>
+                <div class="auto-platforms" role="group" aria-labelledby="auto-platform-label">
+                  <label v-for="p in info.choices" :key="p.id" :title="p.label || '账号待核对'">
+                    <input type="checkbox" v-model="form.platforms" :value="p.id">{{ p.name }}<small v-if="!p.label">待核对</small><small v-else-if="info.changed.includes(p.id)">现为 {{ p.label }}</small>
+                  </label>
+                  <span v-if="!info.choices.length" class="auto-tip">请先在求职偏好中选择平台。</span>
+                </div>
+              </div>
+              <div class="plan-field">
+                <span id="allowed-hours">允许访问</span>
+                <div class="auto-inline">
+                  <div class="auto-range">
+                    <input type="time" aria-labelledby="allowed-hours auto-start-label" v-model="form.activeHours.start"> 至
+                    <input type="time" aria-labelledby="allowed-hours auto-end-label" v-model="form.activeHours.end">
+                  </div>
+                  <span class="muted">所有任务都在此时段内运行</span>
+                </div>
+              </div>
+            </section>
+            <section class="panel auto-schedule">
+              <header><h2>定时任务</h2><span class="muted">按本机时间运行</span></header>
+              <div class="auto-task" v-for="key in ['jobs','progress']" :key="key">
+                <header>
+                  <h3><svg class="icon" aria-hidden="true"><use :href="key==='jobs'?'#i-briefcase-business':'#i-messages-square'"/></svg>{{names[key]}}</h3>
+                  <span class="auto-task-state">{{form[key].enabled?'已开启':'已关闭'}}</span>
+                  <button type="button" role="switch" :aria-checked="form[key].enabled" :aria-label="names[key]" class="auto-switch" @click="form[key].enabled=!form[key].enabled"><i></i></button>
+                </header>
+                <template v-if="form[key].enabled">
+                  <div class="plan-field">
+                    <span :id="'schedule-'+key">{{key==='jobs'?'找岗时间':'检查时段'}}</span>
+                    <div class="auto-inline">
+                      <select :aria-labelledby="'schedule-'+key+' auto-days-label'" v-model="form[key].days">
+                        <option value="weekdays">周一至周五</option><option value="daily">每天</option>
+                      </select>
+                      <template v-if="key==='jobs'">
+                        <div v-for="(_,i) in form.jobs.times" :key="i" class="auto-time">
+                          <span hidden :id="'job-slot-'+i">{{i+1}}</span>
+                          <input type="time" :aria-labelledby="'schedule-jobs job-slot-'+i" v-model="form.jobs.times[i]">
+                          <button type="button" v-if="form.jobs.times.length>1" :aria-label="'删除时间 '+(i+1)" @click="form.jobs.times.splice(i,1)">×</button>
+                        </div>
+                        <button type="button" class="profile-link" v-if="form.jobs.times.length<24" @click="addTime">＋ 添加时间</button>
+                      </template>
+                      <div v-else class="auto-range">
+                        <input type="time" aria-labelledby="schedule-progress auto-start-label" v-model="form.progress.start"> 至
+                        <input type="time" aria-labelledby="schedule-progress auto-end-label" v-model="form.progress.end">
                       </div>
-                      <button class="profile-link" v-if="form.jobs.times.length<24" @click="addTime">＋ 添加时间</button>
                     </div>
                   </div>
-                  <div class="auto-options">
-                    <label v-if="form.mode!=='review'"><input type="checkbox" v-model="form.jobs.apply" @change="customize">自动投递符合条件的岗位</label>
-                    <label v-if="form.jobs.apply && form.platforms.includes('boss')"><input type="checkbox" v-model="form.jobs.greet">BOSS 无历史会话时允许首次开聊</label>
-                    <label v-if="form.jobs.apply || form.mode==='review'">每天合计最多 <input type="number" aria-label="每天投递上限" v-model.number="form.jobs.limit" min="1"> 次</label>
-                    <p>{{ form.mode==='review' ? '在「今天」查看推荐理由，确认后才投递或开聊。' : form.jobs.apply ? form.jobs.greet ? '正式投递和首次开聊共用额度。' : '仅通过正式申请入口投递。' : '只找岗位并保存筛选结果。' }}</p>
-                  </div>
+                  <template v-if="key==='jobs'">
+                    <div class="plan-field" v-if="form.mode!=='review'">
+                      <span>投递方式</span>
+                      <div class="auto-options">
+                        <label><input type="checkbox" v-model="form.jobs.apply" @change="customize">自动投递符合条件的岗位</label>
+                        <label v-if="form.jobs.apply && form.platforms.includes('boss')"><input type="checkbox" v-model="form.jobs.greet">BOSS 无历史会话时允许首次开聊</label>
+                      </div>
+                    </div>
+                    <div class="plan-field" v-if="form.jobs.apply || form.mode==='review'">
+                      <span>每日上限</span>
+                      <div class="auto-inline">
+                        <label><input type="number" aria-label="每天投递上限" v-model.number="form.jobs.limit" min="1"> 次</label>
+                        <span class="muted">{{form.jobs.greet || form.mode==='review' ? '正式投递和首次开聊共用额度' : '所有平台合计'}}</span>
+                      </div>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div class="plan-field">
+                      <span>检查频率</span>
+                      <div class="auto-inline">
+                        <label>每 <input aria-label="检查间隔" type="number" v-model.number="form.progress.interval" :min="info.limits.intervalMinutes" max="1440"> 分钟一次</label>
+                        <span class="muted">{{progressCount===1?'此时段只检查一次':'最短 '+info.limits.intervalMinutes+' 分钟'}}</span>
+                      </div>
+                    </div>
+                    <div class="plan-field">
+                      <span>同步处理</span>
+                      <div>
+                        <div class="auto-options">
+                          <label><input type="checkbox" v-model="form.progress.interviews">登记已确认的面试</label>
+                          <label v-if="form.mode!=='review'"><input type="checkbox" v-model="form.progress.reply" @change="customize">自动回复 HR 来信</label>
+                          <label v-if="form.mode!=='review'"><input type="checkbox" v-model="form.progress.followup" @change="customize">跟进未回复的 HR</label>
+                        </div>
+                        <p v-if="form.progress.followup" class="auto-hint">同一会话间隔 {{info.followupDays}} 天，最多跟进 {{info.maxFollowups}} 次。</p>
+                      </div>
+                    </div>
+                  </template>
                 </template>
-                <template v-else>
-                  <div class="auto-row"><span>时段</span>
-                    <input type="time" aria-label="开始时间" v-model="form.progress.start"> 至
-                    <input type="time" aria-label="结束时间" v-model="form.progress.end">
-                  </div>
-                  <div class="auto-row"><span>频率</span>每 <input aria-label="检查间隔" type="number" v-model.number="form.progress.interval" :min="info.limits.intervalMinutes" max="1440"> 分钟一次</div>
-                  <div class="auto-options">
-                    <label><input type="checkbox" v-model="form.progress.interviews">登记已确认的面试</label>
-                    <p v-if="form.mode==='review'">回复和跟进文案先保存在「今天」，由你确认。</p>
-                    <label v-if="form.mode!=='review'"><input type="checkbox" v-model="form.progress.reply" @change="customize">自动回复 HR 来信</label>
-                    <label v-if="form.mode!=='review'"><input type="checkbox" v-model="form.progress.followup" @change="customize">跟进未回复的 HR</label>
-                    <p v-if="form.progress.followup">按偏好间隔 {{ info.followupDays }} 天，最多 {{ info.maxFollowups }} 次。</p>
-                  </div>
-                </template>
-              </template>
-              <p v-else class="auto-disabled">已关闭，保留时间和选项。</p>
+              </div>
             </section>
           </div>
-          <div class="panel auto-commit">
-            <div>
-              <strong>{{ form.mode==='review' ? '仅发送你逐条确认的内容。' : send.length ? (enabled && !dirty ? '已授权' : '保存并启用后授权') + '在所选账号自动' + send.join('、') : '只同步和保存，不会发送简历或消息。' }}</strong>
-              <p>按本机时间运行，会使用 Codex 额度。可关闭网页，请保持电脑唤醒。</p>
-              <label v-if="info.supportsLogin" class="auto-login"><input type="checkbox" v-model="form.startAtLogin">登录 Windows 后自动恢复</label>
-              <p v-if="!form.startAtLogin">重启后打开一次本地看板即可恢复。</p>
-              <p v-if="missing.length" class="auto-tip">开启前请补充或核对{{ missing.join('、') }}。</p>
+          <aside class="panel auto-commit" aria-label="计划预览" ref="preview" tabindex="-1">
+            <header><h2>计划预览</h2><span v-if="dirty" class="auto-tip">尚未保存</span></header>
+            <dl class="auto-preview">
+              <div><dt>求职模式</dt><dd>{{currentMode.name}}</dd></div>
+              <div><dt>求职平台</dt><dd>{{form.platforms.length?form.platforms.length+' 个平台':'未选择'}}</dd></div>
+              <div v-for="key in ['jobs','progress']" :key="key">
+                <dt>{{names[key]}}</dt>
+                <dd v-if="!form[key].enabled" class="muted">已关闭</dd>
+                <dd v-else>{{form[key].days==='daily'?'每天':'周一至周五'}}
+                  <template v-if="key==='jobs'">{{' '+form.jobs.times.slice().sort().join('、')}}</template>
+                  <template v-else-if="progressCount===1">{{' '+form.progress.start}} · 1 次</template>
+                  <template v-else-if="progressCount">{{' '+form.progress.start+'–'+form.progress.end}}<br>每 {{form.progress.interval}} 分钟 · 共 {{progressCount}} 次</template>
+                  <template v-else> · 待调整</template>
+                </dd>
+              </div>
+            </dl>
+            <div class="auto-scope">
+              <h3>{{form.mode==='review'?'发送前确认':'自动发送'}}</h3>
+              <p v-if="form.mode==='review'">在「今天」逐条确认后才会发送。</p>
+              <p v-else-if="send.length">{{enabled && !dirty?'已授权':enabled?'保存后':'开启后'}}{{send.join('、')}}。</p>
+              <p v-else>只同步和保存，不会发送简历或消息。</p>
             </div>
+            <label v-if="info.supportsLogin" class="auto-login"><input type="checkbox" v-model="form.startAtLogin">登录 Windows 后自动恢复</label>
+            <p class="auto-hint">可关闭看板，请保持电脑唤醒。运行会使用 Codex 额度。<template v-if="!form.startAtLogin">重启后需打开一次看板。</template></p>
+            <p v-if="planProblem || missing.length" class="auto-tip" role="status">{{planProblem || '开启前请补充或核对'+missing.join('、')+'。'}}</p>
+            <p v-if="error || notice" role="status" class="status-line" :class="{error:!!error}">{{ error || notice }}</p>
             <div class="auto-buttons">
-              <button v-if="!enabled" class="button" @click="save('draft')">仅保存</button>
-              <button class="button primary" :disabled="missing.length>0 || (enabled && !dirty && !info.changed.length)" @click="save('enable')">{{ enabled ? '保存更改' : '保存并开启' }}</button>
+              <button type="button" v-if="!enabled" class="button" :disabled="!!planProblem" @click="save('draft')">仅保存</button>
+              <button type="button" class="button primary" :disabled="!!planProblem || missing.length>0 || (enabled && !dirty && !info.changed.length)" @click="save('enable')">{{ enabled ? '保存更改' : '保存并开启' }}</button>
             </div>
-          </div>
+          </aside>
         </fieldset>
-        <p v-if="error || notice" role="status" class="status-line" :class="{error:!!error}">{{ error || notice }}</p>
       </template>
     </section>`,
   };

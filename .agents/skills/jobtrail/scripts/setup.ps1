@@ -109,12 +109,12 @@ try {
         $state = Get-JobTrailEnvironment
     }
     if ($state.egoBrowser.status -ne 'ready') {
-        throw '请在 ego lite 中完成首次引导，重启 Codex 后再次运行初始化。下载地址 https://lite.ego.app/'
+        throw '请在 ego lite 中完成首次引导，重启 AI 助手或终端后再次运行初始化。下载地址 https://lite.ego.app/'
     }
     ego-browser.exe skill | Out-Null
     if ($LASTEXITCODE -ne 0) { throw '请更新 ego lite 后再试。' }
     Write-Host "$($state.egoBrowser.version) 已就绪。"
-    Write-Host '用 Codex 打开项目文件夹，输入 $jobtrail，按提示登录和导入简历。'
+    Write-Host '在 AI 助手中打开项目文件夹，说「用 JobTrail 检查求职环境」，按提示登录和导入简历。'
 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
     exit 1

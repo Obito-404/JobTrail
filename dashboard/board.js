@@ -345,6 +345,11 @@
         } catch(error) { this.decisionNotice=error.message; }
         finally { this.decisionPending=false; }
       },
+      async openAutomationLogs() {
+        this.chooseView('automation');
+        await this.$nextTick();
+        this.$refs.automationPage?.showHistory();
+      },
       updateAutomation(info) {
         this.automationRequest++;
         this.automation = info;

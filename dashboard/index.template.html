@@ -96,7 +96,7 @@
       </p>
       <resume-editor v-if="view==='resume' || drafts.resume" v-show="view==='resume'" :active="view==='resume'"
         :connected="connected" @draft="drafts.resume=$event" @saved="reloadDashboard"></resume-editor>
-      <automation-panel v-if="view==='automation' || drafts.automation" v-show="view==='automation'"
+      <automation-panel ref="automationPage" v-if="view==='automation' || drafts.automation" v-show="view==='automation'"
         :info="automation" :connected="connected" :active="view==='automation'" :load-error="automationError"
         @navigate="chooseView" @updated="updateAutomation" @refresh="loadAutomation" @draft="drafts.automation=$event"></automation-panel>
       <div v-if="view==='progress' && automation?.config.enabled" class="auto-today" :class="{'auto-warning':autoProblem}" role="status">
@@ -104,7 +104,7 @@
             <small v-if="automation.runs[0]?.finishedAt">　上次运行 {{pretty(automation.runs[0].finishedAt)}}</small>
             <activity-panel v-if="connected" :compact="true" :info="automation" @refresh="loadAutomation"></activity-panel>
           </span>
-        <button type="button" class="profile-link" @click="chooseView('automation')">查看日志与计划</button>
+        <button type="button" class="profile-link" @click="openAutomationLogs">查看日志与计划</button>
       </div>
       <profile-panel v-if="view==='preferences' || drafts.preferences" v-show="view==='preferences'" ref="profile"
         :active="view==='preferences'" :connected="connected" :platforms="platforms"

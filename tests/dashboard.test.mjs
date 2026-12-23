@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { documentData, documentFrom, editorState, insertSection, pageBreak, setKind } from '../dashboard/resume-document.mjs';
 import { createDashboardServer } from '../dashboard/serve.mjs';
 import { automationRequest } from '../dashboard/automation-service.mjs';
+import { slots } from '../.agents/skills/jobtrail/scripts/scheduler/clock.mjs';
 import { readDashboardProfile } from '../dashboard/profile-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
 import { doctor } from '../.agents/skills/jobtrail/scripts/doctor.mjs';
@@ -73,7 +74,10 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   const html = await renderView(snapshot,'automation',{automation});
   assert.match(html,/最近运行.*首次运行后.*运行日志.*AI 判断摘要/s);
   assert.doesNotMatch(html,/选择运行记录|class="activity-panel"/);
-  assert.match(html,/允许访问开始时间.*查看访问限制与今日用量.*检查间隔.*min="15"/s);
+  assert.match(html,/aria-labelledby="allowed-hours auto-start-label".*检查间隔.*min="15"/s);
+  assert.match(html,/查看访问限制与今日用量/);
+  assert.match(html,/计划设置.*最近运行.*操作间隔/s);
+  assert.match(html,/基本设置.*只看机会.*半自动.*全自动.*自定义.*定时任务.*计划预览/s);
   assert.match(html,/操作间隔/);
   assert.match(html,/保存间隔/);
   assert.match(html,/同平台页面间隔（秒）.*切换平台间隔（秒）.*同平台发送间隔（秒）.*随机加时上限（秒）/s);
@@ -85,6 +89,61 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   automation.config.enabled=true;
   automation.issues=['messages','interviews'].map(scope=>({platform:'boss',scope,reason:'请重新登录'}));
   assert.equal((await renderView(snapshot,'progress',{automation})).split('请重新登录').length,2);
+});
+
+test('计划预览按开始和结束分钟计算执行次数，明确展示本次启用的发送范围',async()=>{
+  const snapshot=readSnapshot(emptyDir);
+  const info=automationRequest(emptyDir);
+  const {config}=info;
+  const component=loadBoard(snapshot).window.JobTrailAutomation;
+  config.jobs.enabled=false;
+  config.mode='custom';
+  Object.assign(config.progress,{start:'20:20',end:'21:00',interval:60,reply:true,followup:true});
+  const state={form:config,info};
+  assert.equal(component.computed.progressCount.call(state),1);
+  const html=await renderView(snapshot,'automation',{automation:info});
+  assert.match(html,/aria-label="自定义"[^>]*checked/);
+  assert.match(html,/此时段只检查一次/);
+  assert.match(html,/每天.*20:20 · 1 次/s);
+  assert.deepEqual([...component.computed.send.call(state)],['回复 HR','跟进未回复的 HR']);
+  const day=new Date(2027,1,1);
+  for(const [start,end,interval] of [['09:00','21:00',60],['10:00','10:00',15],['09:35','11:05',30],['09:35','11:04',30]]){
+    Object.assign(config.progress,{start,end,interval});
+    assert.equal(component.computed.progressCount.call(state),slots(config,day).length);
+  }
+  config.progress.interval=0;
+  assert.match(component.computed.planProblem.call(state),/检查间隔/);
+  config.progress.interval=30;
+  config.progress.enabled=false;
+  assert.match(component.computed.planProblem.call(state),/开启一项/);
+  config.jobs.enabled=true;
+  config.jobs.times=['07:00'];
+  assert.match(component.computed.planProblem.call(state),/找岗时间/);
+});
+
+test('自动求职页面切换保留编辑内容，查看日志不改变计划和发送授权',()=>{
+  const info=automationRequest(emptyDir);
+  const component=loadBoard({}).window.JobTrailAutomation;
+  const state={...component.data(),info,latest:{id:'prior'}};
+  component.methods.reset.call(state,info);
+  assert.equal(state.pane,'plan');
+  component.methods.chooseMode.call(state,'auto');
+  state.form.jobs.greet=true;
+  component.methods.chooseMode.call(state,'custom');
+  state.form.progress.followup=false;
+  component.methods.customize.call(state);
+  const original=JSON.stringify(state.form);
+  component.methods.showHistory.call(state);
+  assert.equal(state.pane,'runs');
+  assert.equal(state.openRunId,'prior');
+  assert.equal(JSON.stringify(state.form),original);
+  assert.equal(state.form.mode,'custom');
+  assert.equal(state.form.jobs.greet,true);
+  assert.equal(info.config.jobs.apply,false);
+  assert.equal(info.config.enabled,false);
+  component.methods.chooseMode.call(state,'review');
+  assert.deepEqual([...component.computed.send.call(state)],[]);
+  assert.equal(state.form.jobs.greet,false);
 });
 
 test('最近运行只自动展开新运行的任务，回看历史或主动收起后刷新不抢焦点',async()=>{

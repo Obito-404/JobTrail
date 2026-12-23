@@ -1,12 +1,16 @@
 # 定时求职
 
+## 后台运行条件
+
+看板内置的定时任务目前通过已登录的 Codex CLI 执行，访问招聘平台还需 ego-browser。Windows 会先在 PATH 中查找 `codex.exe`，再尝试查找桌面应用自带的版本。对话里使用其他助手时，后台仍使用这套配置。仅手动调用 Skill 或查看本地看板无需配置 Codex CLI。
+
 ## 看板和对话共用一份计划
 
 1. 先从 Skill 目录运行 `node scripts/jobs.mjs automation`。只问现状时说明是否开启、下次时间、最近结果和阻塞。只想打开设置时按[看板命令](commands.md)启动服务并给出网址加 `#automation`。遇到已有宿主计划先核对是否重复，避免两边同时执行。
 2. 用户明确要求调整时，用 `automation-save --start --input -` 传读取的 `revision`、`accountKey` 和完整 `config`。只改用户点名的项。首次设置仅启用用户要求的任务，未指定发送时将发送开关全部置为 false。用户只想保存时 `config.enabled=false`，明确启用才设为 true。暂停传 `{"revision":"刚读取的版本","pause":true}`。过期或换号时重新核对，不能擅自换账号授权。
 3. `config.platforms` 从 `choices[].id` 选。`jobs` 和 `progress` 各自有 `enabled`、`days`（`weekdays` 周一至五或 `daily` 每天）。`jobs.times` 是 HH:mm 数组，`apply` 控制正式投递，`limit` 是全部平台每日合计上限。`progress.start/end` 为同一天的起止时间，`interval` 为分钟数，`interviews/reply/followup` 分别控制面试登记、回复、跟进。查一次可将起止时间设为同一时间。暂停保留已保存的配置。
 4. `mode` 可选 `observe`（只看机会）、`review`（半自动）、`auto`（全自动）、`custom`（单独设置发送项）。前两种将 apply、reply、followup、greet 全部关闭。全自动开启 apply、reply、followup，首次开聊仍需单独明确授权，限勾选 BOSS 和投递后的 `jobs.greet=true`。只有明确要求登录 Windows 后自动恢复才设置 `startAtLogin=true`。只改时间保留已授权的动作。
-5. `--start` 同步可选的 Windows 启动设置，并在计划已启用时启动独立进程。复读 `automation` 核对。运行需要本机 Codex CLI、登录状态和 ego-browser。按本机时间执行，关闭看板可继续，休眠时不运行。未启用登录恢复时，重启后打开一次看板即可。没有单独的日报任务。
+5. `--start` 同步可选的 Windows 启动设置，并在计划已启用时启动独立进程。复读 `automation` 核对。按本机时间执行，关闭看板可继续，休眠时不运行。未启用登录恢复时，重启后打开一次看板即可。没有单独的日报任务。
 
 ## 看板执行流程
 
