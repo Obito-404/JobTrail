@@ -1,21 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { workScheduleLabels } from '../.agents/skills/job-search/scripts/work-schedule.mjs';
+import { workScheduleLabels } from '../.agents/skills/jobtrail/scripts/work-schedule.mjs';
 import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
-import { chatKey } from '../.agents/skills/job-search/scripts/messages.mjs';
-import { workplacePlaces } from '../.agents/skills/job-search/scripts/locations.mjs';
-import { buildInsights, selectJobs } from '../.agents/skills/job-search/scripts/insights.mjs';
-import { dailyJobDetails, dailyRoundReport } from '../.agents/skills/job-search/scripts/round-reports.mjs';
-import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/job-search/scripts/interviews.mjs';
+import { publicJobUrl } from '../.agents/skills/jobtrail/scripts/job-links.mjs';
+import { chatKey } from '../.agents/skills/jobtrail/scripts/messages.mjs';
+import { workplacePlaces } from '../.agents/skills/jobtrail/scripts/locations.mjs';
+import { buildInsights, selectJobs } from '../.agents/skills/jobtrail/scripts/insights.mjs';
+import { dailyJobDetails, dailyRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
+import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
 import {
   currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
-} from '../.agents/skills/job-search/scripts/store.mjs';
-import { platforms } from '../.agents/skills/job-search/scripts/platforms.mjs';
-import { savedMatchAssessment } from '../.agents/skills/job-search/scripts/listings.mjs';
-import { exclusionCategory, historicalRecheck, reviewCategories } from '../.agents/skills/job-search/scripts/review-reasons.mjs';
+} from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { platforms } from '../.agents/skills/jobtrail/scripts/platforms.mjs';
+import { savedMatchAssessment } from '../.agents/skills/jobtrail/scripts/listings.mjs';
+import { exclusionCategory, historicalRecheck, reviewCategories } from '../.agents/skills/jobtrail/scripts/review-reasons.mjs';
 
 export const dataDirectory = override => resolve(override ?? (process.env.LOCALAPPDATA
   ? join(process.env.LOCALAPPDATA, 'JobTrail') : join(homedir(), '.jobtrail')));

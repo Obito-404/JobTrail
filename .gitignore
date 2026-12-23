@@ -1,4 +1,7 @@
 /.taste-skill/
+/dist/
+node_modules/
+*.log
 
 # JobTrail user data, including a custom --data-dir inside the repository.
 *.sqlite
@@ -12,7 +15,35 @@ resumes/
 backups/
 .jobtrail/
 
+# Resume attachments and local exports.
+*.pdf
+*.doc
+*.docx
+*简历*.txt
+*简历*.md
+resume*.txt
+resume*.md
+resume*.json
+profile.json
+messages.json
+chats.json
+history.json
+*.jsonl
+
 # Local credentials and environment files.
 .env
 .env.*
 !.env.example
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+cookies*.json
+cookies.txt
+storageState*.json
+storage-state*.json
+playwright/.auth/
+.playwright/

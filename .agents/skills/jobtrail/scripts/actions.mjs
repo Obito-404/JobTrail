@@ -85,6 +85,14 @@ export function reserveAction(db, input) {
       `).get(action.platform, action.account, action.target);
       if (unresolved) return { ...unresolved, proceed: false };
       const followup = action.operation.startsWith('follow-up:');
+      const automaticFollowup = followup && action.authorization === 'standing';
+      if (automaticFollowup) {
+        const grants = setting(db, 'followupGrants', []);
+        if (!grants.some(grant => grant.platform === action.platform && grant.account === action.account)) {
+          throw new Error('这个平台账号缺少自动跟进授权');
+        }
+        if (input.override != null) throw new Error('自动跟进使用已保存的间隔和次数');
+      }
       const flags = threadSettings(db, { ...action, threadId: action.target });
       if (flags.stopped && (followup || action.authorization === 'standing')) throw new Error('该会话已暂停跟进');
       const entries = listPipeline(db, action.platform, action.account, [], {
@@ -119,7 +127,7 @@ export function reserveAction(db, input) {
         action.variant = greetingVariant(input.greetingStyle);
         if (/[{}]/.test(input.text)) throw new Error('请先补全招呼里的占位符');
       } else if (input.variant != null) action.variant = requiredString(input.variant, '招呼文案类型');
-      if (action.authorization === 'standing') {
+      if (action.authorization === 'standing' && !followup) {
         const grant = setting(db, 'replyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
         if (!grant) throw new Error('这个平台账号缺少自动回复授权');
         const messages = listMessages(db, action.platform, action.account, action.target);

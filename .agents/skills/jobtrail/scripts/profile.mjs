@@ -66,6 +66,7 @@ export function readProfile(db, override) {
     search: describeSearch(override ? effectivePrefs(db, override) : preferences),
     applyGrants: setting(db, 'applyGrants', []),
     replyGrants: setting(db, 'replyGrants', []),
+    followupGrants: setting(db, 'followupGrants', []),
     activeAccounts: activeAccounts(db),
     homeConfigured: Boolean(setting(db, 'dashboardHome', null)),
     resumes,
@@ -280,11 +281,11 @@ export function restoreResume(db, { id, currentId, confirm }) {
 export function saveGrant(db, input) {
   const platform = platformId(input.platform);
   const account = requiredString(input.account, '平台账号标识');
-  const kind = choice(input.kind ?? 'apply', ['apply', 'reply'], '授权类型');
+  const kind = choice(input.kind ?? 'apply', ['apply', 'reply', 'followup'], '授权类型');
   if (typeof input.enabled !== 'boolean') throw new Error('enabled 应为 true 或 false');
 
   return transaction(db, () => {
-    const key = kind === 'reply' ? 'replyGrants' : 'applyGrants';
+    const key = kind + 'Grants';
     const grants = setting(db, key, []);
     const index = grants.findIndex(grant => grant.platform === platform && grant.account === account);
     if (!input.enabled) {

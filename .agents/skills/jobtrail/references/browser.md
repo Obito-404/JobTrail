@@ -1,6 +1,6 @@
 # 平台操作
 
-先读取 ego-browser Skill 的当前用法，使用它管理浏览器和任务空间。登录、验证与人工接管按 ego-browser 指南处理。浏览器按网页可见能力读写，使用当前任务的登录会话。
+先读取 ego-browser Skill 的当前用法，若单独安装后只有命令行工具则运行 `ego-browser skill` 获取当前指南。按指南管理浏览器和任务空间。登录、验证与人工接管按 ego-browser 指南处理。浏览器按网页可见能力读写，使用当前任务的登录会话。
 
 打开平台后对照 `profile.activeAccounts` 核实当前登录身份，沿用已确认的账号标识。用户换账号时按[平台账号](commands.md#平台账号)更新标准。同名或曾经使用过的账号标识按实际平台历史凭据核对。
 
@@ -8,17 +8,33 @@
 |---|---|---|
 | 前程无忧 | [职位搜索](https://we.51job.com/pc/search) · [我的申请](https://i.51job.com/userset/my_apply.php) | 从岗位详情读实际地点、工资、职责和岗位 ID。公司主页可查看「公司地址」和「工商信息」。投递历史从「我的申请」读取。 |
 | BOSS直聘 | [BOSS直聘](https://www.zhipin.com/) · [沟通](https://www.zhipin.com/web/geek/chat) · [面试](https://www.zhipin.com/web/geek/recommend?tab=3&page=1) | 从求职者个人中心的「已投递」核对投递，「面试」核对实际面试安排。主动沟通和正式发送简历各使用对应的授权和凭据。 |
-| 猎聘 | [猎聘](https://www.liepin.com/) · [我的投递](https://c.liepin.com/job/record/apply) | 职位详情的「公司信息」可提供「职位地址」「企业行业」「人数规模」「融资阶段」及工商字段。投递历史从「我的投递」读取。 |
+| 猎聘 | [猎聘](https://www.liepin.com/) · [个人中心](https://c.liepin.com/) · [我的投递](https://c.liepin.com/job/record/apply) | 登录核实进入个人中心，职位详情的「公司信息」可提供「职位地址」「企业行业」「人数规模」「融资阶段」及工商字段。投递历史从「我的投递」读取。 |
 | 智联招聘 | [智联招聘](https://www.zhaopin.com/) · [简历中心](https://i.zhaopin.com/resume) | 从当前账号的投递和消息入口核对进展。保留职位原文的 `.htm` 链接，按职位编号核对工作地点。 |
 
 每次在线搜岗、查信、同步面试安排或投递历史后用 `sync-save` 记录实际核对的范围。输入含 `platform`、`account`、`scope`（`jobs`、`messages`、`history`、`repair`、`interviews`）、`checkedAt`、`note`（本次范围和未完成项）与 `status`（`complete`、`partial`、`blocked`、`login`、`failed`）。遇到验证、登录或页面异常不能报完成。
+
+## 登录状态核实
+
+首次环境检查用 `doctor` 自动探查四个平台。结果取此次网页核实的 `platforms[].login`，本地保存的账号标识仅用于核对身份。登录检查无需打开会话或同步投递历史。
+
+| 状态 | 处理方式 |
+|---|---|
+| `signed_in` | 已确认登录，可在需要时核对当前账号身份。 |
+| `needs_login` | 提示用户在 ego-browser 登录对应平台。 |
+| `unknown` | 浏览器可用时用 `doctor --platform <平台>` 复查一次。如仍无法确认，打开该平台个人中心，根据可见登录迹象核实。 |
+| `blocked` | 说明网页验证或访问限制，确需继续该平台时按 ego-browser 指南交由用户验证。 |
+| `unavailable`、`not_checked` | 分别报告网页未能访问或本次未检查，说明实际原因。 |
+
+猎聘使用 [个人中心](https://c.liepin.com/) 检查登录。进入求职者首页并显示「简历」和「我的投递」或「简历隐私」可确认登录。跳转到 `safe.liepin.com` 表示访问受限或需要验证。复查仍缺少明确证据时才报告待核实。
+
+以下示例的 `scriptsUrl` 取本次 `doctor` 返回的同名字段，保留文件 URL 中的路径编码。
 
 ## 分批补录
 
 用户要求补资料或本轮已同步正式投递历史时，用 `repair-plan --platform <平台>` 查看队列。在已核实账号的同一个 ego-browser 任务空间里，复用本轮已完成操作的页面。执行以下调用时，把文件路径换成本机 Skill 绝对路径，`directory` 取本次 doctor 的 `dataDirectory.path`。默认本轮每个已使用平台最多 3 个。用户明确要求补全时，可分批继续，轮转未尝试的链接。找新机会时只补本轮候选需要的资料。
 
 ```js
-const { supplement } = await import('file:///D:/JobTrail/.agents/skills/job-search/scripts/supplement.mjs');
+const { supplement } = await import(new URL('supplement.mjs', scriptsUrl));
 const result = await supplement(page, { directory, platform, account, limit: 3 });
 console.log(result);
 if (result.status === 'blocked' || result.status === 'login') await task.handOff();
@@ -50,7 +66,7 @@ BOSS 列表薪资在文本提取时可能显示为私用字形。按网页截图
 在 ego-browser 脚本中用地址详情页执行以下调用。文件 URL 指向本机 Skill 的实际绝对路径。
 
 ```javascript
-const { readPlatformWorkplaces, workplacePatch } = await import('file:///D:/JobTrail/.agents/skills/job-search/scripts/workplace-page.mjs');
+const { readPlatformWorkplaces, workplacePatch } = await import(new URL('workplace-page.mjs', scriptsUrl));
 const result = await page.evaluate(readPlatformWorkplaces, job.url);
 const patch = workplacePatch(job, result.points);
 ```
@@ -89,7 +105,7 @@ console.log(result);
 在查进展任务中，先确认 BOSS 当前账号，再由个人中心打开「面试」标签（`/web/geek/recommend?tab=3&page=1`）。读取全部可见列表及历史场次。面试标签上的数字通常只表示当前待面试数，数字为零也要读取下方历史卡片。若页面显示翻页或加载更多，逐页读取并合并，直至明确没有更多记录。使用页面可见的岗位链接、公司、岗位、面试日期和时间、地点、面试方式、招聘联系人及取消/超时标签。
 
 ```js
-const { readBossInterviewPage } = await import('file:///D:/JobTrail/.agents/skills/job-search/scripts/boss-interviews.mjs');
+const { readBossInterviewPage } = await import(new URL('boss-interviews.mjs', scriptsUrl));
 const result = await page.evaluate(readBossInterviewPage);
 console.log(result);
 ```

@@ -7,8 +7,8 @@ import { documentData, documentFrom, editorState, insertSection, pageBreak, setK
 import { createDashboardServer } from '../dashboard/serve.mjs';
 import { readDashboardProfile } from '../dashboard/profile-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
-import { doctor } from '../.agents/skills/job-search/scripts/doctor.mjs';
-import { loginStatus, platforms } from '../.agents/skills/job-search/scripts/platforms.mjs';
+import { doctor } from '../.agents/skills/jobtrail/scripts/doctor.mjs';
+import { loginStatus, platforms } from '../.agents/skills/jobtrail/scripts/platforms.mjs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';

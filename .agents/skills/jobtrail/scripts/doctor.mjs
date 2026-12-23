@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { platforms } from './platforms.mjs';
 import { insights } from './insights.mjs';
+import { dashboardStatus } from './dashboard.mjs';
 import { databaseName, defaultPrefs, educationLabels, formatCompanySize, hasResumeDocument, openStore, readProfile } from './store.mjs';
 
 const platformLabels = {
@@ -139,6 +140,8 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
   return {
     node: { status: 'ready', version: process.version },
     sqlite,
+    dashboard: dashboardStatus(),
+    scriptsUrl: new URL('./', import.meta.url).href,
     dataDirectory: { path: directory, ...checkDataDirectory(directory) },
     database: {
       status: saved.status,
@@ -168,14 +171,22 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
     },
     platforms: ids.map(id => {
       const status = browser.logins[id] || (browser.status === 'unavailable' ? 'unavailable' : 'not_checked');
-      const grants = applyGrants.filter(grant => grant.platform === id);
+      const activeAccount = activeAccounts.find(account => account.platform === id) ?? null;
+      const matches = grant => grant.platform === id && grant.account === activeAccount?.account;
+      const grants = applyGrants.filter(matches);
+      const authorization = entries => {
+        if (unknownLocalData) return 'not_checked';
+        return entries?.some(matches) ? 'configured' : 'not_authorized';
+      };
       return {
         id,
         name: platforms[id].name,
         login: status,
         message: platformLabels[status],
-        activeAccount: activeAccounts.find(account => account.platform === id) ?? null,
-        autoApply: unknownLocalData ? 'not_checked' : grants.length ? 'configured' : 'not_authorized',
+        activeAccount,
+        autoApply: authorization(grants),
+        autoReply: authorization(saved.profile.replyGrants),
+        autoFollowup: authorization(saved.profile.followupGrants),
         limits: grants.map(grant => grant.maxPerDay),
       };
     }),

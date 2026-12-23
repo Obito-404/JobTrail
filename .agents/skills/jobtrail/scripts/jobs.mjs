@@ -3,6 +3,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { doctor } from './doctor.mjs';
+import { dashboardUrl } from './dashboard.mjs';
+import { schedulePlan } from './schedule.mjs';
 import {
   choice, finishAction, historyKinds, listActions, listHistory, listJobs, listMessages, listPipeline, listProgress,
   openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, reserveAction, saveGrant,
@@ -26,7 +28,7 @@ const writers = new Set([
   'prefs-save', 'resume-save', 'grant-save', 'account-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
-const readers = new Set(['profile', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
+const readers = new Set(['profile', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
   'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions',
   'chats', 'greeting-draft', 'resume-text', 'search-report', 'apply-report', 'interviews']);
 
@@ -89,6 +91,11 @@ async function main() {
   const [platform] = selected;
   try {
     switch (command) {
+      case 'schedule-plan': {
+        if (platform) throw new Error('定时任务请用 --input 中的 platforms 指定平台');
+        db?.exec('BEGIN');
+        return schedulePlan(readProfile(db), input);
+      }
       case 'profile': {
         if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('本轮条件应为 JSON 对象');
         db?.exec('BEGIN');
@@ -122,7 +129,7 @@ async function main() {
       case 'resume-text': {
         if (input.file !== undefined) {
           if (!isAbsolute(requiredString(input.file, 'PDF 文件'))) throw new Error('请填写 PDF 的绝对路径');
-          const { extractPdfText } = await import('../../../../dashboard/resume-pdf.mjs');
+          const { extractPdfText } = await import(new URL('resume-pdf.mjs', dashboardUrl));
           try { return await extractPdfText(readFileSync(input.file)); }
           catch (error) {
             if (error.code) throw new Error('无法读取这份本地 PDF');
@@ -132,7 +139,7 @@ async function main() {
         const resume = readProfile(db).resumes[0];
         if (!resume) throw new Error('当前还没有保存简历');
         if (resume.content) return { id: resume.id, content: resume.content };
-        const { readCurrentResumePdfText } = await import('../../../../dashboard/profile-service.mjs');
+        const { readCurrentResumePdfText } = await import(new URL('profile-service.mjs', dashboardUrl));
         return readCurrentResumePdfText(directory, resume.id);
       }
       case 'resume-versions': {

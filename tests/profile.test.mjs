@@ -14,7 +14,7 @@ import { extractPdfText } from '../dashboard/resume-pdf.mjs';
 import {
   openStore, saveResume, readProfile, savePreferences, saveSetting, saveJobs, reserveAction,
   finishAction, listJobs, saveMatches, saveCompany, syncHistory, saveChat, greetingDraft,
-} from '../.agents/skills/job-search/scripts/store.mjs';
+} from '../.agents/skills/jobtrail/scripts/store.mjs';
 
 const draft = { id: null, label: '测试简历', content: '工作经历\n负责知识库试点', facts: ['支持内部检索'] };
 const listing = { platform:'boss',id:'1',company:'测试公司',title:'开发',location:'深圳',monthlyMinCny:12000 };
@@ -204,7 +204,7 @@ test('实时试算只读所选平台，区分已跟踪和未知条件，返回�
 test('本轮搜岗与网页共用初筛，临时调整和跨会话保存分别生效', async t => {
   const { db, directory } = fixture(t);
   const { get, send } = await http(t, directory);
-  const script = fileURLToPath(new URL('../.agents/skills/job-search/scripts/jobs.mjs', import.meta.url));
+  const script = fileURLToPath(new URL('../.agents/skills/jobtrail/scripts/jobs.mjs', import.meta.url));
   function cli(command, input, ...options) {
     const args = [script, command, '--data-dir', directory, ...options];
     if (input !== undefined) args.push('--input', '-');

@@ -11,22 +11,22 @@ import {
   openStore, listPipeline, listJobs, saveJobs, saveResume, saveCompany, readProfile, savePreferences, saveGrant,
   saveMatches, reserveAction, finishAction, saveMessages, saveJobProgress, syncHistory, listHistory, saveSetting, saveFavorite,
   chats, saveChat, listMessages,
-} from '../.agents/skills/job-search/scripts/store.mjs';
-import { bossImporter, bossTime } from '../.agents/skills/job-search/scripts/boss-archive.mjs';
-import { collectBossChats } from '../.agents/skills/job-search/scripts/boss-chat.mjs';
-import { publicJobUrl } from '../.agents/skills/job-search/scripts/job-links.mjs';
-import { insights } from '../.agents/skills/job-search/scripts/insights.mjs';
-import { dailyRoundReport, saveRoundReport } from '../.agents/skills/job-search/scripts/round-reports.mjs';
-import { saveSearchBatch } from '../.agents/skills/job-search/scripts/search-batch.mjs';
-import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
-import { saveInterview, interviewTarget } from '../.agents/skills/job-search/scripts/interviews.mjs';
-import { syncBossInterviews } from '../.agents/skills/job-search/scripts/boss-interviews.mjs';
-import { supplement } from '../.agents/skills/job-search/scripts/supplement.mjs';
-import { repairPlan, recordSync } from '../.agents/skills/job-search/scripts/repair.mjs';
-import { monthlyFloor, detailPatch, readDetail } from '../.agents/skills/job-search/scripts/detail-page.mjs';
-import { monthlyCeiling } from '../.agents/skills/job-search/scripts/salary.mjs';
-import { jobWorkSchedule } from '../.agents/skills/job-search/scripts/work-schedule.mjs';
-import { backupStore, restoreStore, listBackups } from '../.agents/skills/job-search/scripts/backup.mjs';
+} from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { bossImporter, bossTime } from '../.agents/skills/jobtrail/scripts/boss-archive.mjs';
+import { collectBossChats } from '../.agents/skills/jobtrail/scripts/boss-chat.mjs';
+import { publicJobUrl } from '../.agents/skills/jobtrail/scripts/job-links.mjs';
+import { insights } from '../.agents/skills/jobtrail/scripts/insights.mjs';
+import { dailyRoundReport, saveRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
+import { saveSearchBatch } from '../.agents/skills/jobtrail/scripts/search-batch.mjs';
+import { saveThreadSettings } from '../.agents/skills/jobtrail/scripts/followups.mjs';
+import { saveInterview, interviewTarget } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
+import { syncBossInterviews } from '../.agents/skills/jobtrail/scripts/boss-interviews.mjs';
+import { supplement } from '../.agents/skills/jobtrail/scripts/supplement.mjs';
+import { repairPlan, recordSync } from '../.agents/skills/jobtrail/scripts/repair.mjs';
+import { monthlyFloor, detailPatch, readDetail } from '../.agents/skills/jobtrail/scripts/detail-page.mjs';
+import { monthlyCeiling } from '../.agents/skills/jobtrail/scripts/salary.mjs';
+import { jobWorkSchedule } from '../.agents/skills/jobtrail/scripts/work-schedule.mjs';
+import { backupStore, restoreStore, listBackups } from '../.agents/skills/jobtrail/scripts/backup.mjs';
 import { createDashboardServer } from '../dashboard/serve.mjs';
 import { createMapService } from '../dashboard/map-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
@@ -45,7 +45,7 @@ function fixture(t) {
 }
 
 function roundReport(directory, command, input) {
-  const script = fileURLToPath(new URL('../.agents/skills/job-search/scripts/jobs.mjs', import.meta.url));
+  const script = fileURLToPath(new URL('../.agents/skills/jobtrail/scripts/jobs.mjs', import.meta.url));
   return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, command,
     '--data-dir', directory, '--input', '-'], {
     input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
@@ -295,6 +295,53 @@ test('跟进按会话、发信日期和已确认次数筛选，拦截暂停、�
   assert.equal(entry.readWithoutReply,false);
   saveThreadSettings(db,{...thread,handledId:'question'});
   assert.equal(rows(db)[0].needsReply,false);
+});
+
+test('定时计划默认只汇报，按最新账号和授权重算发送范围', t => {
+  const { db, directory } = fixture(t);
+  const plan = input => roundReport(directory, 'schedule-plan', input);
+  assert.deepEqual(plan({}).scope.send, []);
+  savePreferences(db, { platforms: ['boss'] });
+  const grant = { platform: 'boss', account: 'private-account', kind: 'reply', enabled: true };
+  saveGrant(db, grant);
+  const input = { tasks: ['jobs', 'messages'], send: ['reply', 'apply'] };
+  assert.deepEqual(plan(input).checks[0].authorized, []);
+  roundReport(directory, 'account-save', { ...grant, evidence: '已核对' });
+  assert.deepEqual(plan({}).checks[0].authorized, []);
+  const result = plan(input);
+  assert.deepEqual(result.scope.tasks, ['messages', 'jobs']);
+  assert.deepEqual(result.checks, [{ platform: 'boss', accountKnown: true, authorized: ['reply'] }]);
+  assert.doesNotMatch(result.prompt, /private-account/);
+  roundReport(directory, 'account-save', { platform: 'boss', account: 'other', evidence: '切换账号' });
+  assert.deepEqual(plan(result.scope).checks[0].authorized, []);
+  roundReport(directory, 'account-save', { ...grant, evidence: '切回原账号' });
+  assert.deepEqual(plan(result.scope).checks[0].authorized, ['reply']);
+  saveGrant(db, { ...grant, enabled: false });
+  assert.deepEqual(plan(result.scope).checks[0].authorized, []);
+  assert.throws(() => plan({ tasks: ['messages'], send: ['apply'] }));
+  assert.throws(() => plan({ tasks: [] }));
+  assert.throws(() => plan({ platform: 'boss' }));
+});
+
+test('持续跟进需要独立授权，不能用临时间隔或自动回复授权替代', t => {
+  const { db } = fixture(t);
+  saveJobs(db, [listing]);
+  syncHistory(db, [history]);
+  saveJobProgress(db, [saved]);
+  saveMessages(db, [out]);
+  const automatic = { ...message, authorization: 'standing' };
+  const grant = { ...base, kind: 'followup', enabled: true };
+  saveGrant(db, { ...grant, kind: 'reply' });
+  saveGrant(db, { ...grant, account: 'B' });
+  assert.throws(() => reserveAction(db, automatic), /自动跟进授权/);
+  saveGrant(db, grant);
+  assert.throws(() => reserveAction(db, { ...automatic, override: { followupDays: 0 } }), /间隔/);
+  saveGrant(db, { ...grant, enabled: false });
+  assert.throws(() => reserveAction(db, automatic), /自动跟进授权/);
+  saveGrant(db, { ...grant, kind: 'reply', enabled: false });
+  saveGrant(db, grant);
+  assert.equal(reserveAction(db, automatic).proceed, true);
+  assert.equal(reserveAction(db, automatic).proceed, false);
 });
 
 test('未标时间的多条消息按顺序处理，明确拒绝时禁止自动回复', t => {

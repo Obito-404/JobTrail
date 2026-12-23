@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { employerKey, openStore, transaction } from '../.agents/skills/job-search/scripts/core.mjs';
-import { chats, chatTranscript } from '../.agents/skills/job-search/scripts/chats.mjs';
-import { chatKey, chatMetadata } from '../.agents/skills/job-search/scripts/messages.mjs';
-import { listPipeline, upsertJobProgress } from '../.agents/skills/job-search/scripts/progress.mjs';
-import { saveThreadSettings } from '../.agents/skills/job-search/scripts/followups.mjs';
+import { employerKey, openStore, transaction } from '../.agents/skills/jobtrail/scripts/core.mjs';
+import { chats, chatTranscript } from '../.agents/skills/jobtrail/scripts/chats.mjs';
+import { chatKey, chatMetadata } from '../.agents/skills/jobtrail/scripts/messages.mjs';
+import { listPipeline, upsertJobProgress } from '../.agents/skills/jobtrail/scripts/progress.mjs';
+import { saveThreadSettings } from '../.agents/skills/jobtrail/scripts/followups.mjs';
 import { ProfileError } from './profile-service.mjs';
 import { recordKey, messageKey } from './snapshot.mjs';
 

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import gcoord from 'gcoord';
-import { openStore } from '../.agents/skills/job-search/scripts/store.mjs';
+import { openStore } from '../.agents/skills/jobtrail/scripts/store.mjs';
 
 const HOME = 'dashboardHome';
 const AMAP_KEY = 'dashboardAmapKey';

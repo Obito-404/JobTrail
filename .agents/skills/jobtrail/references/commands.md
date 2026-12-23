@@ -4,14 +4,15 @@
 
 | 命令 | 用途与输入 |
 |---|---|
-| `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘、猎聘和智联招聘。登录检测范围与实际搜岗、投递范围分开。可重复传入 `--platform` 限定范围。 |
+| `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘、猎聘和智联招聘。登录检测范围与实际搜岗、投递范围分开。可重复传入 `--platform` 限定范围，`--local` 仅检查本机。读取 `platforms[].login` 的实际结果，按[登录状态核实](browser.md#登录状态核实)处理。 |
 | `profile [--input file.json]` | 读取当前简历、长期偏好和授权。`resumes` 返回当前一份或空列表。`search` 是本轮条件摘要和缺项，可用 `--input` 临时覆盖。 |
 | `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
 | `prefs-preview` | 只读试算本地岗位。返回本轮条件、修改前后数量和主要排除原因。输入格式同 `prefs-save`。 |
 | `resume-text` | 读取当前简历正文，或从当前 PDF 原件提取文字。传 `{"file":"PDF 的绝对路径"}` 可先提取新文件。结果供核对和编辑，未读出文字的页码在 `unreadablePages`。 |
 | `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
 | `resume-versions`、`resume-restore` | 列出本地历史版本、预览指定内容，或确认后切换唯一的当前简历。 |
-| `grant-save` | 默认保存持续代投范围。`kind: "reply"` 保存用户明确授权的账号自动回复范围。暂停用相同授权类型、平台和账号，传 `enabled: false`。 |
+| `grant-save` | 按平台和账号分别设置持续代投 `apply`、自动回复 `reply`、主动跟进 `followup`，省略 kind 时为代投。暂停时指定同样的类型和账号，传 `enabled: false`。 |
+| `schedule-plan` | 只读预览[定时求职](schedule.md)的任务范围、当前账号授权和调度正文。实际调度由 Codex 本地自动化执行。 |
 | `account-save` | 保存用户已核实的当前平台账号标识，供后续搜岗、投递、查进展和跟进复用。 |
 | `jobs-save` | 写入观察到的岗位数组。返回新增或变更的 ID，以及每条成功入库的 `receipts`（含 `wasNew`）。 |
 | `search-batch` | 分批保存搜岗列表并按账号检查此前处理记录和列表硬条件，返回原始入库回执和需要读取详情的 `detailIds`。 |
@@ -58,7 +59,7 @@
 
 ## 距离和公司
 
-距离偏好示例为 `{"maxDistanceKm":30,"preferredDistanceKm":10,"unknownDistance":"review","preferredAreas":["横沥镇"],"excludedAreas":["某镇"]}`。上限和优先距离用正数，清空用 `null`，默认均未设。未知距离可选 `keep` 保留、`exclude` 排除或默认 `review` 在有硬上限时待核实。按工作地址换算直线距离，公司办公地址仅供参考。多地点有超限或排除区域时先核实实际到岗地址。住址沿用看板。坐标换算共用看板的 gcoord 依赖，在项目下运行 `npm ci --prefix dashboard` 安装。缺依赖时无法换算的平台点保留待核实。
+距离偏好示例为 `{"maxDistanceKm":30,"preferredDistanceKm":10,"unknownDistance":"review","preferredAreas":["横沥镇"],"excludedAreas":["某镇"]}`。上限和优先距离用正数，清空用 `null`，默认均未设。未知距离可选 `keep` 保留、`exclude` 排除或默认 `review` 在有硬上限时待核实。按工作地址换算直线距离，公司办公地址仅供参考。多地点有超限或排除区域时先核实实际到岗地址。住址沿用看板。坐标换算共用看板的 gcoord 依赖，在 `doctor --local` 返回的 `dashboard.path` 下运行 `npm ci` 安装。缺依赖时无法换算的平台点保留待核实。
 
 `company-save` 示例为 `{"name":"某科技有限公司","mode":"blocked"}`。可用 `prefer`、`avoid`、`blocked`、`remove` 表示优先、降低推荐、屏蔽、清除。用公司名或已核实的工商全称精确匹配，不做模糊合并。行业和公司性质沿用 `required` 与 `preferred`，由当前模型检查。
 
@@ -197,7 +198,7 @@
 
 ## 本地看板
 
-从 Skill 目录运行 `node ../../../dashboard/start.mjs --summary`。命令读取本地数据库，输出看板网址和按平台统计的 JSON。Windows 可直接双击项目根目录下的「打开投递看板.cmd」。`node ../../../dashboard/update.mjs --summary` 可刷新本地静态快照 `dashboard/index.html`，页面源码保存在 `dashboard/index.template.html`。需要指定数据目录时追加 `--data-dir`。
+用 `doctor --local` 返回的 `dashboard.path` 定位看板目录。若 `dashboard.status` 为 `needs_install`，先在该目录运行 `npm ci`。进入看板目录运行 `node start.mjs --summary`。命令读取本地数据库，输出看板网址和按平台统计的 JSON。Windows 可直接双击项目根目录下的「打开投递看板.cmd」。`node update.mjs --summary` 可刷新本地静态快照 `dashboard/index.html`，页面源码保存在 `dashboard/index.template.html`。需要指定数据目录时追加 `--data-dir`。
 
 `savedJobs` 是该平台收录的岗位数。`resumesSent` 计入已确认正式投递或在会话里实际发出简历的岗位。同一条本地进展同时有两种已确认动作时只计一次。`contactOnly` 统计只开聊的记录。`stages` 汇总所有跟踪岗位或会话的四个主状态及进展待核实。`readWithoutReply` 是独立标记，可与主状态重叠。`pendingApplications` 单列结果待核实的正式投递，`lastCheckedAt` 是平台下最近一次已记录的状态核对时间，使用北京时间展示。
 
@@ -331,6 +332,8 @@
 
 发信登记例为 `{"kind":"message","platform":"51job","account":"主账号","threadId":"会话 ID","operation":"follow-up:上次发信 ID","authorization":"selected","text":"获准发送的具体内容"}`。有会话直达链接时另填 `threadUrl`。同一回复或跟进在重试时使用原操作标识。例如回复以对应来信 ID 为锚，已读跟进以上一条发信 ID 为锚。
 
-账号自动回复授权示例为 `{"kind":"reply","platform":"boss","account":"主账号","enabled":true}`。用户唤起查进展时，可对已覆盖账号的最新未回复来信用 `authorization: "standing"`。先同步可见消息，再以 `reply:<来信 ID>` 登记。回复与持续代投各自授权。仅授权本轮或指定会话时用 `selected`。
+账号自动回复授权示例为 `{"kind":"reply","platform":"boss","account":"主账号","enabled":true}`。用户唤起查进展时，可对已覆盖账号的最新未回复来信用 `authorization: "standing"`。先同步可见消息，再以 `reply:<来信 ID>` 登记。三种发送动作独立授权。
+
+自动跟进授权示例为 `{"kind":"followup","platform":"boss","account":"主账号","enabled":true}`。使用 `authorization:"standing"` 和 `operation:"follow-up:<最后一条我方消息 ID>"`，仅限已满足长期跟进间隔和次数的会话，需先在线核对末条消息。仅授权本轮或指定会话时用 `selected`。
 
 拿到 `proceed: true` 后执行一次。随后用 `finish` 写 `id`、`status`、`evidence`。平台确认使用 `verified`，平台明确拒绝或已确知未提交使用 `failed`，结果仍不明确使用 `pending`。确认投递后，有可核实日期或时间时可写 `eventDate`、`eventAt` 和 `dateLabel`。核实时用原动作 ID，历史同步可证实原投递并保留原简历版本。

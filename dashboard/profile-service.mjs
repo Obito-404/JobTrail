@@ -5,15 +5,15 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   activateResume, companySizeBands, currentResumeRow, defaultPrefs, effectivePrefs, employerKey, openStore,
   resumeText, resumeVersion, resumeVersions, restoreResume, saveSetting, setting, transaction,
-} from '../.agents/skills/job-search/scripts/store.mjs';
-import { previewSelection } from '../.agents/skills/job-search/scripts/insights.mjs';
-import { describeSearch } from '../.agents/skills/job-search/scripts/profile.mjs';
+} from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { previewSelection } from '../.agents/skills/jobtrail/scripts/insights.mjs';
+import { describeSearch } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { jobCard } from './snapshot.mjs';
 import { formattedBlocks, validTypography } from './resume-format.mjs';
 import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
-import { greetingFields, greetingStyles } from '../.agents/skills/job-search/scripts/greetings.mjs';
-import { workScheduleLabels } from '../.agents/skills/job-search/scripts/work-schedule.mjs';
-import { allowedReviewCategoryLabels } from '../.agents/skills/job-search/scripts/review-reasons.mjs';
+import { greetingFields, greetingStyles } from '../.agents/skills/jobtrail/scripts/greetings.mjs';
+import { workScheduleLabels } from '../.agents/skills/jobtrail/scripts/work-schedule.mjs';
+import { allowedReviewCategoryLabels } from '../.agents/skills/jobtrail/scripts/review-reasons.mjs';
 
 export class ProfileError extends Error {
   constructor(message, status = 400, conflicts = []) {

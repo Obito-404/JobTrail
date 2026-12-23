@@ -1,0 +1,33 @@
+import { choice, platformId, stringList } from './core.mjs';
+
+const steps = { messages: 'reply', followups: 'followup', jobs: 'apply' };
+
+// Recompute on every run. Only scope, never account details or a grant snapshot,
+// belongs in the scheduler's saved prompt.
+export function schedulePlan(profile, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('定时任务参数应为对象');
+  for (const key of Object.keys(input)) {
+    choice(key, ['tasks', 'platforms', 'send'], '定时任务参数');
+  }
+  const tasks = stringList(input.tasks ?? Object.keys(steps), '任务');
+  if (!tasks.length) throw new Error('请至少选择一项任务');
+  for (const task of tasks) choice(task, Object.keys(steps), '任务');
+  const send = stringList(input.send ?? [], '发送范围');
+  for (const action of send) choice(action, tasks.map(task => steps[task]), '发送范围');
+  const platforms = stringList(input.platforms ?? profile.preferences.platforms, '平台').map(platformId);
+  if (!platforms.length) throw new Error('请至少选择一个平台');
+  const scope = { tasks: Object.keys(steps).filter(task => tasks.includes(task)), platforms, send };
+  const checks = platforms.map(platform => {
+    const account = profile.activeAccounts.find(item => item.platform === platform)?.account;
+    const authorized = send.filter(kind => account && profile[kind + 'Grants'].some(
+      grant => grant.platform === platform && grant.account === account));
+    return { platform, accountKnown: Boolean(account), authorized };
+  });
+  const prompt = [
+    '使用 $jobtrail 执行本次定时求职，按 references/schedule.md 核对当前账号、偏好与授权。',
+    '用以下范围重新运行 schedule-plan，按顺序执行其中的任务。' + JSON.stringify(scope),
+    '只有 send 明列且当前账号仍有相应持续授权才可发送，逐次使用 standing 登记。其他事项列入待办。',
+    '汇报本轮变化、未能检查的平台和需要本人处理的事项。',
+  ].join('\n');
+  return { scope, checks, prompt };
+}

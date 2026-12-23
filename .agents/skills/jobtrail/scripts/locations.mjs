@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { setting } from './core.mjs';
+import { dashboardUrl } from './dashboard.mjs';
 
 // Use the same conversion library and cache keys as the dashboard. An uninstalled
 // dashboard should not prevent reading a profile or lead to mixing coordinate systems.
 let gcoord;
 try {
-  gcoord = createRequire(new URL('../../../../dashboard/package.json', import.meta.url))('gcoord');
+  gcoord = createRequire(new URL('package.json', dashboardUrl))('gcoord');
 } catch (error) {
   if (error.code !== 'MODULE_NOT_FOUND') throw error;
 }
