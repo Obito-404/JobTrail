@@ -21,10 +21,13 @@ export const platforms = {
   liepin: {
     name: '猎聘',
     home: 'https://www.liepin.com/',
-    probe: 'https://www.liepin.com/',
+    probe: 'https://c.liepin.com/',
     domain: 'liepin.com',
     loginRoute: '^/(?:c/)?login(?:[./]|$)',
-    signedIn: [['编辑简历'], ['退出登录'], ['我的投递']],
+    protectedHost: 'c.liepin.com',
+    protectedRoute: '^/$',
+    blockedHosts: ['safe.liepin.com'],
+    signedIn: [['简历', '我的投递'], ['简历', '简历隐私'], ['编辑简历', '我的投递']],
     guest: ['登录', '立即登录', '登录/注册', '登录注册'],
   },
   zhaopin: {
@@ -40,11 +43,12 @@ export const platforms = {
 };
 
 // This function executes in the page. Only a classification leaves the page.
-function loginStatus(rules) {
+export function loginStatus(rules) {
   const host = location.hostname;
   if (host !== rules.domain && !host.endsWith('.' + rules.domain)) {
     return 'unknown';
   }
+  if (rules.blockedHosts?.includes(host)) return 'blocked';
 
   const headings = document.querySelectorAll('h1, h2, h3, [role="dialog"]');
   const headingsText = [...headings].map(node => node.innerText).join(' ');
@@ -63,7 +67,7 @@ function loginStatus(rules) {
   if (hasGuestControl || /请先登录|登录后查看/.test(body.slice(0, 1600))) return 'needs_login';
 
   if (rules.protectedRoute) {
-    const onProtectedPage = new RegExp(rules.protectedRoute).test(location.pathname);
+    const onProtectedPage = (!rules.protectedHost || host === rules.protectedHost) && new RegExp(rules.protectedRoute).test(location.pathname);
     if (onProtectedPage && rules.signedIn.some(group => group.every(label => body.includes(label)))) return 'signed_in';
   } else if (rules.signedIn.some(group => group.every(label => labels.has(label)))) {
     return 'signed_in';

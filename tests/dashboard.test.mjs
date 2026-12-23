@@ -8,6 +8,7 @@ import { createDashboardServer } from '../dashboard/serve.mjs';
 import { readDashboardProfile } from '../dashboard/profile-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
 import { doctor } from '../.agents/skills/job-search/scripts/doctor.mjs';
+import { loginStatus, platforms } from '../.agents/skills/job-search/scripts/platforms.mjs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -57,6 +58,23 @@ test('全新安装时不写数据库，doctor 本机模式列出四个平台', a
   assert.equal(result.platforms.length,4);
   assert.ok(result.platforms.every(platform=>platform.login==='not_checked'));
   assert.equal((await doctor(emptyDir,['zhaopin'],true)).platforms.length,1);
+});
+
+test('猎聘登录检查以受保护个人中心和页面内容为准，识别登录及安全验证',()=>{
+  function classify(url,body,controls=[],title='猎聘'){
+    const document={title,body:{innerText:body},querySelectorAll(selector){
+      if(selector.startsWith('h1')) return [];
+      return controls.map(innerText=>({innerText,getClientRects:()=>[{}]}));
+    }};
+    return runInNewContext('('+loginStatus.toString()+')(rules)',{rules:platforms.liepin,document,location:new URL(url)});
+  }
+  assert.equal(platforms.liepin.probe,'https://c.liepin.com/');
+  assert.equal(classify(platforms.liepin.probe,'简历 我的投递 简历隐私',['简历'],'我的首页_猎聘'),'signed_in');
+  assert.equal(classify('https://www.liepin.com/','简历 我的投递 简历隐私',['登录']),'needs_login');
+  assert.equal(classify('https://www.liepin.com/','简历 我的投递 简历隐私'),null);
+  assert.equal(classify('https://c.liepin.com/login','请输入手机号和验证码登录'),'needs_login');
+  assert.equal(classify('https://safe.liepin.com/',''),'blocked');
+  assert.equal(classify(platforms.liepin.probe,'简历'),null);
 });
 
 test('Vue 模板可编译，空库的各个视图可渲染', async () => {
