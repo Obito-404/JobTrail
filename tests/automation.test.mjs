@@ -95,6 +95,28 @@ test('仅复用近期且条件未变化的岗位，复用结果参与本轮统�
   assert.deepEqual(saveSearchBatch(db,input).detailIds,['job']);
 });
 
+test('手动开聊仅限指定岗位，核实用工条件须关联原会话最后一条消息',async t=>{
+  const {db,cv,now}=fixture(t);
+  const request={...account,jobId:'job',kind:'contact',authorization:'selected',resumeId:cv.id,
+    control:'立即沟通',historyEmpty:true,text:'希望了解岗位'};
+  const action=reserveAction(db,request);
+  assert.equal(action.proceed,true);
+  assert.equal(reserveAction(db,request).proceed,false);
+  finishAction(db,{id:action.id,status:'verified',threadId:'thread',eventAt:now.toISOString(),evidence:'已开聊'});
+  saveMessages(db,[{...message,id:'hello',direction:'outgoing',text:request.text}]);
+  const clarification={...account,jobId:'job',threadId:'thread',kind:'message',authorization:'selected',
+    operation:'clarify:hello',text:'请问是否需要驻场？'};
+  assert.throws(()=>reserveAction(db,{...clarification,jobId:'other'}),/原会话/);
+  t.mock.timers.enable({apis:['Date'],now:+now+33_000});
+  const next=reserveAction(db,clarification);
+  let clicks=0;
+  const page={evaluate:async fn=>fn.name==='readControls'?['发送']:fn.name==='readBossMessage'?
+    {id:'other',direction:'outgoing'}:{identity:'demo',href:'https://www.zhipin.com/web/geek/chat',text:clarification.text},
+    click:async()=>{clicks++;}};
+  await assert.rejects(clickReserved(page,db,{id:next.id,label:'发送'}),/页面最新消息/);
+  assert.equal(clicks,0);
+});
+
 test('BOSS 开聊独立授权，首次发送只归为沟通且后续跳过已聊岗位',async t=>{
   const {db,cv,config,start,now}=fixture(t);
   Object.assign(config.jobs,{enabled:true,apply:true,greet:true});

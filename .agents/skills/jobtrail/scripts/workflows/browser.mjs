@@ -66,8 +66,8 @@ export async function clickReserved(page, db, {id,runId,label}) {
   const controls = await site.controls(page);
   const current = await page.evaluate(currentPage,site.spec);
   if (current.limited || current.blocked) stopAccess(db,runId,platform,current.limited?'limited':'blocked');
-  const anchored=kind==='message' && (runId!=null || /^(reply|follow-up):/.test(action.operation));
-  const live = kind==='message' && site.latestMessage ? await site.latestMessage(page) : null;
+  const anchored=kind==='message' && (runId!=null || /^(reply|follow-up|clarify):/.test(action.operation));
+  const live = kind==='message' && site.latestMessage ? await site.latestMessage(page,action.operation.startsWith('clarify:')) : null;
   const url = new URL(current.href);
   const allowed = kind==='apply' ? site.spec.apply : kind==='contact' ? site.spec.greet : ['发送'];
   if (current.blocked || url.protocol!=='https:' || !url.hostname.endsWith('.'+site.spec.domain) ||
@@ -75,6 +75,9 @@ export async function clickReserved(page, db, {id,runId,label}) {
   if (kind==='message') {
     // A manual first message has no previous bubble. Require a native thread ID.
     const identified = anchored && site.latestMessage ? Boolean(live?.id) : current.threadId===action.target;
+    if (action.operation.startsWith('clarify:') && (runId || platform!=='boss' || !action.jobId || live?.direction!=='outgoing')) {
+      throw new Error('只允许在指定的原会话中核实岗位条件');
+    }
     if (!identified || current.text!==action.text) throw new Error('当前会话或文案与登记不符');
   } else {
     const jobId=action.jobId ?? action.target;

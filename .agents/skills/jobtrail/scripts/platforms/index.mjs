@@ -21,7 +21,7 @@ export function adapter(id) {
     },
     detail: (page,row) => collectDetail(page,{...row,platform:id}),
     conversations: page => page.evaluate(readConversations,spec),
-    latestMessage: id==='boss' ? page=>page.evaluate(readBossMessage) : null,
+    latestMessage: id==='boss' ? (page, allowRoleOnly=false)=>page.evaluate(readBossMessage,allowRoleOnly) : null,
     interviews: spec.interviews ? page => page.evaluate(readBossInterviewPage) : null,
     controls: page => page.evaluate(readControls,spec),
   };

@@ -59,7 +59,7 @@ function insertAction(db, action, status, evidence = null, time = now()) {
 }
 
 export function reserveAction(db, input, runId) {
-  const kind = choice(input.kind, runId ? ['apply','message','contact'] : ['apply', 'message'], 'kind');
+  const kind = choice(input.kind, ['apply','message','contact'], 'kind');
   const action = {
     kind,
     platform: platformId(input.platform),
@@ -90,7 +90,7 @@ export function reserveAction(db, input, runId) {
         recordActivity(db,runId,'duplicate',action.platform);
         return { ...unresolved, proceed:false };
       }
-      if (runId || kind === 'apply') {
+      if (runId || kind !== 'message') {
         const rows = listPipeline(db,action.platform,action.account,[target],{includeUnlinked:true});
         if (kind === 'apply' && rows.length === 1 && canApplyAfterChat(rows[0],input.unsentEvidence)) {
           action.unsentEvidence = input.unsentEvidence.trim();
@@ -124,6 +124,13 @@ export function reserveAction(db, input, runId) {
         thread: action.target, includeUnlinked: true, override: input.override,
       });
       const item = entries[0];
+      if (action.operation.startsWith('clarify:') && (runId || action.platform !== 'boss' ||
+          action.authorization !== 'selected' || entries.length !== 1 || !input.jobId ||
+          item.jobId !== input.jobId || item.ambiguousThread || item.stopped || item.needsReply ||
+          item.interview || !['talking','waiting','unknown'].includes(item.currentStage) ||
+          action.operation !== 'clarify:' + item.latestMessageId)) {
+        throw new Error('只允许在指定的原会话中核实岗位条件');
+      }
       if (input.jobId) {
         const saved = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(action.platform, input.jobId);
         if (saved) {
@@ -177,7 +184,7 @@ export function reserveAction(db, input, runId) {
       if (resumeRow.id !== action.resumeId) throw new Error('当前简历已变化，请先核对实际投递版本');
       const resume = JSON.parse(resumeRow.body);
       if (kind === 'contact') {
-        if (!runGrant || action.platform !== 'boss' || input.control !== '立即沟通' || input.historyEmpty !== true) {
+        if ((!runGrant && action.authorization !== 'selected') || action.platform !== 'boss' || input.control !== '立即沟通' || input.historyEmpty !== true) {
           throw new Error('首次开聊须核实 BOSS 立即沟通入口、空会话和本轮授权');
         }
         if (!model || !['matched','review'].includes(model.status)) throw new Error('请先核实岗位与简历匹配');
