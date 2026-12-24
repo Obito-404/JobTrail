@@ -8,7 +8,9 @@ $tracked = git -C $root ls-files -- $skill dashboard
 if ($LASTEXITCODE -ne 0 -or !$tracked) { throw '请从 JobTrail 的 Git 工作区打包。' }
 $files = @(
     'README.md'
-    'docs/images/dashboard.png'
+    foreach ($image in 'dashboard','jobs','progress','interviews','review','automation','automation-logs','preferences','resume') {
+        "docs/images/$image.png"
+    }
     '.gitignore'
     'dashboard/.gitignore'
     '一键初始化.cmd'

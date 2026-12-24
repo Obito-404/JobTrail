@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#界面预览">界面预览</a> ·
   <a href="#常用指令">常用指令</a> ·
   <a href="#定时任务与授权">定时任务与授权</a> ·
   <a href="#常见问题">常见问题</a> ·
@@ -23,6 +24,62 @@
 ![JobTrail 今日看板，按平台展示岗位筛选、简历投递和当天的面试安排](docs/images/dashboard.png)
 
 <p align="center"><sub>「今天」页面 · 示例数据 · 点击看板中的平台或数字，可查看对应的岗位明细。</sub></p>
+
+## 界面预览
+
+以下截图均来自独立演示数据库，简历、公司、对话、投递结果和面试均为虚构示例。
+
+<details>
+<summary><strong>找岗位与投递沟通</strong> · 筛选推荐、查看 HR 来信</summary>
+
+**找岗位**　按匹配结果、平台、城市和日期查看新机会。
+
+![岗位筛选及匹配结果](docs/images/jobs.png)
+
+**投递与沟通**　查看来信、历史对话及处理进度。
+
+![跨平台 HR 来信与沟通记录](docs/images/progress.png)
+
+</details>
+
+<details>
+<summary><strong>面试与求职复盘</strong> · 面试安排、投递趋势和阶段转化</summary>
+
+**面试**　管理面试时间、轮次、结果和 Offer。
+
+![面试安排与进展时间线](docs/images/interviews.png)
+
+**复盘**　查看各平台的投递、面试和转化数据。
+
+![求职复盘及投递趋势](docs/images/review.png)
+
+</details>
+
+<details>
+<summary><strong>自动求职</strong> · 定时任务、计划预览和运行日志</summary>
+
+**计划设置**　选择半自动或全自动，设置平台、执行时间与频率。
+
+![自动求职计划设置](docs/images/automation.png)
+
+**最近运行**　展开任务查看本轮匹配、处理步骤和平台结果。
+
+![自动求职历史运行日志](docs/images/automation-logs.png)
+
+</details>
+
+<details>
+<summary><strong>简历与偏好</strong> · 可随时修改的本地求职资料</summary>
+
+**简历**　在线修改文本、排版并导出 PDF。
+
+![本地简历编辑器](docs/images/resume.png)
+
+**偏好**　统一预览薪酬、作息、公司条件及跟进规则。
+
+![求职偏好预览](docs/images/preferences.png)
+
+</details>
 
 ## 快速开始
 
@@ -188,6 +245,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
 ```
 
 产物位于 `dist/JobTrail.zip`。源码中的 `dashboard/` 位于项目根目录，打包时会移入 Skill 目录。发布脚本只收录运行所需的源码、静态资源、说明文档和安装入口，排除本地数据库、简历、看板快照及 `node_modules`。
+
+要体验带有截图中示例数据的看板，可在源码安装看板依赖后运行以下命令，打开终端显示的本地网址。它每次创建独立的临时演示数据库，演示模式禁止启动后台执行。
+
+```powershell
+node --disable-warning=ExperimentalWarning scripts/demo.mjs
+```
 
 测试求职命令时，可通过 `--data-dir` 指向独立的测试目录。
 
