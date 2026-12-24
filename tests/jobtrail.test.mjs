@@ -32,6 +32,7 @@ import { createDashboardServer } from '../dashboard/serve.mjs';
 import { runDue } from '../dashboard/automation-service.mjs';
 import { automationStatus, claimRun, finishRun, runContext, saveAutomation } from '../.agents/skills/jobtrail/scripts/automation.mjs';
 import { resumePlatform } from '../.agents/skills/jobtrail/scripts/scheduler/limits.mjs';
+import { codexLoginStatus } from '../.agents/skills/jobtrail/scripts/scheduler/executor.mjs';
 import { saveActiveAccount } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { createMapService } from '../dashboard/map-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
@@ -203,6 +204,60 @@ test('自动投递授权仅本轮可用，跨平台计数，暂停和换账号�
   assert.throws(()=>reserveAction(db,{...submit,platform:'51job'},id),/暂停/);
   assert.equal(finishRun(db,id).status,'stopped');
   assert.deepEqual(automationStatus(db).issues,[]);
+});
+
+test('Codex 登录检查只返回固定提示，区分未安装、未登录和检查异常',async()=>{
+  const fake=(error,output)=>codexLoginStatus('test-codex',(file,args,options,done)=>{
+    assert.equal(file,'test-codex');
+    assert.deepEqual(args,['login','status']);
+    assert.ok(options.timeout>0 && options.windowsHide);
+    done(error,'private-test-data',output+' private-test-data');
+  });
+  for (const [check,expected] of [
+    [codexLoginStatus(null),'missing'], [fake(null,'Logged in'),'ready'],
+    [fake({code:'ENOENT'},''),'missing'], [fake({code:1},'Not logged in'),'signed_out'],
+    [fake({code:1},'failed to read config'),'unknown'], [fake({killed:true},'Not logged in'),'unknown'],
+  ]) {
+    const result=await check;
+    assert.equal(result.status,expected);
+    assert.doesNotMatch(JSON.stringify(result),/private-test-data/);
+  }
+});
+
+test('启用前复查登录，未登录仍可存草稿和暂停，轮询不反复调用 CLI',async t=>{
+  const {db,directory,input}=automationFixture(t);
+  let checks=0;
+  let signedIn=false;
+  const checkLogin=async()=>{
+    checks++;
+    return signedIn ? {status:'ready',message:'已登录'} : {status:'signed_out',message:'请登录 Codex'};
+  };
+  const server=createDashboardServer(directory,{execute:async()=>null,checkLogin});
+  server.removeAllListeners('plan-saved');
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const origin='http://127.0.0.1:'+server.address().port;
+  const url=origin+'/api/profile/automation';
+  const headers={origin,'content-type':'application/json','x-jobtrail-profile':'1'};
+  const post=body=>fetch(url,{method:'POST',headers,body:JSON.stringify(body)});
+  assert.equal((await fetch(url+'/codex')).status,403);
+  assert.equal((await fetch(url,{headers})).status,200);
+  const draft=await (await post({...input,config:{...input.config,enabled:false}})).json();
+  assert.equal(draft.config.enabled,false);
+  assert.equal(checks,0);
+  assert.equal((await (await fetch(url+'/codex',{headers})).json()).status,'signed_out');
+  input.revision=draft.revision;
+  const blocked=await post(input);
+  assert.equal(blocked.status,400);
+  assert.match((await blocked.json()).error,/请登录 Codex/);
+  assert.equal(automationStatus(db).revision,draft.revision);
+  signedIn=true;
+  const saved=await (await post(input)).json();
+  assert.equal(saved.config.enabled,true);
+  signedIn=false;
+  assert.equal((await post({revision:saved.revision,pause:true})).status,200);
+  assert.equal(automationStatus(db).config.enabled,false);
+  assert.equal(checks,3);
 });
 
 test('自动求职接口限制来源、校验表单，Skill 与看板共用同一个计划',async t=>{

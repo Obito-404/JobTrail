@@ -25,27 +25,26 @@
 
 ## 快速开始
 
-首次安装需要联网。请使用能读取本地 `SKILL.md` 并执行命令的 AI 助手。Windows 已验证环境安装和本地看板，macOS（Apple 芯片或 Intel）待真机验证。
+**第一次使用，推荐[下载完整版 JobTrail.zip](https://github.com/Obito-404/JobTrail/releases/latest/download/JobTrail.zip)。** 只需能读取本地文件并执行命令的 AI 助手。首次安装需要联网。Windows 已验证环境安装和本地看板，macOS（Apple 芯片或 Intel）待真机验证。
 
-1. 解压 `jobtrail-skill.zip`，将整个 `jobtrail/` 放进助手的技能目录。使用完整版 `JobTrail.zip` 或源码时，直接在助手里打开项目根目录。
-2. 对助手说 **「打开 JobTrail」**。缺少组件时，助手会先征得同意，再安装并复查。按提示完成 ego lite 首次引导和招聘平台登录。
-3. 上传简历，或让助手从已登录的平台读取简历。核对预览后，告诉助手你的要求。
+1. **打开文件夹。** 完整解压到可写目录，在助手里打开含 `README.md` 和「打开投递看板」的 `JobTrail` 文件夹。用源码时打开仓库根目录。
+2. **说「打开 JobTrail」。** 助手会先检查本机，缺少组件时征得同意再安装。在线求职会用到浏览器 ego lite，请按提示完成首次引导。环境就绪后，助手默认访问上方四个平台检查登录状态。只需在你要用的平台扫码或验证。只想用一个平台，也可以说「打开 JobTrail，只检查 BOSS 直聘」。
+3. **试搜一次。** 上传简历，或选择从已登录的平台读取。核对预览后保存到本地，招聘网站上的简历保持原样。告诉助手工作地点、方向和月薪（可待定）。新档案默认只搜**前程无忧**，可以指定一个或多个平台。
 
 > 在深圳找 AI 应用开发，月薪 15K 起，双休优先。今天只看岗位，列出匹配理由和原文链接，先不投递。
 
-**安装不会授权投递或发消息。** 只看本地记录时，无需安装 ego lite 或登录招聘平台。
+**安装不会授权投递或发消息。** 只看本地记录可以直接说「打开本地看板」，无需安装 ego lite 或登录招聘平台。完整版也可双击 Windows 的 `打开投递看板.cmd` 或 macOS 的 `打开投递看板.command`。
+
+已经会安装技能？可单独[下载 jobtrail-skill.zip](https://github.com/Obito-404/JobTrail/releases/latest/download/jobtrail-skill.zip)，按包内的 [安装说明](.agents/skills/jobtrail/README.md) 操作。两个包选一个即可。[查看所有版本](https://github.com/Obito-404/JobTrail/releases)
 
 <details>
-<summary>技能放在哪？如何单独打开看板？</summary>
+<summary>助手没识别 JobTrail？查看路径示例</summary>
 
-| 使用方式 | 安装位置或启动文件 |
-| --- | --- |
-| 支持 `.agents/skills/` 的助手 | `.agents/skills/jobtrail/SKILL.md` |
-| [WorkBuddy 项目级技能](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project) | `.codebuddy/skills/jobtrail/SKILL.md` |
-| Windows 完整版 | 双击「打开投递看板.cmd」 |
-| macOS 完整版 | 双击「打开投递看板.command」 |
+完整版已包含技能。确认助手打开的是解压后的项目根目录，在新对话里复制这句话。
 
-助手未识别技能时，直接告诉它上表中的文件路径。源码的看板位于项目根目录，单独安装技能请用发布包。
+> 请读取当前项目的 `.agents/skills/jobtrail/SKILL.md`，按里面的步骤检查本机环境，先不要安装或访问招聘网站。
+
+看到本机就绪状态或缺少的组件，说明助手已经能使用技能。例如，解压到 `D:\JobTrail` 时，完整路径是 `D:\JobTrail\.agents\skills\jobtrail\SKILL.md`。安装独立包时，[Codex](https://developers.openai.com/codex/skills/) 使用项目下的 `.agents/skills/`，[WorkBuddy](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project) 使用 `.codebuddy/skills/`。源码里的看板在项目根目录，单独安装请用独立包。
 
 </details>
 
@@ -89,12 +88,17 @@
 
 | 想做什么 | 直接对助手说 |
 | --- | --- |
+| 找岗位 | 在 BOSS 直聘和猎聘找深圳的开发岗位，只列候选，先别投。 |
 | 试算条件 | 月薪下限调到 18K，还剩多少岗位？先别改偏好。 |
 | 选择投递 | 这次只投刚才列表里的第 2 和第 5 个岗位。 |
 | 查进展 | 同步 HR 来信和面试安排，先别回复。 |
-| 跟进 | 找出超过 3 天没回复的会话，结合前文写跟进草稿。 |
+| 回复 HR | 请把刚才确认的回复发给第 1 个会话的 HR。 |
+| 写跟进草稿 | 找出超过 3 天没回复的会话，结合前文写跟进草稿。 |
+| 发送跟进 | 把第 2 条跟进草稿发到对应的原会话。 |
 | 改简历 | 打开简历编辑器，我想调整排版并导出 PDF。 |
 | 复盘 | 按平台比较已发简历数、回复率和面试邀约数。 |
+
+单说「找岗位」「查进展」「帮我跟进」时，助手只列候选、同步记录或准备草稿。要发送，请说明动作和范围，也可以说「按已有授权处理今天的求职」。本轮的「只看」「先别发」优先，已开启的独立定时计划照常运行。
 
 ## 项目架构
 
@@ -125,7 +129,9 @@ flowchart TD
 
 ## 自动求职与授权
 
-计划默认关闭。打开看板的 **自动求职 → 计划设置**，选择平台、时间和模式，核对预览后点「保存并开启」。
+计划默认关闭。定时执行需要本机已登录的 [Codex CLI](https://developers.openai.com/codex/cli/reference/#codex-login) 和能访问招聘平台的 ego lite。手动使用其他助手或只看本地记录无需配置 Codex CLI。
+
+打开看板的 **自动求职 → 计划设置**，确认 Codex 登录状态、招聘平台账号、时间和发送范围，核对预览后点「保存并开启」。尚未登录时可以「仅保存」，登录后点「重新检查」。
 
 | 模式 | 何时发送 |
 | --- | --- |
@@ -133,7 +139,7 @@ flowchart TD
 | 半自动 | 在「今天」逐条确认，执行前再次核对 |
 | 全自动 | 仅在所选账号和勾选的动作范围内发送，BOSS 首次开聊需单独开启 |
 
-- 后台任务使用已登录的 Codex CLI 及其账号额度。可以关闭看板，电脑需保持唤醒。未开启登录恢复时，重启后打开一次看板。
+- 后台使用本机 Codex CLI 当前账号的额度。可以关闭看板，电脑需保持唤醒。未开启登录恢复时，重启后打开一次看板。
 - 暂停计划只停止该计划的后续发送。要**完全停发**，还需撤销单独授予的代投、回复和跟进权限。
 - 在「今天 → 查看日志与计划」查看结果。登录失效、验证码或限流会暂停对应平台，处理后再恢复。
 

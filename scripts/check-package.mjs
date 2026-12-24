@@ -28,6 +28,12 @@ for (const asset of ['LICENSE-lucide.txt', 'noto-sans-sc/LICENSE.txt']) {
   assert.deepEqual(Buffer.from(standalone['jobtrail/dashboard/assets/' + asset]), original);
 }
 assert.ok(standalone['jobtrail/SKILL.md']);
+const guide = Buffer.from(standalone['jobtrail/README.md']).toString('utf8');
+for (const folder of ['.agents', '.codebuddy']) assert.ok(guide.includes(folder + '/skills/jobtrail/SKILL.md'));
+const readme = Buffer.from(files['JobTrail/README.md']).toString('utf8');
+for (const name of ['JobTrail.zip','jobtrail-skill.zip']) {
+  assert.ok(readme.includes('https://github.com/Obito-404/JobTrail/releases/latest/download/' + name));
+}
 assert.ok(standalone['jobtrail/scripts/os/install-ego.sh']);
 assert.equal(Object.keys(standalone).length, Object.keys(files).filter(name => name.startsWith(prefix)).length);
 for (const [path, content] of Object.entries(standalone)) {

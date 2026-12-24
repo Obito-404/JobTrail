@@ -85,10 +85,35 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   assert.equal(automation.config.progress.interval,60);
   assert.deepEqual(automation.config.activeHours,{start:'08:00',end:'22:00'});
   assert.match(html,/自动求职.*找岗时间.*自动回复 HR.*只同步和保存.*保存并开启/s);
+  assert.match(html,/Codex CLI.*重新检查.*仅保存.*保存并开启/s);
   assert.match(await renderView(snapshot,'automation',{connected:false}),/打开本机看板/);
   automation.config.enabled=true;
+  assert.match(await renderView(snapshot,'automation',{automation}),/暂停只影响这份计划.*撤销单独授予/s);
   automation.issues=['messages','interviews'].map(scope=>({platform:'boss',scope,reason:'请重新登录'}));
   assert.equal((await renderView(snapshot,'progress',{automation})).split('请重新登录').length,2);
+});
+
+test('登录状态可单独复查，保留尚未提交的计划草稿',async()=>{
+  const {window}=loadBoard({});
+  const panel=window.JobTrailAutomation;
+  const state={...panel.data(),form:{mode:'review'}};
+  let loggedIn=false;
+  window.JobTrailProfileRequest=async(data,path)=>{
+    assert.equal(data,null);
+    assert.equal(path,'/automation/codex');
+    return {status:loggedIn?'ready':'signed_out'};
+  };
+  await panel.methods.checkLogin.call(state);
+  assert.equal(state.login.status,'signed_out');
+  assert.equal(panel.computed.loginReady.call(state),false);
+  loggedIn=true;
+  await panel.methods.checkLogin.call(state);
+  assert.equal(panel.computed.loginReady.call(state),true);
+  window.JobTrailProfileRequest=async()=>{throw new Error('offline');};
+  await panel.methods.checkLogin.call(state);
+  assert.equal(state.login.status,'unknown');
+  assert.equal(panel.computed.loginReady.call(state),false);
+  assert.equal(state.form.mode,'review');
 });
 
 test('计划预览按开始和结束分钟计算执行次数，明确展示本次启用的发送范围',async()=>{

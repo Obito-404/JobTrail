@@ -103,6 +103,9 @@
 .auto-scope h3 { font-size:14px; font-weight:620; }
 .auto-scope p { margin-top:4px; font-size:14px; }
 .auto-commit .auto-hint,.auto-usage p { margin-top:7px; line-height:1.65; }
+.auto-auth { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline; }
+.auto-auth .profile-link { white-space:nowrap; }
+.auto-platforms small { overflow-wrap:anywhere; }
 .auto-commit .auto-buttons { margin-top:20px; gap:10px; }
 .auto-commit .button { min-height:44px; }
 .auto-commit .primary { flex:1; }

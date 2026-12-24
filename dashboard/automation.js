@@ -88,10 +88,13 @@
     props: ['info','connected','active','loadError'],
     emits: ['updated','navigate','refresh','draft'],
     data() {
-      return { form:null, pane:'plan', panes, openRunId:null, showAllRuns:false, previewRuns, intervalsDirty:false, busy:false, error:'', notice:'', original:'', revision:null, accountKey:'', states, names, modes };
+      return { form:null, pane:'plan', panes, openRunId:null, showAllRuns:false, previewRuns, intervalsDirty:false, busy:false, error:'', notice:'', original:'', revision:null, accountKey:'', states, names, modes,
+        login:null, checkingLogin:false };
     },
     computed: {
       enabled() { return this.info?.config.enabled; },
+      loginReady() { return !this.checkingLogin && this.login?.status==='ready'; },
+      checkVisible() { return this.active && this.connected && this.pane==='plan'; },
       latest() { return this.info?.runs[0]; },
       running() { return this.latest?.status==='running'; },
       currentMode() { return modes.find(m=>m.id===this.form.mode) ?? modes.at(-1); },
@@ -126,7 +129,6 @@
       },
       missing() {
         const list = this.form.jobs.enabled ? [...this.info.missing] : [];
-        if (!this.info.cliAvailable) list.push('本机 Codex CLI');
         for (const item of this.info.choices) {
           if (!item.label && this.form.platforms.includes(item.id)) list.push(item.name + '账号');
         }
@@ -138,7 +140,9 @@
         return '下次 ' + date(next.at) + ' · ' + tasks(next.tasks);
       },
     },
+    mounted() { if (this.checkVisible) this.checkLogin(); },
     watch: {
+      checkVisible(visible) { if (visible) this.checkLogin(); },
       'form.platforms': {deep:true,handler(ids){ if (ids && !ids.includes('boss')) this.form.jobs.greet=false; }},
       info: { immediate:true, handler(value,previous) {
         if (!value) return;
@@ -157,6 +161,15 @@
     },
     methods: {
       date, tasks,
+      async checkLogin() {
+        if (this.checkingLogin) return;
+        this.checkingLogin=true;
+        try {
+          this.login=await window.JobTrailProfileRequest(null,'/automation/codex');
+        } catch {
+          this.login={status:'unknown',message:'暂时无法检查 Codex CLI，请重试。'};
+        } finally { this.checkingLogin=false; }
+      },
       showHistory() {
         this.pane='runs';
         this.openRunId=this.latest?.id ?? null;
@@ -228,7 +241,7 @@
           const data = await window.JobTrailProfileRequest(input, '/automation');
           this.reset(data);
           this.$emit('updated', data);
-          this.notice = mode === 'pause' ? '已暂停，保留原计划。' : data.config.enabled ? '已保存，按新计划运行。' : '计划已保存，尚未开启。';
+          this.notice = mode === 'pause' ? '已暂停并保留计划设置。' : data.config.enabled ? '已保存，按新计划运行。' : '计划已保存，尚未开启。';
         } catch (e) { this.error = e.message; }
         finally { this.busy=false; }
       },
@@ -250,6 +263,7 @@
             <button v-if="pane!=='runs'" class="profile-link" @click="showHistory">查看日志</button>
           </p>
           <p v-else-if="info">{{ next }}</p>
+          <p v-if="enabled || info?.revision" class="auto-hint">暂停只影响这份计划。要完全停发，请让助手同时撤销单独授予的代投、回复和跟进权限。</p>
         </div>
         <div v-if="info" class="auto-nav" role="group" aria-label="自动求职页面">
           <button v-for="item in panes" :key="item.id" type="button" :aria-pressed="pane===item.id" @click="pane=item.id">
@@ -339,7 +353,7 @@
                 <span id="auto-platform-label">求职平台</span>
                 <div class="auto-platforms" role="group" aria-labelledby="auto-platform-label">
                   <label v-for="p in info.choices" :key="p.id" :title="p.label || '账号待核对'">
-                    <input type="checkbox" v-model="form.platforms" :value="p.id">{{ p.name }}<small v-if="!p.label">待核对</small><small v-else-if="info.changed.includes(p.id)">现为 {{ p.label }}</small>
+                    <input type="checkbox" v-model="form.platforms" :value="p.id">{{ p.name }}<small v-if="!p.label">待核对</small><small v-else-if="info.changed.includes(p.id)">现为 {{ p.label }}</small><small v-else>{{ p.label }}</small>
                   </label>
                   <span v-if="!info.choices.length" class="auto-tip">请先在求职偏好中选择平台。</span>
                 </div>
@@ -447,12 +461,16 @@
               <p v-else>只同步和保存，不会发送简历或消息。</p>
             </div>
             <label v-if="info.supportsLogin" class="auto-login"><input type="checkbox" v-model="form.startAtLogin">登录系统后自动恢复</label>
-            <p class="auto-hint">可关闭看板，请保持电脑唤醒。运行会使用 Codex 额度。<template v-if="!form.startAtLogin">重启后需打开一次看板。</template></p>
+            <p class="auto-hint">可关闭看板，请保持电脑唤醒。<template v-if="!form.startAtLogin">重启后需打开一次看板。</template>后台使用本机 Codex CLI 当前账号的额度。</p>
+            <div class="auto-auth auto-hint">
+              <span role="status" :class="{'auto-warning':login && !checkingLogin && !loginReady}">{{checkingLogin || !login ? '正在检查 Codex CLI 登录状态…' : login.message}}</span>
+              <button type="button" class="profile-link" :disabled="checkingLogin || busy" @click="checkLogin">重新检查</button>
+            </div>
             <p v-if="planProblem || missing.length" class="auto-tip" role="status">{{planProblem || '开启前请补充或核对'+missing.join('、')+'。'}}</p>
             <p v-if="error || notice" role="status" class="status-line" :class="{error:!!error}">{{ error || notice }}</p>
             <div class="auto-buttons">
               <button type="button" v-if="!enabled" class="button" :disabled="!!planProblem" @click="save('draft')">仅保存</button>
-              <button type="button" class="button primary" :disabled="!!planProblem || missing.length>0 || (enabled && !dirty && !info.changed.length)" @click="save('enable')">{{ enabled ? '保存更改' : '保存并开启' }}</button>
+              <button type="button" class="button primary" :disabled="!loginReady || !!planProblem || missing.length>0 || (enabled && !dirty && !info.changed.length)" @click="save('enable')">{{ enabled ? '保存更改' : '保存并开启' }}</button>
             </div>
           </aside>
         </fieldset>

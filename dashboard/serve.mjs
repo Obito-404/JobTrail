@@ -14,6 +14,7 @@ import { layoutResume, exportResumePdf } from './resume-layout.mjs';
 import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
 import { createMapService, MapError } from './map-service.mjs';
 import { activityRequest, automationRequest, startAutomation } from './automation-service.mjs';
+import { checkPlanLogin, codexLoginStatus } from '../.agents/skills/jobtrail/scripts/scheduler/executor.mjs';
 import { readChatDirectory, readPendingChat, updatePendingChat } from './chat-service.mjs';
 import {
   currentAttachment, previewPreferences, ProfileError, readCurrentResumePdfText, readDashboardProfile, readVersion,
@@ -108,7 +109,9 @@ function json(res, body, status = 200) {
   res.end(JSON.stringify(body));
 }
 
-export function createDashboardServer(directory, { execute } = {}) {
+export function createDashboardServer(directory, { execute, checkLogin } = {}) {
+  // Only the built-in worker needs a local Codex login. Demo and tests use an injected executor.
+  const check = checkLogin ?? (execute ? () => ({status:'ready',message:'演示模式，不执行后台任务'}) : codexLoginStatus);
   const map = createMapService(directory);
   let places = new Map();
 
@@ -233,6 +236,7 @@ export function createDashboardServer(directory, { execute } = {}) {
           return json(res, { error: '请从本机看板打开档案。' }, 403);
         }
         if (req.method === 'GET' && path === '/api/profile/automation') return json(res, automationRequest(directory));
+        if (req.method === 'GET' && path === '/api/profile/automation/codex') return json(res, await check());
         if (req.method === 'GET' && path === '/api/profile/automation/activity') return json(res,activityRequest(directory,url.searchParams));
         if (req.method === 'GET' && path === '/api/profile/preferences') {
           const {resume,history,...preferences}=readDashboardProfile(directory);
@@ -262,6 +266,7 @@ export function createDashboardServer(directory, { execute } = {}) {
           const input = await jsonBody(req, 512 * 1024);
           if (path === '/api/profile/automation') {
             try {
+              await checkPlanLogin(input, check);
               const info = automationRequest(directory, input);
               if (!Object.hasOwn(input,'intervals')) server.emit('plan-saved', input);
               return json(res, info);

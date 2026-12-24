@@ -1,4 +1,4 @@
 interface:
   display_name: "JobTrail"
   short_description: "自动检查求职环境，按偏好找岗位，管理投递、来信和面试。"
-  default_prompt: "打开 $jobtrail，检查求职环境，缺少依赖时先问我再安装。"
+  default_prompt: "打开 $jobtrail，先检查本机环境，缺少组件时先问我。就绪后核对四个平台的登录状态，先不投递或发消息。"

@@ -10,7 +10,7 @@ const skill = '.agents/skills/jobtrail';
 const tracked = execFileSync('git', ['ls-files','-z','--',skill,'dashboard','docs/images'],
   { cwd: root, encoding: 'utf8' }).split('\0');
 const allowed = [
-  /^\.agents\/skills\/jobtrail\/(?:SKILL\.md|agents\/openai\.yaml|references\/[\w-]+\.md|scripts\/(?:[\w-]+\/)*[\w-]+\.mjs)$/,
+  /^\.agents\/skills\/jobtrail\/(?:(?:SKILL|README)\.md|agents\/openai\.yaml|references\/[\w-]+\.md|scripts\/(?:[\w-]+\/)*[\w-]+\.mjs)$/,
   /^dashboard\/(?:[\w-]+\.(?:js|mjs|css)|index\.template\.html|package(?:-lock)?\.json|\.gitignore)$/,
   /^dashboard\/assets\/[\w/-]+\.(?:js|css|svg|woff|txt)$/,
   /^docs\/images\/(?:dashboard|jobs|progress|interviews|review|automation|automation-logs|preferences|resume)\.png$/,
@@ -22,7 +22,7 @@ const files = new Set([
     .map(name => skill + '/scripts/' + name),
   ...tracked.filter(path => allowed.some(rule => rule.test(path))),
 ]);
-if (!files.has(skill + '/scripts/jobs.mjs') || !files.has('dashboard/package-lock.json')) {
+if (!files.has(skill + '/README.md') || !files.has(skill + '/scripts/jobs.mjs') || !files.has('dashboard/package-lock.json')) {
   throw new Error('请使用完整的 JobTrail Git 工作区打包。');
 }
 const entries = {};

@@ -128,6 +128,10 @@ async function main() {
 
   if (writers.has(command) && !values.input) throw new Error('写入命令需要 --input 指定 UTF-8 JSON 文件');
   const input = values.input ? jsonInput(values.input) : {};
+  if (command === 'automation-save' && values.start) {
+    const { checkPlanLogin } = await import('./scheduler/executor.mjs');
+    await checkPlanLogin(input);
+  }
   const savingReport = ['search-report', 'apply-report'].includes(command) && Object.hasOwn(input ?? {}, 'roundId');
   const writing = writers.has(command) || savingReport;
   const { DatabaseSync } = await import('node:sqlite');
