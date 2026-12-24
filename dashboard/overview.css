@@ -5,6 +5,34 @@
 .monogram {display:grid;place-items:center;width:42px;height:42px;border-radius:12px;font-size:16px;font-weight:620;color:var(--channel,var(--accent));background:color-mix(in srgb,var(--channel,var(--accent)) 11%,white)}
 .today-dot {width:6px;height:6px;border-radius:50%;background:#ed7841;position:absolute;right:-4px;top:calc(50% - 10px)}
 .profile-entry, .job-tools {display:flex;align-items:center;gap:9px}
+.lifecycle-strip {
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:14px;
+  margin-bottom:var(--gap);
+  padding:8px;
+}
+.lifecycle-strip button {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:14px clamp(12px,1.8vw,25px);
+  border-radius:9px;
+  color:var(--muted);
+  font-size:14px;
+}
+.lifecycle-strip strong {font:650 23px var(--font-display);color:var(--ink);font-variant-numeric:tabular-nums}
+.lifecycle-strip button:hover {background:var(--raised)}
+.lifecycle-strip button:first-child {background:var(--tint)}
+.lifecycle-strip button:first-child, .lifecycle-strip button:first-child strong {color:var(--accent)}
+.selection-fit summary {cursor:pointer;font-size:13px;color:var(--accent)}
+@media(max-width:800px){
+  .lifecycle-strip {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .lifecycle-strip button {padding:10px;font-size:13px}
+  .lifecycle-strip strong {font-size:18px}
+}
 .profile-entry {gap:5px;color:#4e5c74;white-space:nowrap;min-height:40px;font-size:14px}
 .profile-entry:hover, .profile-entry[aria-pressed=true] {color:var(--accent)}
 .refresh .icon {width:16px;height:16px}

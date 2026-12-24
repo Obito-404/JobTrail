@@ -1421,6 +1421,45 @@ test('旧版单一投递关联能补充来源，面试来信只标记当前平�
   assert.equal(listHistory(db,null,null,[]).length,2);
 });
 
+test('机会池与看板共用生命周期，允许缺项、只开聊、回执和澄清分别处理', async t => {
+  const {db,directory,cv} = automationFixture(t);
+  const post = await dashboardPost(t,directory);
+  savePreferences(db,{schedule:{accepted:['double_weekend']},allowReviewCategories:['作息']});
+  saveJobs(db,[listing]);
+  const current = () => readSnapshot(directory).workplaceJobs[0].lifecycle;
+  const pool = () => roundReport(directory,'opportunities',{});
+  assert.equal(current().phase,'assess');
+  saveMatches(db,[{platform:'boss',id:listing.id,resumeId:cv.id,level:'high',role:'开发',
+    strengths:['知识库'],reason:'有落地经验',advice:'优先'}]);
+  assert.equal(current().phase,'ready');
+  assert.equal(pool().counts.ready,1);
+  syncHistory(db,[{...history,kind:'contact',initiatedByUser:true}]);
+  assert.equal(current().phase,'chat');
+  assert.equal(pool().counts.chat,1);
+  const submit = {...thread,kind:'apply',authorization:'selected',resumeId:cv.id,
+    onlineResumeVersion:'v1',unsentEvidence:'原会话内没有发送简历，岗位页显示可投递'};
+  assert.throws(()=>reserveAction(db,{...submit,unsentEvidence:undefined}),/核对简历发送记录/);
+  const attempt = reserveAction(db,submit);
+  assert.equal(current().phase,'pending');
+  assert.equal(pool().total,0);
+  assert.equal(reserveAction(db,submit).proceed,false);
+  finishAction(db,{id:attempt.id,status:'verified',evidence:'投递成功',eventAt:ago(1)});
+  assert.equal(current().group,'records');
+  const checkedAt = new Date(Date.now()+1000).toISOString();
+  saveJobProgress(db,[{...saved,stage:'rejected',checkedAt,evidence:'本岗位不合适'}]);
+  assert.equal(current().group,'ended');
+  const row = readSnapshot(directory).records[0];
+  const mark = {action:'clarify',key:row.key,stageAt:row.stageAt,messageKey:row.messageKey,clarifying:true};
+  const updated = await post('record',mark);
+  assert.equal(updated.workplaceJobs[0].lifecycle.phase,'clarify');
+  assert.equal(updated.records[0].stageProof,'本岗位不合适');
+  assert.equal(pool().total,0);
+  saveJobProgress(db,[{...saved,stage:'talking',checkedAt:new Date(Date.now()+2000).toISOString()}]);
+  assert.equal(current().phase,'talking');
+  await post('record',mark,409);
+  assert.equal(listHistory(db,null,null,[]).length,2);
+});
+
 test('手动登记已有投递不会覆盖凭据或重复登记，结束沟通后新来信恢复待办', async t => {
   const {db,directory} = fixture(t);
   const post = await dashboardPost(t,directory);
@@ -1436,6 +1475,7 @@ test('手动登记已有投递不会覆盖凭据或重复登记，结束沟通�
   const row = added.records.find(r=>r.hasThread);
   const end = {key:row.key,action:'archive',archived:true,messageKey:row.messageKey};
   const archived = await post('record',end);
+  assert.equal(archived.workplaceJobs.find(job=>job.id===listing.id).lifecycle.group,'ended');
   assert.equal(archived.records.find(r=>r.key===row.key).currentStage,'archived');
   assert.equal(archived.records.filter(r=>r.currentStage==='archived').length,1);
   await post('record',{...end,archived:false});
@@ -1443,6 +1483,7 @@ test('手动登记已有投递不会覆盖凭据或重复登记，结束沟通�
   await post('record',end);
   saveMessages(db,[{...thread,id:'hr',direction:'incoming',sentAt:ago(1),text:'可以约个时间吗'}]);
   assert.equal(rows(db).find(r=>r.jobId==='job').needsReply,true);
+  assert.equal(readSnapshot(directory).workplaceJobs.find(job=>job.id===listing.id).lifecycle.phase,'reply');
   await post('record',end,409);
   assert.equal(listHistory(db,null,null,[]).length,2);
 });

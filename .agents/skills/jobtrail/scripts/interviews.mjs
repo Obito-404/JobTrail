@@ -13,9 +13,9 @@ export const interviewEnded = status => skipCompany(status) || ['onboarded','can
 
 // Legacy entries have a single target. Keep it readable without migrating the database at startup.
 export const interviewTargets = entry => entry?.targets ?? (entry?.target ? [entry.target] : []);
-export const interviewGroup = status => interviewEnded(status) || status === 'needs_review' ? 'done'
+export const interviewGroup = status => interviewEnded(status) ? 'done'
   : ['offer','accepted'].includes(status) ? 'offer'
-  : ['passed','awaiting_result'].includes(status) ? 'waiting' : 'upcoming';
+  : ['passed','awaiting_result','needs_review'].includes(status) ? 'waiting' : 'upcoming';
 
 export function readInterviews(db) {
   return setting(db, 'interviews', []).map(entry => {

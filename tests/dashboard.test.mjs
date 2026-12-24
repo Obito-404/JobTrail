@@ -377,7 +377,7 @@ test('首页按平台和结果下钻，找岗位按搜岗日期保留历史筛�
   const { component } = loadBoard(snapshot);
   const context = { snapshot, chooseView(view, scope) { this.view=view; this.jobScope=scope; } };
   component.methods.openDailyJobs.call(context,'boss','excluded');
-  assert.equal(context.view,'jobs');
+  assert.equal(context.view,'catalog');
   assert.equal(context.jobScope,'excluded');
   assert.equal(context.jobContext.platform,'boss');
   assert.equal(context.jobContext.dateFrom,today);
@@ -546,13 +546,13 @@ test('主导航按求职顺序排列，进入面试的投递移出沟通队列�
   snapshot.interviews=[{...linked,id:'meeting',recordKeys:['one'],status:'scheduled',rounds:[{date:null}]}];
   snapshot.effectiveness.funnel={sent:2,replies:1,interviews:1,offers:0,onboarded:0};
   const {component,window}=loadBoard(snapshot);
-  assert.deepEqual(Object.values(component.data().navigation),['今天','找岗位','投递与沟通','面试','复盘','自动求职']);
+  assert.deepEqual(Object.values(component.data().navigation),['今天','机会池','投递与沟通','面试与 Offer','已结束','复盘']);
   const board=component.data();
   board.filters.stage='meeting_upcoming';
   assert.deepEqual(Array.from(component.computed.rows.call(board),r=>r.key),['one']);
   for(const [group,statuses] of Object.entries({
-    upcoming:['scheduled','interviewing','interview'],waiting:['passed','awaiting_result'],
-    offer:['offer','accepted'],done:['declined','interview_failed','onboarded','needs_review'],
+    upcoming:['scheduled','interviewing','interview'],waiting:['passed','awaiting_result','needs_review'],
+    offer:['offer','accepted'],done:['declined','interview_failed','onboarded'],
   })) {
     for(const status of statuses) assert.equal(window.JobTrailInterviews.statusGroup(status),group);
   }
@@ -560,12 +560,32 @@ test('主导航按求职顺序排列，进入面试的投递移出沟通队列�
   assert.match(today,/待确认.*已约公司/s);
   assert.doesNotMatch(today,/投递趋势|从投递到入职/);
   const communications=await renderView(snapshot,'records');
-  assert.match(communications,/待我回复.*等 HR 回复.*可跟进.*已归档.*待沟通公司/s);
+  assert.match(communications,/待我回复.*等 HR 回复.*可跟进.*沟通中.*待沟通公司/s);
   assert.doesNotMatch(communications,/已约公司/);
   const interviews=await renderView(snapshot,'interviews');
   assert.match(interviews,/待面试.*等结果.*Offer.*已结束.*已约公司/s);
   assert.doesNotMatch(interviews,/待沟通公司/);
   assert.match(await renderView(snapshot,'analysis'),/投递与面试概况.*已投递公司.*已面试公司.*各平台投递与面试.*从投递到入职.*投递趋势/s);
+});
+
+test('历史待核实可以跨阶段，机会池和已结束按岗位互斥',async()=>{
+  const snapshot=readSnapshot(emptyDir);
+  const job={inScope:true,platform:'boss',company:'示例公司',status:'review',reviewCategories:['作息'],reasons:['作息待核实']};
+  snapshot.workplaceJobs=[
+    ['jobs','chat','已开聊'],['records','sent','等 HR 回复'],['interviews','scheduled','已约面试'],['ended','rejected','对方拒绝'],
+  ].map(([group,phase,label])=>({...job,id:phase,title:phase+'岗位',lifecycle:{group,phase,label}}));
+  snapshot.savedJobs=snapshot.workplaceJobs.length;
+  const pool=await renderView(snapshot,'jobs');
+  assert.match(pool,/全部机会.*chat岗位/s);
+  assert.doesNotMatch(pool,/sent岗位|scheduled岗位|rejected岗位/);
+  const ended=await renderView(snapshot,'ended');
+  assert.match(ended,/对方拒绝.*rejected岗位/s);
+  assert.doesNotMatch(ended,/sent岗位|scheduled岗位|chat岗位/);
+  const history=await renderView(snapshot,'catalog',{jobScope:'review'});
+  for(const item of snapshot.workplaceJobs){
+    assert.ok(history.includes(item.title));
+    assert.ok(history.includes('当前进度 · '+item.lifecycle.label));
+  }
 });
 
 test('今日待办、找岗位与地图展示相同收藏，未跟踪和待核实状态分开呈现', async () => {

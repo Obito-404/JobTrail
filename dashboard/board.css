@@ -259,7 +259,7 @@ dialog::backdrop { background: #14224059; backdrop-filter: blur(5px); }
   .wide-label { display: none; }
   .table-tabs { gap: 16px; }
 }
-@media (max-width: 920px) {
+@media (max-width: 1020px) {
   .shell { width: calc(100% - 40px); }
   :root { --bar-height: 65px; }
   .header-content { grid-template-columns: 1fr auto; position: static; }

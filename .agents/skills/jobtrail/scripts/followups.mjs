@@ -69,6 +69,10 @@ export function setArchived(db, row, enabled) {
     ? { at:new Date().toISOString(), message:row.latestMessageId ?? null } : null);
 }
 
+export function setClarifying(db, row, enabled) {
+  saveSetting(db, 'clarify:' + interviewTarget(row), enabled ? row.stageCheckedAt : null);
+}
+
 export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = prefs) {
   const flags = threadSettings(db, entry);
   const messages = group?.messages ?? [];
@@ -114,6 +118,8 @@ export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = pre
     && lastFollowupAt && !newerConversation && followups.every(item => item.eventAt) && latest?.direction !== 'incoming'
     && (!outgoing || outgoing.sentAt) && (!incoming || (lastInboundAt && lastInboundAt < lastFollowupAt)));
   const currentStage = manualArchive ? 'archived' : archived ? 'unanswered' : entry.interview?.status ?? entry.stage ?? 'unknown';
+  const clarifying = currentStage === 'rejected' && !!entry.stageCheckedAt &&
+    setting(db, 'clarify:' + interviewTarget(entry), null) === entry.stageCheckedAt;
   const reason = manualArchive ? '已结束沟通' : !entry.threadId ? '缺少会话' : stopped ? '已停止跟进' : interviewExcluded ? '按面试进展跳过'
     : entry.interview ? '已进入面试流程，停止投递跟进' : archived ? '跟进后长期未回复，已归档'
     : blocked ? '已设为不再推荐'
@@ -127,7 +133,7 @@ export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = pre
     : days < prefs.followupDays ? '未到跟进时间'
     : !latest ? '会话待核实' : null;
   return {
-    currentStage, lastInboundAt, lastOutboundAt, lastSyncAt, followupCount: followups.length, stopped, needsReply,
+    currentStage, clarifying, lastInboundAt, lastOutboundAt, lastSyncAt, followupCount: followups.length, stopped, needsReply,
     latestMessageId: latest?.id ?? null, readWithoutReply, daysSinceOutbound: days,
     followupReady: !reason, followupReason: reason, pendingMessage: pending, blocked, companyMode: mode, interviewExcluded,
   };

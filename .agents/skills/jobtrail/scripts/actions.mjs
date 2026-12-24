@@ -11,6 +11,7 @@ import { listProgress } from './history.mjs';
 import { greetingVariant } from './greetings.mjs';
 import { applicationDecision, observationAssessment } from './review-reasons.mjs';
 import { latestSearchObservation } from './round-reports.mjs';
+import { canApplyAfterChat } from './lifecycle.mjs';
 import { authorizeRun } from './automation.mjs';
 import { requireStep } from './scheduler/limits.mjs';
 import { readPlan, readState } from './scheduler/state.mjs';
@@ -89,9 +90,13 @@ export function reserveAction(db, input, runId) {
         recordActivity(db,runId,'duplicate',action.platform);
         return { ...unresolved, proceed:false };
       }
-      if (runId && listPipeline(db,action.platform,action.account,[target],{includeUnlinked:true})
-        .some(row=>row.applied || row.contacted || row.resumeSent || row.hasConversation || row.interview || row.stage)) {
-        throw new Error('该岗位已有投递、沟通或进展，跳过自动发送');
+      if (runId || kind === 'apply') {
+        const rows = listPipeline(db,action.platform,action.account,[target],{includeUnlinked:true});
+        if (kind === 'apply' && rows.length === 1 && canApplyAfterChat(rows[0],input.unsentEvidence)) {
+          action.unsentEvidence = input.unsentEvidence.trim();
+        } else if (input.unsentEvidence != null || rows.some(row=>row.applied || row.contacted || row.resumeSent || row.hasConversation || row.interview || row.stage)) {
+          throw new Error('该岗位已有投递、沟通或进展，请先核对简历发送记录');
+        }
       }
     }
     if (kind === 'message') {
@@ -164,6 +169,7 @@ export function reserveAction(db, input, runId) {
       if (!row) throw new Error('先保存平台上确认的岗位详情');
       action.job = JSON.parse(row.body);
       const { preferences, context, model, decision } = checkTarget(db, action.job, input.override);
+      if (action.unsentEvidence && model?.status !== 'matched') throw new Error('先核实已开聊岗位与简历匹配');
       if (decision.reviewAllowed) action.acceptedReviewCategories = decision.reviewCategories;
       action.resumeId = requiredString(input.resumeId, '实际使用的简历版本 ID');
       const resumeRow = currentResumeRow(db);

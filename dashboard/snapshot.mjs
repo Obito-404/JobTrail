@@ -8,6 +8,8 @@ import { chatKey } from '../.agents/skills/jobtrail/scripts/messages.mjs';
 import { workplacePlaces } from '../.agents/skills/jobtrail/scripts/locations.mjs';
 import { buildInsights, selectJobs } from '../.agents/skills/jobtrail/scripts/insights.mjs';
 import { dailyJobDetails, dailyRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
+import { buildLifecycle } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
+import { activeAccounts } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
 import {
   currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
@@ -116,7 +118,8 @@ function buildSnapshot(db) {
   const savedJobs = listJobs(db, undefined, {}, []);
   const jobs = new Map(savedJobs.map(job => [jobKey(job.platform, job.id), job]));
   const history = new Map(listHistory(db, undefined, undefined, []).map(event => [event.id, event]));
-  const pipeline = listPipeline(db, undefined, undefined, [], {});
+  const pipeline = listPipeline(db, undefined, undefined, [], { includeUnlinked:true })
+    .filter(row => !row.messageOnly || jobs.has(jobKey(row.platform,row.jobId)));
   const now = new Date();
   const prefs = effectivePrefs(db);
   const selection = selectJobs(savedJobs, pipeline, prefs, now);
@@ -139,7 +142,7 @@ function buildSnapshot(db) {
       lastSyncAt: entry.lastSyncAt, sentAt: entry.lastOutboundAt, hasDetail: Boolean(job?.description),
       availability: job?.availability?.status ?? 'unknown', availabilityAt: job?.availability?.checkedAt,
       detailAt: job?.detailCheckedAt, companyMode: entry.companyMode, interviewExcluded: entry.interviewExcluded,
-      interview: entry.interview, currentStage: entry.currentStage,
+      interview: entry.interview, currentStage: entry.currentStage, clarifying: entry.clarifying,
       distanceKm: job?.screen.distanceKm ?? null, salary: job?.salaryLabel ?? null,
       matchStale: job?.matchStale, match: !match || job.matchStale ? null : {
         level: match.level, reason: proof(match.reason), advice: proof(match.advice),
@@ -228,28 +231,31 @@ function buildSnapshot(db) {
   }
 
   const platformStats = summarizePlatforms(savedJobs, records, events, latest);
-  const byListing = new Map();
   const relatedRecords = new Map();
   for (const row of records) {
     if (!row.listingId) continue;
     const id = jobKey(row.platform,row.listingId);
-    if (!byListing.has(id)) byListing.set(id,row.key);
     const related = relatedRecords.get(id) ?? [];
     related.push(row);
     relatedRecords.set(id, related);
   }
   const sources = { history: [...history.values()], actions, pipeline, jobs: savedJobs };
+  const details = dailyJobDetails(db, sources);
+  const { byListing: lifecycle, byRecord } = buildLifecycle(sources, details, prefs, activeAccounts(db));
+  for (const record of records) {
+    const state = byRecord.get(pipeline[record.id]);
+    if (state) record.lifecycle = { group:state.group, phase:state.phase, label:state.label };
+  }
   const workplaceJobs = selection.map(row => {
     const id = jobKey(row.job.platform, row.job.id);
-    const related = relatedRecords.get(id) ?? [];
-    return { ...jobCard(row), places: workplacePlaces(row.job), recordKey: byListing.get(id) ?? null,
-      applicationState: related.some(item => item.applied) ? 'applied'
-        : related.some(item => item.resumeSent) ? 'resumeSent' : related.some(item => item.contacted) ? 'contactOnly' : null,
+    const { state, row: entry } = lifecycle.get(id);
+    return { ...jobCard(row), places: workplacePlaces(row.job), lifecycle:{...state,reason:proof(state.reason)},
+      recordKey:entry ? recordKey(entry) : null,
+      applicationState: entry?.applied ? 'applied' : entry?.resumeSent ? 'resumeSent' : entry?.contacted ? 'contactOnly' : null,
       searchHistory: [], applicationHistory: [] };
   });
   const cards = new Map(workplaceJobs.map(job => [jobKey(job.platform, job.id), job]));
   const activityJobs = [];
-  const details = dailyJobDetails(db, sources);
   function activityCard(row, record) {
     const id = row.id ?? 'activity-' + createHash('sha256').update(row.identity).digest('hex');
     const key = jobKey(row.platform, id);

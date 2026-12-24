@@ -21,6 +21,7 @@ import { saveFavorite, saveMatches } from './listings.mjs';
 import { saveThreadSettings } from './followups.mjs';
 import { repairPlan, recordSync } from './repair.mjs';
 import { insights, previewSelection } from './insights.mjs';
+import { listOpportunities } from './lifecycle.mjs';
 import { searchReport } from './search-report.mjs';
 import { saveSearchBatch } from './search-batch.mjs';
 import { applyReport } from './apply-report.mjs';
@@ -36,7 +37,7 @@ const writers = new Set([
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
 const readers = new Set(['profile', 'automation', 'intervals','run-log', 'review-item', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
-  'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'prefs-preview', 'resume-versions',
+  'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'opportunities', 'prefs-preview', 'resume-versions',
   'chats', 'greeting-draft', 'resume-text', 'search-report', 'apply-report', 'interviews']);
 
 function jsonInput(file) {
@@ -269,6 +270,12 @@ async function main() {
       case 'jobs-save': return saveJobs(db, input);
       case 'search-batch': return saveSearchBatch(db, input,runId);
       case 'jobs': return listJobs(db, platform, input, values.job ?? []);
+      case 'opportunities': {
+        if (context && (context.run.reviewId || !context.scope.tasks.includes('jobs') || !context.scope.platforms.length || input.override ||
+            selected.some(id => !context.scope.platforms.includes(id)))) throw new Error('请按本轮找岗范围读取机会池');
+        db?.exec('BEGIN');
+        return listOpportunities(db, selected.length ? selected : context?.scope.platforms ?? [], input);
+      }
       case 'reserve': return await reserveForExecution(db,input,runId);
       case 'finish': return finishAction(db, input);
       case 'history-save': return syncHistory(db, input);

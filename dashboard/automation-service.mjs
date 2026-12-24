@@ -34,12 +34,12 @@ export function automationRequest(directory, input) {
 
 // Production launches an independent worker. Tests may supply a local executor
 // to exercise the same claim and finish logic without starting a subprocess.
-export function startAutomation(server, directory, execute) {
+export function startAutomation(server, directory, execute, watchPlan = true) {
   if (execute) {
     server.on('plan-saved', () => runDue(directory, execute).catch(() => {}));
     return;
   }
-  server.once('listening', () => {
+  if (watchPlan) server.once('listening', () => {
     const check = () => {
       try { launchWorker(directory); }
       catch { console.error('无法检查自动求职后台状态，将稍后重试。'); }

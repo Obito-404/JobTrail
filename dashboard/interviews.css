@@ -51,7 +51,7 @@ input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--blue);mi
 .titlebar{justify-content:space-between;gap:14px;padding:32px 0 17px}
 .titlebar small{font-size:15px;font-weight:450;margin-left:22px;color:var(--muted);letter-spacing:0}
 .tools{gap:12px}.tools .search{width:238px}.tools .primary .glyph{stroke-width:2.2}
-.tabs{gap:32px;margin:0 0 18px;border-bottom:1px solid #dbe2ee}
+.tabs{gap:0 22px;flex-wrap:wrap;margin:0 0 18px;border-bottom:1px solid #dbe2ee}
 .tabs button{color:#5a687f;gap:8px;position:relative;height:49px;font-size:15px;font-weight:550}
 .tabs button span{font-size:13px;color:#68758a;background:#e8edf6;border-radius:6px;line-height:21px;padding-inline:7px}
 .tabs button[aria-pressed=true],.tabs button:hover{color:var(--blue)}

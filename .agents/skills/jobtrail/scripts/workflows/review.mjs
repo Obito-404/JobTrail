@@ -3,6 +3,7 @@ import { choice, requiredString, saveSetting, setting, transaction } from '../co
 import { readProfile } from '../profile.mjs';
 import { listJobs } from '../listings.mjs';
 import { listPipeline } from '../progress.mjs';
+import { canApplyAfterChat } from '../lifecycle.mjs';
 import { readPlan, readState } from '../scheduler/state.mjs';
 import { recordActivity } from '../scheduler/activity.mjs';
 
@@ -25,12 +26,18 @@ function target(db,plan,item) {
   const resumeId = profile.resumes[0]?.id ?? null;
   const isJob = jobDecision(kind);
   const job = jobId && listJobs(db,platform,{},[jobId])[0];
-  const rows = listPipeline(db,platform,account,jobId?[jobId]:[],{thread:threadId,includeUnlinked:true});
+  const rows = listPipeline(db,platform,account,jobId?[jobId]:[],{thread:isJob ? undefined : threadId,includeUnlinked:true});
   let operation = '';
   if (isJob) {
+    const afterChat = kind==='apply' && rows.length===1 && canApplyAfterChat(rows[0],item.unsentEvidence);
     if (!job?.applicationCheck.allowed || !job.match || job.matchStale || !resumeId ||
-        (kind==='greet' && platform!=='boss') || rows.some(r=>r.applied || r.resumeSent || r.contacted || r.hasConversation || r.stage)) {
+        (kind==='greet' && platform!=='boss') || (item.unsentEvidence && !afterChat) ||
+        (!afterChat && rows.some(r=>r.applied || r.resumeSent || r.contacted || r.hasConversation || r.stage || r.interview))) {
       throw new Error('岗位不再适合投递，请重新核对');
+    }
+    if (afterChat) {
+      if (!['medium','high'].includes(job.match.level)) throw new Error('先核实已开聊岗位与简历匹配');
+      operation = JSON.stringify([rows[0].threadId,rows[0].latestMessageId,rows[0].stage]);
     }
   } else {
     const row = rows[0];
@@ -59,6 +66,7 @@ export function saveReview(db, input, runId) {
       text:kind==='apply'?'':requiredString(input.text,'待确认文案'),
       reason:requiredString(input.reason,'建议理由'), expires:new Date(Date.now()+86_400_000).toISOString() };
     if (item.text.length>1500 || item.reason.length>500) throw new Error('请精简文案和建议理由');
+    if (kind==='apply' && input.unsentEvidence != null) item.unsentEvidence=requiredString(input.unsentEvidence,'尚未投递的依据');
     Object.assign(item,target(db,plan,item));
     const items = pendingReviews(db,plan);
     const old = items.find(r=>key(r)===key(item));

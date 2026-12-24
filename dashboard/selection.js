@@ -5,7 +5,8 @@
   const applicationLabels = { applied: '已投递', resumeSent: '已发简历', contactOnly: '仅沟通',
     pending: '提交待核实', failed: '投递失败', skipped: '已跳过', already: '此前已处理', unprocessed: '计划内未处理' };
   const levels = { high: '高度匹配', medium: '部分匹配', low: '匹配度低', review: '匹配待核实' };
-  const filters = () => ({ query: '', city:'', platform: '', untracked: false, nearest: false,
+  const poolTabs = {pool:'全部机会', ready:'可投递', chat:'已开聊', verify:'核对记录', assess:'待评估'};
+  const filters = () => ({ favoriteOnly:false, endReason:'', query: '', city:'', platform: '', untracked: false, nearest: false,
     dateFrom: '', dateTo: '', dateSource: 'search', applicationFilter: '', reviewCategory: '', reviewDisposition: '', exclusionCategory: '', page: 1 });
   const sent = status => ['applied', 'resumeSent'].includes(status);
   const pending = status => ['pending', 'failed', 'unprocessed'].includes(status);
@@ -138,14 +139,28 @@
     computed: {
       yesterday() { return priorDay(this.today); },
       dateLimited() { return Boolean(this.dateFrom || this.dateTo); },
+      pool() { return Object.hasOwn(poolTabs,this.scope); },
+      lifecycleView() { return this.pool || this.scope==='ended'; },
+      endings() {
+        const counts = new Map();
+        for (const job of this.groups.ended) {
+          const label = job.lifecycle.label;
+          counts.set(label,(counts.get(label) ?? 0)+1);
+        }
+        return [...counts].sort((a,b)=>b[1]-a[1]);
+      },
       validDateRange() { return !this.dateFrom || !this.dateTo || this.dateFrom <= this.dateTo; },
       groups() {
         const query = this.query.trim().toLowerCase();
         const items = (this.temporary ? this.jobs : datedJobs(this.jobs, this)).filter(job =>
-          (!this.city || job.city === this.city) && (!this.platform || job.platform === this.platform) && (!this.untracked || !job.tracked)
+          (!this.city || job.city === this.city) && (!this.platform || job.platform === this.platform) && (!this.untracked || !job.tracked) && (!this.favoriteOnly || job.favoriteAt)
           && (!query || [job.company, job.title, job.city].join(' ').toLowerCase().includes(query)));
         const selected = items.filter(job => this.dateLimited || job.inScope);
+        const pool = items.filter(job=>job.lifecycle?.group==='jobs');
+        const phases = Object.keys(poolTabs).slice(1).map(phase => [phase,pool.filter(job=>job.lifecycle.phase===phase)]);
         return {
+          ...Object.fromEntries(phases), pool:phases.flatMap(([,rows])=>rows),
+          ended:items.filter(job=>job.lifecycle?.group==='ended'),
           eligible: selected.filter(j => this.temporary ? j.eligible : j.initialStatus === 'eligible'),
           matched: selected.filter(j => j.assessment?.status === 'matched'),
           review: selected.filter(j => (j.assessment?.status ?? j.status) === 'review'),
@@ -159,6 +174,7 @@
       },
       tabs() {
         if (this.temporary) return results;
+        if (this.pool) return poolTabs;
         return { all: '全部岗位', matched: '符合条件', review: '待核实', excluded: '已排除',
           ...(this.groups.already.length || this.scope === 'already' ? { already: '此前已处理' } : {}),
           unassessed: '尚未评估', eligible: '通过初筛', favorites: '我的收藏', blocked: '已跳过' };
@@ -197,6 +213,7 @@
       multipleReviewReasons() { return this.reviewBreakdown.reduce((sum, row) => sum + row.count, 0) > this.groups.review.length; },
       rows() {
         const items = (this.groups[this.scope] ?? []).filter(job =>
+          (!this.endReason || job.lifecycle?.label===this.endReason) &&
           (this.scope !== 'review' || !this.reviewCategory || reviewLabels(job).includes(this.reviewCategory)) &&
           (this.scope !== 'review' || !this.reviewDisposition || (this.reviewDisposition === 'allowed') === Boolean(job.reviewAllowed)) &&
           (this.scope !== 'excluded' || !this.exclusionCategory || (job.exclusionCategory || '其他') === this.exclusionCategory));
@@ -220,7 +237,9 @@
       emptyText() {
         if (!this.validDateRange) return '开始日期应早于或等于结束日期。';
         if (this.dateLimited) return '所选日期和筛选范围内暂无记录。';
-        if (this.query || this.platform || this.city || this.untracked || this.applicationFilter || this.reviewCategory || this.reviewDisposition || this.exclusionCategory) return '没有符合筛选条件的岗位。';
+        if (this.query || this.platform || this.city || this.untracked || this.favoriteOnly || this.endReason || this.applicationFilter || this.reviewCategory || this.reviewDisposition || this.exclusionCategory) return '没有符合筛选条件的岗位。';
+        if (this.scope==='ready') return '还没有确认匹配的岗位。可先查看「待评估」或「已开聊」。';
+        if (this.scope==='ended') return '暂无已结束的岗位。';
         if (this.scope === 'favorites') return '还没有收藏。在岗位旁点「收藏」，下次就能在这里找到。';
         if (this.scope === 'blocked') return '暂无因公司偏好或面试进展而跳过的岗位。';
         if (!this.jobs.length && !this.temporary) return '还没有收录岗位。对求职助手说「按我的偏好找岗位」即可开始。';
@@ -230,6 +249,7 @@
     watch: {
       initial(scope) { this.scope = scope; this.page = 1; },
       context(value) { Object.assign(this, filters(), value, { scope: this.initial }); },
+      favoriteOnly() { this.page = 1; }, endReason() { this.page = 1; },
       city() { this.page = 1; }, query() { this.page = 1; }, platform() { this.page = 1; }, untracked() { this.page = 1; }, nearest() { this.page = 1; },
       dateFrom() { this.page = 1; }, dateTo() { this.page = 1; }, dateSource() { this.page = 1; }, applicationFilter() { this.page = 1; },
       reviewCategory() { this.page = 1; }, reviewDisposition() { this.page = 1; }, exclusionCategory() { this.page = 1; }, pageSize() { this.page = 1; },
@@ -256,23 +276,32 @@
     },
     template: `
       <section class="panel selection" aria-label="本地岗位">
-        <div class="table-tabs" aria-label="岗位范围">
+        <div v-if="temporary || pool" class="table-tabs" aria-label="岗位范围">
           <button type="button" v-for="(label,key) in tabs" :key="key"
             :aria-pressed="scope === key" @click="select(key)">{{ label }} <span>{{ groups[key].length }}</span></button>
           <button type="button" v-if="scope === 'matches'" aria-pressed="true">今日新匹配 {{ groups.matches.length }}</button>
         </div>
         <div class="selection-filters">
+          <select v-if="!temporary && !lifecycleView" :value="scope" aria-label="筛选结果" @change="select($event.target.value)">
+            <option v-for="(label,key) in tabs" :key="key" :value="key">{{label}}（{{groups[key].length}}）</option>
+            <option v-if="scope==='matches'" value="matches">今日新匹配</option>
+          </select>
+          <select v-if="scope==='ended'" v-model="endReason" aria-label="结束原因">
+            <option value="">全部结束原因</option>
+            <option v-for="[label,count] in endings" :key="label" :value="label">{{label}}（{{count}}）</option>
+          </select>
           <input class="search-field" type="search" v-model="query" aria-label="搜索本地岗位" placeholder="搜索岗位、公司或城市">
           <select v-model="platform" aria-label="筛选平台">
             <option value="">全部平台</option>
             <option v-for="(name,key) in platforms" :key="key" :value="key">{{ name }}</option>
           </select>
           <select v-model="city" aria-label="筛选城市"><option value="">全部城市</option><option v-for="c in [...new Set(jobs.map(r=>r.city).filter(Boolean))]">{{c}}</option></select>
-          <label><input type="checkbox" v-model="untracked">只看未跟踪</label>
+          <label v-if="!lifecycleView"><input type="checkbox" v-model="untracked">只看未跟踪</label>
+          <label v-if="lifecycleView"><input type="checkbox" v-model="favoriteOnly">只看收藏</label>
           <label><input type="checkbox" v-model="nearest">离家近优先</label>
           <small aria-live="polite">{{ rows.length }} 个岗位</small>
         </div>
-        <div v-if="!temporary" class="selection-filters selection-dates" aria-label="岗位日期与投递状态">
+        <div v-if="!temporary && !lifecycleView" class="selection-filters selection-dates" aria-label="岗位日期与投递状态">
           <div class="date-quick" aria-label="快速日期筛选">
             <button type="button" class="button" :aria-pressed="!dateLimited" @click="chooseDate('all')">全部日期</button>
             <button type="button" class="button" aria-label="筛选今天记录" :aria-pressed="dateFrom === today && dateTo === today" @click="chooseDate('today')">今天</button>
@@ -287,6 +316,8 @@
         <p v-if="dateLimited && dateSource === 'search'" class="result-count">按搜索批次记录展示所选日期的去重岗位，包含新收录和再次搜到的岗位。</p>
         <p v-else-if="dateLimited && dateSource === 'application'" class="result-count">按所选日期的投递记录查看岗位及操作回执。</p>
         <p v-else-if="scope === 'eligible'" class="result-count">按所选平台和可核实的硬条件初筛。岗位方向、项目经验和文字要求还需结合简历判断。</p>
+        <p v-if="!temporary && scope === 'review'" class="result-count">待核实指筛选时缺少信息，其中可能已有投递、面试或结束记录。当前进度见每个岗位的标签。</p>
+        <p v-if="!temporary && scope === 'ready' && !groups.ready.length" class="result-count">可投递需要有当前简历的匹配结论，并通过偏好检查。已开聊的岗位要先核对简历发送记录。</p>
         <p v-if="scope === 'favorites'" class="result-count">可对求职助手说「帮我看收藏里有哪些岗位适合投」。收藏不会触发投递。</p>
         <p v-if="scope === 'blocked'" class="result-count">按公司偏好或面试进展跳过的岗位。</p>
         <div v-if="scope === 'review'" class="review-reasons selection-review-reasons" role="group" aria-label="待核实投递策略">
@@ -310,7 +341,7 @@
             :aria-label="'按' + reason.label + '筛选已排除岗位'" :aria-pressed="exclusionCategory === reason.label" @click="exclusionCategory=reason.label">{{ reason.label }} <b>{{ reason.count }}</b></button>
         </div>
         <div v-if="!rows.length" class="empty">{{ emptyText }}
-          <button class="profile-link" v-if="query||platform||city||dateLimited||untracked||applicationFilter||reviewCategory||reviewDisposition||exclusionCategory" type="button" @click="clearFilters">清除筛选</button>
+          <button class="profile-link" v-if="query||platform||city||dateLimited||untracked||favoriteOnly||endReason||applicationFilter||reviewCategory||reviewDisposition||exclusionCategory" type="button" @click="clearFilters">清除筛选</button>
           <button class="profile-link" v-else-if="scope === 'favorites'" type="button" @click="select('all')">去选岗位</button>
           <button class="profile-link" v-else-if="connected && !temporary" type="button" @click="$emit('profile')">调整偏好</button>
         </div>
@@ -327,9 +358,24 @@
               <small v-if="job.workScheduleEvidence" :title="job.workScheduleEvidence">作息原文 · {{ job.workScheduleEvidence.length > 100 ? job.workScheduleEvidence.slice(0,100) + '…' : job.workScheduleEvidence }}</small>
             </div>
             <div class="selection-fit">
+              <template v-if="lifecycleView">
+                <span class="pill" :class="{talking:job.lifecycle.phase==='ready', waiting:job.lifecycle.phase==='chat'}">{{job.lifecycle.label}}</span>
+                <small v-if="job.assessment.status==='review' && pool">{{job.reviewCategories.join('、')}}待核实{{job.reviewAllowed?' · 偏好允许':''}}</small>
+                <small v-if="job.lifecycle.phase==='excluded' || job.lifecycle.phase==='verify'">{{job.lifecycle.reason || job.assessment.reason}}</small>
+                <small v-if="pool && job.fitReason">{{job.fitReason}}</small>
+                <small v-if="job.application">{{applicationName(job)}} {{job.application.date}}</small>
+                <details v-if="job.reasons?.length || job.application?.reason || job.matchGaps?.length">
+                  <summary>查看依据</summary>
+                  <small v-if="job.reasons?.length">{{job.reasons.join('、')}}</small>
+                  <small v-if="job.matchGaps?.length">{{job.matchGaps.join('、')}}</small>
+                  <small v-if="job.application?.reason">{{job.application.reason}}</small>
+                </details>
+              </template>
+              <template v-else>
               <span class="pill" :class="{ talking: temporary ? job.eligible && job.inScope : job.assessment.status === 'matched' }">{{ temporary ? results[job.status] : assessments[job.assessment.status] }}</span>
               <span v-if="job.reviewAllowed && (temporary ? job.status==='review' : job.assessment.status==='review')" class="pill talking">允许投递</span>
-              {{ job.tracked ? '已跟踪' : '未跟踪' }}
+              <span v-if="!temporary && job.lifecycle">当前进度 · {{job.lifecycle.label}}</span>
+              <template v-else>{{ job.tracked ? '已跟踪' : '未跟踪' }}</template>
               <template v-if="!temporary">
                 <small v-if="job.assessment.reason">{{ job.assessment.reason }}</small>
                 <small v-if="job.assessment.status === 'review' && job.reviewCategories?.includes('作息') && job.workScheduleReview">{{ job.workScheduleReview }}</small>
@@ -344,6 +390,7 @@
                 <small v-if="job.interviewExcluded || job.blocked || job.availability === 'closed'">{{ job.interviewExcluded ? '面试进展已跳过' : job.blocked ? '不再推荐' : '已下架' }}</small>
               </template>
               <template v-else><small v-if="job.reasons?.length">{{ job.reasons.join('、') }}</small><small v-else-if="job.match">{{ levels[job.match] }}</small></template>
+              </template>
             </div>
             <div class="selection-actions" v-if="connected">
               <button v-if="!job.activityOnly" class="button star" :aria-pressed="!!job.favoriteAt" type="button" :disabled="busy"

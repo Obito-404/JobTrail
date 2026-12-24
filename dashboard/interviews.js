@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const interview={upcoming:'待面试',waiting:'等结果',offer:'Offer',done:'已结束'};
-  const applied={reply:'待我回复',sent:'等 HR 回复',follow:'可跟进',archive:'已归档'};
+  const applied={reply:'待我回复',sent:'等 HR 回复',follow:'可跟进',talking:'沟通中',clarify:'待澄清',pending:'提交待确认',unknown:'进展待查'};
   const outcomes=['面试未通过','我已拒绝','面试已取消','邀约已过期','已入职'];
   const statusByResult={'面试未通过':'interview_failed','我已拒绝':'declined','面试已取消':'cancelled','邀约已过期':'expired','已入职':'onboarded'};
   const appointmentLabels={arranged:'平台面试安排',cancelled:'面试已取消',expired:'邀约已过期'};
@@ -41,10 +41,14 @@
   const round=d=>({date:d.date,time:d.time,mode:d.mode,place:d.place,note:d.note});
 
   const statusGroup = status => ['scheduled','interviewing','interview'].includes(status) ? 'upcoming'
-    : ['passed','awaiting_result'].includes(status) ? 'waiting'
+    : ['passed','awaiting_result','needs_review'].includes(status) ? 'waiting'
     : ['offer','accepted'].includes(status) ? 'offer' : 'done';
-  const phaseOf = row => row.needsReply ? 'reply' : row.followupReady ? 'follow'
-    : ['rejected','unanswered','archived'].includes(row.currentStage) ? 'archive' : 'sent';
+  const phaseOf = row => row.lifecycle?.group==='records' ? row.lifecycle.phase
+    : row.lifecycle?.group==='jobs' ? 'opportunity'
+    : row.lifecycle?.group==='ended' ? 'archive'
+    : row.needsReply ? 'reply' : row.followupReady ? 'follow'
+    : ['rejected','unanswered','archived'].includes(row.currentStage) ? 'archive'
+    : row.contacted && !row.applied && !row.resumeSent ? 'unknown' : 'sent';
   const dateTime = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'});
   const copyRound = item => ({...round(blank()),...item});
   const shortDate = at => at ? dateTime.format(new Date(at)).slice(0,10) : '';
@@ -71,7 +75,15 @@
     },
     computed:{
       page(){return this.active?'interviews':'apply';},
-      categories(){return this.active?interview:applied;},
+      categories(){
+        if(this.active)return interview;
+        const tabs = {...applied};
+        if(!this.records.some(r=>r.phase==='clarify'))delete tabs.clarify;
+        if(!this.records.some(r=>r.phase==='pending'))delete tabs.pending;
+        if(this.chosenGroup==='opportunity')tabs.opportunity='机会池会话';
+        if(this.chosenGroup==='archive')tabs.archive='已结束';
+        return tabs;
+      },
       records(){
         return this.snapshot.records.map(raw=>({
           ...raw,raw,id:raw.key,role:raw.title||'',hr:raw.recruiter||'',sources:[this.platforms[raw.platform]],
@@ -205,10 +217,13 @@
           if(d<today)return '待补进展';
           return [today,dateAt(1)].includes(d)?relative(d)+'　'+dayText(d):dayText(d)+'　'+weekday(d);
         }
+        if(r.lifecycle && !isInterview(r))return r.lifecycle.label;
         return ({done:'已结束的面试',waiting:'等面试反馈',offer:'录用通知',reply:'待处理来信',sent:'等待对方回复',follow:'已到跟进时间',archive:'已结束的沟通'})[r.phase];
       },
       headline(r){
         if(!isInterview(r)){
+          if(r.phase==='opportunity')return r.needsReply?'待回复':r.lifecycle.phase==='chat'?'已开聊':'待核对';
+          if(r.lifecycle)return r.lifecycle.label;
           if(r.phase==='reply')return '新来信';
           if(r.phase==='follow')return '可跟进';
           if(r.phase==='archive')return ({rejected:'明确拒绝',unanswered:'长期未回复'})[r.currentStage]||'已归档';
@@ -216,6 +231,7 @@
           if(r.applied||r.resumeSent)return '已投递';
           return r.contacted?'已开聊':'待核实';
         }
+        if(r.status==='needs_review')return '结果待补录';
         const n=roundName(r.rounds.length);
         return ({upcoming:last(r)?.time||'待定',waiting:n+'结束',done:r.result||'待补录',offer:r.accepted?'已接受':'待决定',reply:'新来信',sent:'已投递',follow:'可跟进',archive:'已归档'})[r.phase];
       },
@@ -232,12 +248,18 @@
         this.saving=true;
         try{
           const res=await fetch('./api/record',{method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({key:row.key,action,messageKey:row.messageKey,archived:row.currentStage!=='archived'})});
+            body:JSON.stringify({key:row.key,action,messageKey:row.messageKey,stageAt:row.stageAt,clarifying:!row.clarifying,archived:row.currentStage!=='archived'})});
           const data=await res.json();
           if(!res.ok)throw new Error(data.error);
           this.$emit('saved',data);
           if(this.panel==='chat')this.$refs.modal.close();
           else{this.drill=false;this.selected=null;}
+          if(action==='clarify'){
+            this.chosenGroup=row.clarifying?'archive':'clarify';
+            this.selected=row.key;
+            this.notice=row.clarifying?'已移回已结束。':'已标为待澄清，原始回复保留在记录中。';
+            return;
+          }
           this.notice=action==='handled'?'已标记处理，没有发送消息。':row.currentStage==='archived'?'已恢复沟通。':'已归档这个岗位。';
         }catch(error){if(this.panel)this.error=error.message;else this.notice=error.message;}
         finally{this.saving=false;}
@@ -306,7 +328,7 @@
         if(prior&&!prior.id&&prior.recordKey)keys.unshift(prior.recordKey);
         let status=d.phase==='done'?statusByResult[d.result]:d.phase==='offer'?(d.accepted?'accepted':'offer'):
           d.phase==='waiting'?'awaiting_result':'scheduled';
-        if(linking||((mode==='edit')&&['passed','interviewing'].includes(prior?.status)&&this.target.phase===d.phase))status=prior.status;
+        if(linking||((mode==='edit')&&['passed','interviewing','needs_review'].includes(prior?.status)&&this.target.phase===d.phase))status=prior.status;
         if(!status){this.error='请选择结束原因。';return;}
         const earlier=adding?Array.from({length:d.round-1},()=>({})):this.earlier;
         const body={id:prior?.id,version:prior?.version,recordKeys:keys,status,rounds:[...earlier,round(d)]};
@@ -329,7 +351,7 @@
 <div class="journey" v-show="active||communications||panel">
   <template v-if="active||communications">
     <div class="titlebar">
-      <h1>{{ active?'面试安排':'投递与沟通' }}</h1>
+      <h1>{{ active?'面试与 Offer':'投递与沟通' }}</h1>
       <div class="tools">
         <label class="search">
           <glyph name="search"></glyph><input type="search" v-model.trim="query" :placeholder="page==='apply'?'搜索公司、岗位或 HR':'搜索公司或岗位'" aria-label="搜索公司或岗位">
@@ -348,7 +370,7 @@
         <select v-model="platform" aria-label="筛选平台" class="plain-select"><option value="">全部来源</option><option v-for="p in availablePlatforms">{{p}}</option></select>
       </div>
       <p v-if="notice" role="status" class="status-line">{{ notice }}</p>
-      <p v-if="communications && bucket==='archive'" class="hint archive-hint">这里保留已结束沟通、明确拒绝和长期未回复的岗位。同步到新回复后，未回复归档会自动恢复。</p>
+      <p v-if="communications && bucket==='opportunity'" class="hint archive-hint">正在查看机会池里的会话。发出简历后，岗位会进入投递与沟通。</p>
       <section v-if="current" class="desk" :class="{drill}">
         <div class="queue" aria-label="公司列表">
           <template v-for="(item,i) in list.slice(0,limit)" :key="item.id">
@@ -382,7 +404,7 @@
             <section v-else class="result-box" :class="bucket">
               <glyph :name="bucket==='waiting'?'clock':bucket==='offer'?'gift':'check'"></glyph>
               <div><strong>{{ headline(current) }}</strong>
-                <p v-if="bucket==='waiting'"><template v-if="last(current).date">{{ dayText(last(current).date) }}已面试。</template>有反馈后直接记录下一步。</p>
+                <p v-if="bucket==='waiting' && current.status!=='needs_review'"><template v-if="last(current).date">{{ dayText(last(current).date) }}已面试。</template>有反馈后直接记录下一步。</p>
                 <p v-if="bucket==='offer'">{{ current.accepted?'入职后，点「确认入职」结束这次求职。':'可以先记下薪酬和答复期限，再决定是否接受。' }}</p>
                 <p v-if="bucket==='done'">{{ skip(current)?'以后在各平台找岗位时，都会跳过这家公司。':current.result==='已入职'?'这份工作已经入职。':'结果待确认，原有去重设置保持不变。' }}</p>
               </div>
@@ -411,12 +433,14 @@
               <conversation :messages="messages" :status="chatStatus"></conversation>
             </div>
             <p v-else class="hint">{{connected?'暂无已关联的聊天记录。同步 HR 来信后可在这里查看。':'请打开本地看板查看聊天。'}}</p>
+            <p v-if="current.stageProof" class="hint">{{ current.stageProof }}</p>
             <p v-if="current.followupCount || current.followupReady" class="hint">已跟进 {{current.followupCount}} 次　{{current.followupReason || '可在求职对话中指定这家公司，请助手跟进。'}}</p>
             <div class="actions">
               <button v-if="connected && current.company" class="primary" @click="editRecord(current.raw)"><glyph name="calendar"></glyph>约面试</button>
               <button v-if="connected && current.needsReply" class="secondary" :disabled="saving || !!chatStatus" @click="change('handled')">标记已处理</button>
               <button class="secondary" @click="$emit('detail',current.raw)">投递详情</button>
-              <button v-if="connected && (bucket!=='archive'||current.currentStage==='archived')" class="text quiet" @click="change('archive')">{{bucket==='archive'?'恢复沟通':'结束沟通'}}</button>
+              <button v-if="connected && current.currentStage==='rejected'" class="secondary" :disabled="saving" @click="change('clarify')">{{current.clarifying?'移回已结束':'标为待澄清'}}</button>
+              <button v-else-if="connected && (bucket!=='archive'||current.currentStage==='archived')" class="text quiet" @click="change('archive')">{{bucket==='archive'?'恢复沟通':'结束沟通'}}</button>
             </div>
           </template>
           <section class="history">

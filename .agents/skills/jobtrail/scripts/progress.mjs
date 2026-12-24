@@ -197,6 +197,7 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
       || conversation.actions.some(action => action.status === 'verified')));
     results.push({
       ...identity, ...metadata, threadUrl, hasConversation,
+      ambiguousThread: Boolean(entry.threadId && (threadCounts.get(threadKey(entry)) > 1 || (conversation && !uniquelyLinked))),
       interview: interview ? { id: interview.id, status: interview.status, round: interview.rounds.length,
         updatedAt: interview.updatedAt,
         hadInvitation: Boolean(interview.platformAppointments?.some(row=>row.status==='arranged')),

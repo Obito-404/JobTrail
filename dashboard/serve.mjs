@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { companyRule, effectivePrefs, listPipeline, openStore, saveFavorite, syncHistory } from '../.agents/skills/jobtrail/scripts/store.mjs';
-import { saveThreadSettings, setArchived } from '../.agents/skills/jobtrail/scripts/followups.mjs';
+import { saveThreadSettings, setArchived, setClarifying } from '../.agents/skills/jobtrail/scripts/followups.mjs';
 import { saveCompany } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { InterviewError, saveInterview } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
 import { dashboardTemplate, dataDirectory, readSnapshot, recordKey, messageKey } from './snapshot.mjs';
@@ -23,6 +23,7 @@ import {
 
 export const dashboardPort = 47680;
 export const databaseIdentity = directory => createHash('sha256').update(directory).digest('hex').slice(0, 20);
+export const dashboardIdentity = databaseIdentity(import.meta.url);
 
 // Bundle only when the editor is opened. All code and fonts stay on this
 // machine, and the offline statistics snapshot needs no editor runtime.
@@ -109,7 +110,7 @@ function json(res, body, status = 200) {
   res.end(JSON.stringify(body));
 }
 
-export function createDashboardServer(directory, { execute, checkLogin } = {}) {
+export function createDashboardServer(directory, { execute, checkLogin, watchPlan = true } = {}) {
   // Only the built-in worker needs a local Codex login. Demo and tests use an injected executor.
   const check = checkLogin ?? (execute ? () => ({status:'ready',message:'演示模式，不执行后台任务'}) : codexLoginStatus);
   const map = createMapService(directory);
@@ -132,11 +133,14 @@ export function createDashboardServer(directory, { execute, checkLogin } = {}) {
   function changeRecord(input) {
     const db = openStore(DatabaseSync, directory, true);
     try {
-      const item = listPipeline(db, null, null, []).find(row => recordKey(row) === input.key);
+      const item = listPipeline(db, null, null, [], {includeUnlinked:true}).find(row => recordKey(row) === input.key);
       if (!item) throw new MapError('这条记录已变化，请刷新后重试。', 409);
       if (input.action === 'handled' && item.threadId && item.needsReply) {
         if (!input.messageKey || messageKey(item) !== input.messageKey) throw new MapError('有新消息，请刷新后查看。',409);
         saveThreadSettings(db,{ ...item, handledId:item.latestMessageId });
+      } else if (input.action === 'clarify' && typeof input.clarifying === 'boolean') {
+        if (item.currentStage !== 'rejected' || input.messageKey !== messageKey(item) || input.stageAt !== item.stageCheckedAt) throw new MapError('进展已更新，请刷新。',409);
+        setClarifying(db,item,input.clarifying);
       } else if (input.action === 'archive' && !item.interview && typeof input.archived === 'boolean') {
         if (input.messageKey !== messageKey(item)) throw new MapError('会话已更新，请刷新。',409);
         setArchived(db,item,input.archived);
@@ -197,7 +201,7 @@ export function createDashboardServer(directory, { execute, checkLogin } = {}) {
       if (!Array.isArray(keys) || keys.some(k=>typeof k !== 'string') || new Set(keys).size !== keys.length) {
         throw new InterviewError('请选择有效的投递记录。');
       }
-      const records = keys.length ? listPipeline(db, null, null, []) : [];
+      const records = keys.length ? listPipeline(db, null, null, [], {includeUnlinked:true}) : [];
       const jobs = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
       const sources = keys.map(key => {
         const row = records.find(r => recordKey(r) === key);
@@ -302,7 +306,7 @@ export function createDashboardServer(directory, { execute, checkLogin } = {}) {
       }
 
       if (req.method === 'GET') {
-        if (path === '/api/health') return json(res, { app: 'jobtrail-dashboard', database: databaseIdentity(directory) });
+        if (path === '/api/health') return json(res, { app: 'jobtrail-dashboard', database: databaseIdentity(directory), dashboard:dashboardIdentity });
         if (path === '/api/dashboard') return json(res, dashboard());
         if (path === '/api/map') return json(res, map.state());
         if(path==='/resume-document.mjs'){
@@ -341,15 +345,15 @@ export function createDashboardServer(directory, { execute, checkLogin } = {}) {
       return json(res, { error: '本地看板暂时无法读取数据，请重新打开。' }, 500);
     }
   });
-  startAutomation(server, directory, execute);
+  startAutomation(server, directory, execute, watchPlan);
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const { values } = parseArgs({ options: { 'data-dir': { type: 'string' }, port: { type: 'string' } } });
+  const { values } = parseArgs({ options: { 'data-dir': { type: 'string' }, port: { type: 'string' }, secondary: { type:'boolean' } } });
   const port = values.port === undefined ? dashboardPort : Number(values.port);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid dashboard port.');
-  const server = createDashboardServer(dataDirectory(values['data-dir']));
+  const server = createDashboardServer(dataDirectory(values['data-dir']), {watchPlan: !values.secondary});
   server.listen(port, '127.0.0.1', () => {
     process.stdout.write('http://127.0.0.1:' + server.address().port + '/\n');
   });

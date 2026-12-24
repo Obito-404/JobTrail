@@ -46,10 +46,11 @@
     if(hash==='chats')return 'records';
     if(hash==='profile')return 'resume';
     if(['greetings','companies','preferences-overview','preferences-edit'].includes(hash))return 'preferences';
-    return ['resume','preferences','analysis','nearby','jobs','records','interviews','automation'].includes(hash)?hash:'progress';
+    return ['resume','preferences','analysis','nearby','jobs','catalog','ended','records','interviews','automation'].includes(hash)?hash:'progress';
   };
 
-  const navigation={progress:'今天',jobs:'找岗位',records:'投递与沟通',interviews:'面试',analysis:'复盘',automation:'自动求职'};
+  const navigation={progress:'今天',jobs:'机会池',records:'投递与沟通',interviews:'面试与 Offer',ended:'已结束',analysis:'复盘'};
+  const defaultScope = view => ({ jobs:'pool', ended:'ended', catalog:'all' })[view];
   // Daily totals use the platform action day in China. Import time can be months later.
   function activity(snapshot, days) {
     const today = snapshot.summary?.day || wall.format(new Date(snapshot.generatedAt || Date.now())).slice(0, 10);
@@ -94,7 +95,7 @@
         reviewLabels:{apply:'投递简历',greet:'首次开聊',reply:'回复 HR',followup:'跟进'},
         stages, stageFilters, recordStage, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
-        fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: 'eligible', jobContext: {}, mapContext: null, listingNotice: '',
+        fullList:false, registration:null, funnelLabels:{sent:'已投递',replies:'有回复',interviews:'进入面试',offers:'拿到 Offer',onboarded:'已入职'}, jobScope: defaultScope(requestedView()) || 'pool', jobContext: {}, mapContext: null, listingNotice: '',
         dimensions: { platform: '平台', salary: '月薪下限', role: '岗位方向', area: '工作区域' },
         companyModes: { remove: '无偏好', prefer: '感兴趣，优先推荐', avoid: '不感兴趣，降低优先级', blocked: '不再推荐' },
         matches: { high: '高度匹配', medium: '部分匹配', low: '匹配度低', review: '匹配待核实' },
@@ -143,11 +144,21 @@
         return Number(date.slice(5,7))+'月'+Number(date.slice(8))+'日　周'+'日一二三四五六'[new Date(date).getUTCDay()];
       },
       jobListItems() { return [...this.snapshot.workplaceJobs, ...(this.snapshot.activityJobs ?? [])]; },
+      lifecycleCounts() {
+        const counts = {jobs:0, records:0, interviews:0, ended:0};
+        for (const job of this.snapshot.workplaceJobs) {
+          if (job.lifecycle) counts[job.lifecycle.group]++;
+        }
+        return counts;
+      },
       mapJobs() {
         if (!this.mapContext) return this.snapshot.workplaceJobs;
-        const { scope, reviewCategory, reviewDisposition, exclusionCategory } = this.mapContext;
+        const { scope, reviewCategory, reviewDisposition, exclusionCategory, view, favoriteOnly, endReason, untracked } = this.mapContext;
         return window.JobTrailJobDates.datedJobs(this.snapshot.workplaceJobs, { ...this.mapContext, allowReviewCategories:this.snapshot.allowReviewCategories }).filter(job =>
-          (!['matched','review','excluded','already','unassessed'].includes(scope) || job.assessment.status === scope)
+          (view !== 'jobs' || (job.lifecycle?.group==='jobs' && (scope==='pool' || job.lifecycle.phase===scope)))
+          && (view !== 'ended' || (job.lifecycle?.group==='ended' && (!endReason || job.lifecycle.label===endReason)))
+          && (!favoriteOnly || job.favoriteAt) && (!untracked || !job.tracked)
+          && (!['matched','review','excluded','already','unassessed'].includes(scope) || job.assessment.status === scope)
           && (scope !== 'review' || !reviewCategory || (job.reviewCategories.length ? job.reviewCategories : ['其他']).includes(reviewCategory))
           && (scope !== 'review' || !reviewDisposition || (reviewDisposition === 'allowed') === job.reviewAllowed)
           && (scope !== 'excluded' || !exclusionCategory || job.exclusionCategory === exclusionCategory));
@@ -187,11 +198,12 @@
         return [
           {key:'today',name:'今天的面试',action:'看安排',rows:booked.filter(r=>r.date===day)},
           {key:'upcoming',name:'接下来的面试',action:'看安排',rows:booked.filter(r=>r.date>day).slice(0,3)},
-          {key:'reply',name:'HR 来信',action:'查看沟通',rows:records.filter(r=>r.needsReply).sort((a,b)=>(b.lastInboundAt||'').localeCompare(a.lastInboundAt||''))},
+          {key:'reply',name:'HR 来信',action:'查看沟通',rows:records.filter(r=>r.needsReply && !r.clarifying && r.lifecycle?.group!=='ended').sort((a,b)=>(b.lastInboundAt||'').localeCompare(a.lastInboundAt||''))},
           {key:'confirm',name:'待确认',action:'更新进展',rows:meetings.filter(r=>['passed','needs_review'].includes(r.status)||booked.includes(r)&&(!r.date||r.date<day))},
-          {key:'followup',name:'可跟进',action:'查看沟通',rows:records.filter(r=>r.followupReady)},
+          {key:'clarify',name:'待澄清',action:'查看沟通',rows:records.filter(r=>r.clarifying)},
+          {key:'followup',name:'可跟进',action:'查看沟通',rows:records.filter(r=>r.followupReady && !['ended','interviews'].includes(r.lifecycle?.group) && r.lifecycle?.phase!=='pending')},
           {key:'offer',name:'待决定',action:'查看 Offer',rows:meetings.filter(r=>r.status==='offer')},
-          {key:'matches',name:'今日新匹配',action:'查看岗位',rows:this.snapshot.workplaceJobs.filter(job=>job.newMatched)},
+          {key:'matches',name:'可投递',action:'查看岗位',rows:this.snapshot.workplaceJobs.filter(job=>job.lifecycle ? job.lifecycle.phase==='ready' : job.newMatched)},
         ].filter(group=>group.rows.length);
       },
       expandedRecords(){return this.fullList || this.mode==='events'|| Boolean(this.filters.stage||this.filters.flag||this.filters.kind||this.filters.query||this.filters.platform);},
@@ -310,7 +322,7 @@
       readView() {
         if (location.hash === '#top') return;
         this.view = requestedView();
-        if (this.view === 'jobs') this.jobContext = {};
+        if (defaultScope(this.view)) { this.jobContext = {}; this.jobScope = defaultScope(this.view); }
         if(this.view==='records'){ this.mode='records';this.filters=filters();this.fullList=false; }
         if (location.hash === '#chats') this.$refs.chats?.open();
         else {
@@ -321,9 +333,9 @@
           if (['#preferences','#preferences-overview','#preferences-edit'].includes(location.hash)) this.$refs.profile?.setOverview(location.hash !== '#preferences-edit');
         }
       },
-      chooseView(view, scope = 'eligible') {
+      chooseView(view, scope = defaultScope(view)) {
         this.listingNotice = '';
-        if (view === 'jobs') { this.jobScope = scope; this.jobContext = {}; }
+        if (defaultScope(view)) { this.jobScope = scope; this.jobContext = {}; }
         if (view === 'nearby') this.mapContext = null;
         this.view = view;
         if (this.connected) history.replaceState(null, '', view === 'progress' ? './' : '#' + view);
@@ -332,7 +344,7 @@
       },
       openDailyJobs(platform, scope = 'all', dateSource = 'search', applicationFilter = '', reviewCategory = '') {
         const date = this.snapshot.dailyReport?.day ?? this.snapshot.summary?.day;
-        this.chooseView('jobs', scope);
+        this.chooseView('catalog', scope);
         this.jobContext = { platform: platform ?? '', dateFrom: date, dateTo: date, dateSource, applicationFilter, reviewCategory };
       },
       async decideReview(item,decision) {
@@ -391,17 +403,18 @@
       },
       openTask(key,row){
         if(key==='matches')return this.openListing(row);
-        if(['reply','followup'].includes(key))return this.openRecord(row);
+        if(['reply','followup','clarify'].includes(key))return this.openRecord(row);
         this.openInterviews(row);
       },
       allTasks(group){
-        if(group.key==='matches')return this.chooseView('jobs','matches');
+        if(group.key==='matches')return this.chooseView('jobs','ready');
         if(['reply','followup'].includes(group.key))return this.showWork(group.key);
         this.expandedTasks[group.key]=!this.expandedTasks[group.key];
       },
       taskHint(key,row){
         if(key==='matches')return [row.city,row.salary,this.matches[row.match]].filter(Boolean).join('　');
         if(key==='reply')return [row.recruiter||'HR', this.platforms[row.platform],this.pretty(row.lastInboundAt)].join('　');
+        if(key==='clarify')return row.stageProof || '核对原会话';
         if(key==='followup')return '上次发信 '+this.pretty(row.sentAt);
           if(key==='upcoming')return [row.date,row.time||'时间待定',row.mode].filter(Boolean).join('　');
         if(key==='today')return [row.time||'时间待定','第 '+row.rounds.length+' 轮',row.mode].filter(Boolean).join('　');
@@ -430,7 +443,7 @@
       async openListing(job){
         const row=this.snapshot.records.find(item=>item.key===job.recordKey);
         if(row)return this.openRecord(row);
-        this.chooseView('jobs','all');
+        this.chooseView('catalog','all');
         await this.$nextTick();
         this.$refs.jobs.query=job.company||job.title||'';
         this.$refs.jobs.platform=job.platform;
@@ -440,13 +453,15 @@
         const source=map?this.$refs.map:this.$refs.jobs;
         const {query,platform,city,scope}=source;
         const listContext = map ? this.mapContext : {
+          view:this.view, favoriteOnly:source.favoriteOnly, endReason:source.endReason, untracked:source.untracked,
           dateFrom: source.dateFrom, dateTo: source.dateTo, dateSource: source.dateSource,
           applicationFilter: source.applicationFilter, reviewCategory: source.reviewCategory, reviewDisposition: source.reviewDisposition, exclusionCategory: source.exclusionCategory, scope,
         };
-        const mapScope = listContext?.dateFrom || listContext?.dateTo || listContext?.applicationFilter
+        const mapScope = source.lifecycleView || listContext?.dateFrom || listContext?.dateTo || listContext?.applicationFilter
           || ['matched','review','excluded','already','unassessed'].includes(scope) ? 'all' : scope;
-        const listScope = map && scope === 'all' && listContext?.scope ? listContext.scope : scope;
-        this.chooseView(map?'jobs':'nearby',map ? (listScope==='active'?'all':listScope) : mapScope);
+        const scoped = ['jobs','ended'].includes(listContext?.view);
+        const listScope = map && (scoped || scope === 'all') && listContext?.scope ? listContext.scope : scope;
+        this.chooseView(map ? listContext?.view || 'catalog' : 'nearby',map ? (listScope==='active'?'all':listScope) : mapScope);
         if (map) this.jobContext = { ...listContext, query, platform, city };
         else this.mapContext = listContext;
         await this.$nextTick();

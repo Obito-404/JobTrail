@@ -68,12 +68,14 @@
           <img src="./assets/jobtrail.svg" width="34" height="34" alt="">JobTrail
         </a>
         <nav aria-label="求职流程" class="main-tabs" id="navigation">
-          <button type="button" v-for="(label,id) in navigation" :key="id" :aria-label="label" :aria-pressed="(view==='nearby'?'jobs':view)===id" @click="go(id)">
+          <button type="button" v-for="(label,id) in navigation" :key="id" :aria-label="label" :aria-pressed="(view==='nearby'?mapContext?.view||'jobs':view)===id" @click="go(id)">
             {{ label }}<span v-if="id==='progress' && dailyGroups.length" class="today-dot" aria-label="有待办"></span>
-            <span v-if="id==='automation' && drafts.automation" class="draft-dot" aria-label="有未保存的计划或操作间隔"></span>
           </button>
         </nav>
         <div class="header-actions">
+          <button type="button" class="profile-entry" aria-label="自动求职" :aria-pressed="view==='automation'" @click="go('automation')">
+            自动求职<span v-if="drafts.automation" class="draft-dot" aria-label="有未保存的计划或操作间隔"></span>
+          </button>
           <button type="button" class="profile-entry" aria-label="简历" :aria-pressed="view==='resume'" @click="chooseView('resume')">
             <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H5V2z M14 2v6h5M9 12h6M9 16h5"/></svg>
             简历<span v-if="drafts.resume" class="draft-dot" aria-label="有未保存的简历"></span>
@@ -113,18 +115,24 @@
       <interview-panel ref="interviews" :active="view==='interviews'" :communications="view==='records' && !expandedRecords"
         :snapshot="snapshot" :connected="connected" :platforms="platforms" @saved="interviewSaved"
         @detail="showDetail($event,'records')" @locate="openInterviews" @jobs="chooseView('jobs')" @records="showWork()" @chats="$refs.chats.open()"></interview-panel>
-      <section v-if="view === 'jobs' || view==='nearby'">
+      <section v-if="['jobs','ended','catalog','nearby'].includes(view)">
         <div class="page-heading heading-action">
-          <div><h1>找岗位</h1><p>已收录 {{ number(snapshot.savedJobs) }} 个岗位。点击岗位名称查看原文。</p></div>
+          <div><h1>{{ navigation[view] || (view==='nearby'?'岗位地图':'全部岗位') }}</h1>
+            <p v-if="view==='jobs'">先看可投递的岗位和还没发简历的会话。</p>
+            <p v-else-if="view==='ended'">按结束原因回查，存在误会时可在原沟通中标为待澄清。</p>
+            <p v-else-if="view==='catalog'">已收录 {{ number(snapshot.savedJobs) }} 个岗位，可查收藏和历史筛选结果。</p>
+          </div>
           <div class="job-tools">
+            <button v-if="view==='jobs'||view==='ended'" type="button" class="button" @click="go('catalog')">全部岗位</button>
+            <button v-if="view==='catalog'" type="button" class="button" @click="go('jobs')">回机会池</button>
             <button type="button" class="button" @click="switchMap">
-              <svg aria-hidden="true" class="icon"><use :href="view==='jobs'?'#i-map-pin':'#i-list-filter'"></use></svg>
-              {{view==='jobs'?'地图':'列表'}}</button>
-            <button type="button" v-if="connected" class="button" @click="chooseView('preferences')">调整偏好</button>
+              <svg aria-hidden="true" class="icon"><use :href="view==='nearby'?'#i-list-filter':'#i-map-pin'"></use></svg>
+              {{view==='nearby'?'列表':'地图'}}</button>
+            <button type="button" v-if="connected && view==='jobs'" class="button" @click="chooseView('preferences')">调整偏好</button>
           </div>
         </div>
         <p v-if="listingNotice" class="profile-saved" role="status">{{ listingNotice }}</p>
-        <job-list v-if="view==='jobs'" ref="jobs" :jobs="jobListItems" :platforms="platforms" :connected="connected" :busy="saving" :initial="jobScope"
+        <job-list v-if="view!=='nearby'" :key="view" ref="jobs" :jobs="jobListItems" :platforms="platforms" :connected="connected" :busy="saving" :initial="view==='ended'?'ended':jobScope"
           :context="jobContext" :today="snapshot.summary?.day" :allow-review-categories="snapshot.allowReviewCategories || []"
           @change="changeListing" @profile="chooseView('preferences')" @track="openListing" @applied="register"
           @interview="id => openInterviews(snapshot.interviews.find(row => row.id === id))"></job-list>
@@ -274,7 +282,7 @@
           <li>
             <div><h2>回到对话找岗位</h2>
               <p>对求职助手说「按我的偏好找岗位，先给我看名单」。</p>
-              <p>之后可以在「找岗位」里收藏感兴趣的职位。</p>
+              <p>之后可以在「机会池」里收藏感兴趣的职位。</p>
             </div>
           </li>
         </ol>
@@ -282,10 +290,15 @@
       <section v-else-if="view==='progress'" class="daily">
         <div class="page-heading">
           <div><h1>今天 <small>{{ todayLabel }}</small></h1>
-            <p>本地快照 {{localStamp}}<template v-if="!automation?.config.progress.enabled || !automation.config.enabled">　同步平台消息请对求职助手说「查进展」。</template></p>
+            <p>本地快照 {{localStamp}}<span v-if="snapshot.savedJobs">　每个岗位只计一次，未关联岗位的沟通和面试另计。</span><template v-if="!automation?.config.progress.enabled || !automation.config.enabled">　同步平台消息请对求职助手说「查进展」。</template></p>
           </div>
-          <button type="button" class="button" @click="snapshot.dailyReport?.searchRounds ? openDailyJobs(null) : chooseView('jobs')">去找岗位 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button>
+          <button type="button" class="button" @click="go('catalog')">全部岗位 {{number(snapshot.savedJobs)}} <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button>
         </div>
+        <nav v-if="snapshot.savedJobs" class="lifecycle-strip" aria-label="本地岗位进度">
+          <button type="button" v-for="(count,id) in lifecycleCounts" :key="id" @click="go(id)">
+            <span>{{navigation[id]}}</span><strong>{{number(count)}}</strong>
+          </button>
+        </nav>
         <div v-if="connected && missingSetup.length" class="home-band setup-hint">
           <p>补充{{ missingSetup.join('、') }}后，可按偏好筛选岗位。</p>
           <button type="button" class="profile-link" @click="chooseView(snapshot.setup.resume?'preferences':'resume')">完善档案</button>
@@ -307,7 +320,7 @@
             </div>
           </article>
         </section>
-        <details v-if="dailyOverview" class="panel daily-statistics" :open="!automation?.config.enabled" aria-label="今日求职统计">
+        <details v-if="dailyOverview" class="panel daily-statistics" aria-label="今日求职统计">
           <summary v-if="automation?.config.enabled" class="auto-expand">查看各平台明细</summary>
           <summary v-else hidden>今日求职统计</summary>
           <div class="section-heading">

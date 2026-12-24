@@ -1,0 +1,132 @@
+import { listJobs, savedMatchAssessment } from './listings.mjs';
+import { effectivePrefs, activeAccounts } from './profile.mjs';
+import { listPipeline } from './progress.mjs';
+import { listActions } from './history.mjs';
+import { dailyJobDetails } from './round-reports.mjs';
+import { applicationDecision, observationAssessment } from './review-reasons.mjs';
+import { interviewEnded, interviewLabels } from './interviews.mjs';
+import { publicJobUrl } from './job-links.mjs';
+
+const jobKey = (platform, id) => JSON.stringify([platform, id]);
+const endings = { rejected: '对方拒绝', archived: '主动归档', unanswered: '长期未回复' };
+const step = (group, phase, label) => ({ group, phase, label });
+
+// Only an existing, active conversation can use the verified-unsent path.
+export function canApplyAfterChat(row, evidence) {
+  return typeof evidence === 'string' && !!evidence.trim() && !!row.threadId &&
+    (row.contacted || row.hasConversation) && !row.applied && !row.resumeSent &&
+    !row.interview && !row.pendingMessage && !row.stopped && !row.ambiguousThread &&
+    ['waiting','talking','unknown'].includes(row.currentStage);
+}
+
+// Delivery evidence stays valid when the resume, filters or listing change.
+export function recordLifecycle(row, pending = false) {
+  const stage = row.currentStage;
+  if (row.clarifying) return step('records', 'clarify', '待澄清');
+  if (endings[stage]) return step('ended', stage, endings[stage]);
+  if (interviewEnded(stage)) return step('ended', stage, interviewLabels[stage]);
+  if (stage === 'interview' || row.interview) {
+    return step('interviews', stage, interviewLabels[stage] ?? '面试邀约');
+  }
+  if (pending) return step('records', 'pending', '提交待确认');
+  if (!row.applied && !row.resumeSent) return null;
+  if (row.needsReply) return step('records', 'reply', '待我回复');
+  if (row.followupReady) return step('records', 'follow', '可跟进');
+  if (stage === 'talking') return step('records', 'talking', '沟通中');
+  if (stage === 'waiting') return step('records', 'sent', '等 HR 回复');
+  return step('records', 'unknown', '进展待查');
+}
+
+function opportunity(job, row, search, application, prefs) {
+  const saved = savedMatchAssessment(job);
+  const newer = saved && (!search?.observedAt || job.match.assessedAt >= search.observedAt);
+  const model = newer ? saved : observationAssessment(search) ?? saved;
+  const decision = applicationDecision(job.screen, model, prefs);
+  if (job.availability?.status === 'closed') return step('ended', 'closed', '岗位下架');
+  if (job.screen.companyMode === 'blocked') return step('ended', 'blocked', '已跳过公司');
+  if (decision.status === 'excluded') return { ...step('ended', 'excluded', '条件不符'), reason:decision.reason };
+  if (row?.pendingMessage || row?.ambiguousThread || decision.reviewCategories.includes('投递状态')) {
+    return step('jobs', 'verify', '先核对发送记录');
+  }
+  if (row?.contacted || row?.lastInboundAt || row?.hasConversation || application?.status === 'contactOnly') {
+    return step('jobs', 'chat', row?.needsReply ? 'HR 来信待回复' : '已开聊，简历待确认');
+  }
+  if (row || application?.status === 'already' || search?.assessment.status === 'already' ||
+      /继续聊|沟通中|继续沟通/.test(job.availability?.evidence ?? '')) {
+    return step('jobs', 'verify', '先核对历史记录');
+  }
+  const matched = saved?.status === 'matched' && model?.status === 'matched' && !!job.description;
+  if (matched && decision.allowed && prefs.platforms.includes(job.platform)) {
+    return step('jobs', 'ready', '可投递');
+  }
+  return step('jobs', 'assess', job.matchStale ? '重新评估' : '待评估');
+}
+
+// Use native job IDs. Company names can be abbreviated or absent in old receipts.
+export function buildLifecycle({ jobs, pipeline, actions }, details, prefs, accounts) {
+  const current = new Map(accounts.map(item => [item.platform, item.account]));
+  const byJob = new Map();
+  const pending = new Set();
+  for (const { body, status } of actions) {
+    if (status !== 'pending' || !['apply', 'resume_sent', 'contact'].includes(body.kind)) continue;
+    const id = body.kind === 'apply' ? body.target : body.jobId;
+    if (id) pending.add(jobKey(body.platform, id));
+  }
+  const byRecord = new Map();
+  for (const row of pipeline) {
+    const key = jobKey(row.platform, row.jobId);
+    const state = recordLifecycle(row, pending.has(key));
+    byRecord.set(row, state);
+    if (!row.jobId) continue;
+    const previous = byJob.get(key);
+    if (!previous || row.account === current.get(row.platform)) byJob.set(key, row);
+  }
+  const searches = new Map(details.search.map(row => [jobKey(row.platform, row.id), row]));
+  const applications = new Map(details.apply.map(row => [jobKey(row.platform, row.id), row]));
+  const byListing = new Map();
+  for (const job of jobs) {
+    const key = jobKey(job.platform, job.id);
+    const row = byJob.get(key);
+    const application = applications.get(key);
+    let state = byRecord.get(row);
+    if (!state && (pending.has(key) || application?.status === 'pending')) {
+      state = step('records', 'pending', '提交待确认');
+    }
+    if (!state && ['applied', 'resumeSent'].includes(application?.status)) {
+      state = step('records', 'unknown', '进展待查');
+    }
+    state ??= opportunity(job, row, searches.get(key), application, prefs);
+    byListing.set(key, { state, row });
+    if (row) byRecord.set(row, state);
+  }
+  return { byListing, byRecord };
+}
+
+export function listOpportunities(db, platforms, input = {}) {
+  const { limit = 20, offset = 0, phase, override = {} } = input;
+  if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(offset) || offset < 0) {
+    throw new Error('limit 应为正整数，offset 应为非负整数');
+  }
+  const order = ['ready', 'chat', 'verify', 'assess'];
+  if (phase && !order.includes(phase)) throw new Error('请选择 ready、chat、verify 或 assess');
+  const prefs = effectivePrefs(db, override);
+  const selected = platforms.length ? platforms : prefs.platforms;
+  const jobs = listJobs(db, null, override, []);
+  const sources = { jobs, pipeline: listPipeline(db, null, null, [], { override, includeUnlinked:true }),
+    actions: listActions(db, null, null, []) };
+  const { byListing } = buildLifecycle(sources, dailyJobDetails(db, sources), prefs, activeAccounts(db));
+  const counts = { ready:0, chat:0, verify:0, assess:0 };
+  const rows = [];
+  for (const job of jobs) {
+    if (!selected.includes(job.platform)) continue;
+    const { state } = byListing.get(jobKey(job.platform, job.id));
+    if (state.group !== 'jobs') continue;
+    counts[state.phase]++;
+    if (phase && state.phase !== phase) continue;
+    rows.push({ platform:job.platform, id:job.id, company:job.company, title:job.title,
+      url:publicJobUrl(job.url,job.platform,job.id), phase:state.phase, label:state.label,
+      hasDetail:!!job.description, reviewCategories:job.applicationCheck.reviewCategories });
+  }
+  rows.sort((a,b) => order.indexOf(a.phase) - order.indexOf(b.phase) || Number(!!b.url) - Number(!!a.url));
+  return { counts, total:rows.length, rows:rows.slice(offset, offset + limit) };
+}
