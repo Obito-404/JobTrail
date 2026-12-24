@@ -152,6 +152,39 @@ test('反馈仅改变查看顺序，已核实样本不足时保留全部岗位�
   assert.equal(ranking[0].known,5);
 });
 
+test('已开聊岗位补投须核对未发送依据，半自动确认后会话变化须重新检查', t=>{
+  for(const changed of [false,true]){
+    const {db,cv,config,now,start}=fixture(t);
+    config.mode='review';
+    config.jobs.enabled=true;
+    config.progress.enabled=false;
+    const {revision}=start();
+    saveMessages(db,[message]);
+    const run=claimRun(db,now);
+    const intent={...account,kind:'apply',jobId:'job',reason:'岗位匹配'};
+    assert.throws(()=>saveReview(db,intent,run.id),/重新核对/);
+    const verified={...intent,unsentEvidence:'原会话没有简历记录，岗位页可投递'};
+    const item=saveReview(db,verified,run.id);
+    complete(db,run.id,now,'boss','jobs');
+    finishRun(db,run.id,null,now);
+    decideReview(db,{revision,id:item.id,decision:'approve'});
+    const task=claimRun(db,new Date());
+    assert.equal(runContext(db,task.id).run.reviewId,item.id);
+    const submit={...verified,authorization:'standing',resumeId:cv.id,onlineResumeVersion:'v1',
+      matchedRole:'工程师',matchEvidence:'项目经验'};
+    if(changed){
+      saveMessages(db,[{...message,id:'new',text:'岗位已暂停',sentAt:new Date(Date.now()+1000).toISOString()}]);
+      assert.throws(()=>reserveAction(db,submit,task.id),/重新核对/);
+    }else{
+      const action=reserveAction(db,submit,task.id);
+      assert.ok(action.proceed);
+      finishAction(db,{id:action.id,status:'verified',threadId:message.threadId,evidence:'模拟回执'});
+      assert.throws(()=>reserveAction(db,submit,task.id),/确认/);
+      assert.equal(listHistory(db,null,null,[]).length,1);
+    }
+  }
+});
+
 test('半自动只允许用户确认的原会话和原文，禁止重复发送',t=>{
   const {db,config,start,now}=fixture(t);
   config.mode='review';

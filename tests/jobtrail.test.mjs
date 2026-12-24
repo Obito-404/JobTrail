@@ -1421,6 +1421,53 @@ test('旧版单一投递关联能补充来源，面试来信只标记当前平�
   assert.equal(listHistory(db,null,null,[]).length,2);
 });
 
+test('同一岗位从入库到入职，Skill 和看板全程保持唯一进度',async t=>{
+  const {directory,cv}=automationFixture(t);
+  const post=await dashboardPost(t,directory);
+  const cli=(name,input={})=>roundReport(directory,name,input);
+  const check=(group,phase,snapshot=readSnapshot(directory))=>{
+    assert.equal(snapshot.workplaceJobs.length,1);
+    const [job]=snapshot.workplaceJobs;
+    assert.deepEqual([job.lifecycle.group,job.lifecycle.phase],[group,phase]);
+    if(snapshot.records.length){
+      assert.equal(snapshot.records.length,1);
+      assert.equal(snapshot.records[0].lifecycle.phase,phase);
+    }
+    return snapshot;
+  };
+  assert.equal(cli('opportunities').total,0);
+  cli('search-batch',{...base,jobs:[listing]});
+  check('jobs','assess');
+  cli('match-save',[{platform:'boss',id:listing.id,resumeId:cv.id,level:'high',role:'开发',
+    strengths:['知识库'],reason:'有落地经验',advice:'优先'}]);
+  check('jobs','ready');
+  assert.equal(cli('opportunities').counts.ready,1);
+  const submit={...thread,kind:'apply',authorization:'selected',resumeId:cv.id,onlineResumeVersion:'v1'};
+  const action=cli('reserve',submit);
+  assert.ok(action.proceed);
+  check('records','pending');
+  assert.equal(cli('opportunities').total,0);
+  cli('finish',{id:action.id,status:'verified',threadId:thread.threadId,eventAt:ago(1),evidence:'投递成功'});
+  check('records','sent');
+  assert.equal(cli('reserve',submit).proceed,false);
+  cli('messages-save',[{...out,id:'question',direction:'incoming',text:'方便介绍一下项目吗？',sentAt:ago(0)}]);
+  const reply=check('records','reply').records[0];
+  assert.equal(reply.needsReply,true);
+  cli('progress-save',[{...saved,stage:'talking',readWithoutReply:false,checkedAt:ago(0),evidence:'讨论项目'}]);
+  cli('messages-save',[{...out,sentAt:ago(0)}]);
+  check('records','talking');
+  const first={date:ago(0).slice(0,10),time:'14:00',mode:'视频面试'};
+  let state=await post('interview',{recordKeys:[reply.key],status:'scheduled',rounds:[first]});
+  check('interviews','scheduled',state);
+  for(const status of ['awaiting_result','offer','accepted','onboarded']){
+    const {id,version}=state.interviews[0];
+    state=await post('interview',{id,version,status});
+    check(status==='onboarded'?'ended':'interviews',status,state);
+  }
+  assert.equal(cli('opportunities').total,0);
+  assert.deepEqual(state.effectiveness.funnel,{sent:1,replies:1,interviews:1,offers:1,onboarded:1});
+});
+
 test('机会池与看板共用生命周期，允许缺项、只开聊、回执和澄清分别处理', async t => {
   const {db,directory,cv} = automationFixture(t);
   const post = await dashboardPost(t,directory);
@@ -1593,7 +1640,9 @@ test('长期未回复只归档对应岗位，末次跟进仍有等待期，收�
     finishAction(db,{id:action.id,status:'verified',eventAt:ago(days),evidence:'已跟进'});
     saveMessages(db,[{...out,id:days === 8 ? 'follow1' : 'follow2',sentAt:ago(days)}]);
   }
-  assert.equal(readSnapshot(directory).summary.unanswered,1);
+  const afterSilence=readSnapshot(directory);
+  assert.equal(afterSilence.summary.unanswered,1);
+  assert.equal(afterSilence.workplaceJobs.find(job=>job.id===listing.id).lifecycle.phase,'unanswered');
   assert.equal(rows(db,{stage:'unanswered'})[0].jobId,'job');
   assert.equal(rows(db,{override:{maxFollowups:3}})[0].followupReady,false);
   assert.equal(jobs(db).find(job => job.id === 'another').screen.status,'eligible');
@@ -1610,7 +1659,9 @@ test('长期未回复只归档对应岗位，末次跟进仍有等待期，收�
   const [reopened] = rows(db);
   assert.equal(reopened.currentStage,'talking');
   assert.equal(reopened.needsReply,true);
-  assert.equal(readSnapshot(directory).summary.unanswered,0);
+  const afterReply=readSnapshot(directory);
+  assert.equal(afterReply.summary.unanswered,0);
+  assert.equal(afterReply.workplaceJobs.find(job=>job.id===listing.id).lifecycle.phase,'reply');
 });
 
 test('可接受作息多选与首选排序独立，含糊描述和旧非双休标记待核实', t => {
