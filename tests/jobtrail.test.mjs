@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import {
   saveMatches, reserveAction, finishAction, saveMessages, saveJobProgress, syncHistory, listHistory, saveSetting, saveFavorite,
   chats, saveChat, listMessages, listProgress,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { setting } from '../.agents/skills/jobtrail/scripts/core.mjs';
 import { bossImporter, bossTime } from '../.agents/skills/jobtrail/scripts/boss-archive.mjs';
 import { collectBossChats } from '../.agents/skills/jobtrail/scripts/boss-chat.mjs';
 import { publicJobUrl } from '../.agents/skills/jobtrail/scripts/job-links.mjs';
@@ -1099,6 +1100,34 @@ test('补录遇验证停止，已核实岗位保留，后续计划跳过已补�
   assert.equal(monthlyFloor('1.2-1.6万·13薪'),12000);
   assert.equal(monthlyFloor('12-18K'),12000);
   assert.equal(monthlyFloor('30-50万/年'),null);
+});
+
+test('跨电脑恢复兼容 Windows 和 macOS 附件路径，不导入登录启动项', async t => {
+  const { db, directory } = fixture(t);
+  const original = join(directory, 'sample.pdf');
+  writeFileSync(original, 'sample');
+  const cv = saveResume(db, directory, { ...resume, file: original });
+  const name = basename(cv.file);
+  saveSetting(db, 'loginLauncher', true);
+  for (const prefix of ['C:\\Users\\用户 A\\JobTrail\\resumes\\', '/Users/用户 A/.jobtrail/resumes/']) {
+    const body = JSON.parse(db.prepare('SELECT body FROM resumes WHERE id=?').get(cv.id).body);
+    db.prepare('UPDATE resumes SET body=? WHERE id=?').run(JSON.stringify({ ...body, file: prefix + name }), cv.id);
+    const backup = await backupStore(directory);
+    const target = join(directory, '迁移 ' + backup.id.slice(-8));
+    const copied = join(target, 'backups', backup.id);
+    mkdirSync(join(copied, 'resumes'), { recursive: true });
+    for (const path of ['jobs.sqlite', 'manifest.json', join('resumes', name)]) {
+      copyFileSync(join(backup.path, path), join(copied, path));
+    }
+    await restoreStore(target, { id: backup.id, confirm: true });
+    const restored = openStore(DatabaseSync, target);
+    try {
+      const file = readProfile(restored).resumes[0].file;
+      assert.equal(file, join(target, 'resumes', name));
+      assert.equal(readFileSync(file, 'utf8'), 'sample');
+      assert.equal(setting(restored, 'loginLauncher', false), false);
+    } finally { restored.close(); }
+  }
 });
 
 test('备份带附件，恢复前保留回退点，拒绝损坏备份和未确认恢复', async t => {

@@ -83,23 +83,37 @@
 
 ## 快速开始
 
-准备一台 Windows 电脑，首次安装需要联网。可以使用 WorkBuddy 等支持读取本地 `SKILL.md` 和运行终端命令的 AI 助手。对话中由当前助手分析简历、匹配岗位、起草消息。
+支持 Windows 和 macOS（Apple 芯片或 Intel），首次安装需要联网。可以使用 WorkBuddy 等支持读取本地 `SKILL.md` 和运行终端命令的 AI 助手。对话中由当前助手分析简历、匹配岗位、起草消息。
 
-**只看本地记录**　双击 **打开投递看板.cmd** 即可。看板会自动准备本地依赖，无需启动 AI 助手或登录招聘平台。
+### 1. 安装 Skill，直接唤醒
 
-### 1. 初始化环境
+推荐使用独立包 `jobtrail-skill.zip`。将里面的整个 `jobtrail/` 安装到助手的[技能目录](#在其他项目中使用)，保留随包附带的看板。也可以解压完整版 `JobTrail.zip`，在助手中打开 JobTrail 文件夹。
 
-将 `JobTrail.zip` 完整解压到可写目录，双击 **一键初始化.cmd**。使用源码时，在项目根目录运行同名文件。
+对助手说 **「打开 JobTrail」**，也可以直接说「帮我打开求职看板」或「帮我找新工作」。首次使用不需要预装 Node.js、双击初始化文件或输入终端命令。
 
-脚本会检查 Node.js、npm、SQLite、看板依赖和 ego lite，按需安装缺失的组件。请留意 Windows 安装提示，并在 ego lite 中完成首次引导。
+### 2. 确认安装缺失组件
 
-### 2. 让助手检查环境和登录状态
+助手先检查本机。只有缺少组件才会请求安装许可。下面是一台新电脑上的对话示例。
 
-在 AI 助手里打开 **JobTrail** 文件夹，选包含两个 `.cmd` 文件的那一层。第一次可以直接发这句话。
+> 这台电脑缺少 Node.js 和 ego lite。要我安装它们，并按需补齐看板依赖吗？
 
-> 请读取当前目录的 `.agents/skills/jobtrail/SKILL.md`，用 JobTrail 检查求职环境和平台登录状态。先不投递，也不发消息。
+回复「同意安装」后，助手会自动下载、安装、复查，再继续刚才的任务。已有合适的 Node.js 22.13+、npm 和 SQLite 时直接复用。缺少运行环境时，从 Node.js 官网下载并校验后装入当前用户的 JobTrail 专用目录，不改系统 PATH。只查看本地记录不需要浏览器，只打开看板也不会安装 ego lite。定时求职另外需要[已登录的 Codex CLI](.agents/skills/jobtrail/references/schedule.md#后台运行条件)。
 
-助手会检查四个招聘平台。按提示在 ego lite 中登录你要用的平台，完成扫码或验证。希望助手在其他项目里也能识别 JobTrail，可参考下方的 [WorkBuddy 和其他助手配置](#在其他项目中使用)。
+系统授权、ego lite 首次引导、招聘平台扫码或验证需要本人完成。完成后告诉助手「好了」，助手会继续检查。安装依赖不会授权投递、发消息或启动计划。
+
+<details>
+<summary><strong>不使用助手时打开看板</strong></summary>
+
+将完整版 `JobTrail.zip` 完整解压到可写目录，按用途双击对应文件。双击即开始准备所需依赖。
+
+| 用途 | Windows | macOS |
+| --- | --- | --- |
+| 准备求职环境 | 一键初始化.cmd | 一键初始化.command |
+| 只看本地记录 | 打开投递看板.cmd | 打开投递看板.command |
+
+已装好 Node.js 和 npm 时，也可以用 `npm run setup` 初始化、`npm start` 打开看板、`npm run doctor` 查看本地状态。请勿跨系统复制 `node_modules`。
+
+</details>
 
 ### 3. 导入简历，试搜一次
 
@@ -156,7 +170,7 @@
 
 未授权首次开聊时，需要先打招呼的岗位留给你处理。遇到面试时间、薪资承诺等需要你决定的事项，助手会列出来供你确认。
 
-独立后台进程按本机时间运行。可以关闭网页和看板服务，请保持电脑唤醒。Windows 可选择登录后自动恢复，未勾选时重启电脑后重新打开一次看板。
+独立后台进程按本机时间运行。可以关闭网页和看板服务，请保持电脑唤醒。可选择登录系统后自动恢复。Windows 使用当前用户的启动项，macOS 在 `~/Library/LaunchAgents/` 写入用户启动项，下次登录时生效。未勾选时，重启后重新打开一次看板即可。移动项目或更换 Node.js 版本后，请重新保存计划以更新路径。
 
 进展检查会先尝试比较平台列表，有变化、证据不足或需要定期完整核对时才进入深入处理。近期匹配可复用 24 小时，提交前仍核实岗位页。临时失败会按平台补查，登录失效或需要验证时在「今天」提示。[查看架构与工作流程](.agents/skills/jobtrail/references/architecture.md)
 
@@ -170,15 +184,15 @@
 
 ## 数据与备份
 
-Windows 默认将档案保存在 `%LOCALAPPDATA%\JobTrail`。同一 Windows 用户下的多份 JobTrail 共用这份档案。
+Windows 默认数据目录为 `%LOCALAPPDATA%\JobTrail`，macOS 为 `~/.jobtrail`。同一系统用户下的多份 JobTrail 共用这份档案。
 
 | 位置 | 内容 |
 | --- | --- |
 | `jobs.sqlite` | 求职偏好、简历版本、岗位、投递、沟通、面试和授权记录 |
-| `resumes\` | 已归档的简历原件 |
-| `backups\` | 数据库快照和备份时引用的简历附件 |
+| `resumes/` | 已归档的简历原件 |
+| `backups/` | 数据库快照和备份时引用的简历附件 |
 
-换机前可以说「备份本地求职数据」。恢复时先让助手列出可用备份，再确认要恢复的时间点。备份包含个人资料和发送授权，请妥善保管。
+换机前可以说「备份本地求职数据」。将生成的整个备份子目录复制到新电脑数据目录的 `backups/` 下，包含 `manifest.json`、`jobs.sqlite` 和 `resumes/`。恢复时先让助手列出可用备份，再确认要恢复的时间点。跨系统恢复会重新定位简历附件，自动求职保持暂停，请在新电脑重新核对登录与计划。备份包含个人资料和发送授权，请妥善保管。
 
 > [!IMPORTANT]
 > 本地看板生成的 `dashboard/index.html` 快照可能包含账号、岗位和沟通记录。分享项目时请使用打包脚本生成的 `dist/JobTrail.zip`。直接压缩整个工作目录会把 Git 忽略的文件也打进去。
@@ -188,14 +202,15 @@ Windows 默认将档案保存在 `%LOCALAPPDATA%\JobTrail`。同一 Windows 用�
 <details>
 <summary><strong>初始化中断，或者找不到 Node.js、ego-browser，怎么办？</strong></summary>
 
-再次双击 **一键初始化.cmd**，脚本会重新检查依赖。也可以在项目根目录打开 PowerShell，只检查环境。
+告诉助手「检查并修复 JobTrail 环境」，它会复查缺项，保留已经完成的步骤。只想检查时说「只检查本机环境，先不安装」。已安装 Node.js 的开发者也可以在项目根目录仅检查环境。
 
-```powershell
-.\一键初始化.cmd -CheckOnly
+```sh
+npm run setup -- --check-only
+npm start -- --check-only
 ```
 
-- 缺少 WinGet 时，手动安装带 npm 的 [Node.js](https://nodejs.org/) 22.13 或更高版本。
-- 找不到浏览器命令时，打开 [ego lite](https://lite.ego.app/) 完成首次引导，重启 AI 助手或终端后再检查。
+- 首次自动安装需要联网，并且 Skill 目录和本机用户目录必须可写。
+- 找不到浏览器命令时，打开 [ego lite](https://lite.ego.app/) 完成首次引导，告诉助手「好了」再检查。
 
 </details>
 
@@ -215,19 +230,13 @@ Windows 默认将档案保存在 `%LOCALAPPDATA%\JobTrail`。同一 Windows 用�
 
 ## 在其他项目中使用
 
-如果希望助手自动发现技能，从**发布包**中复制整个 `.agents/skills/jobtrail/` 文件夹。发布包已把看板放进技能目录，源码仓库的看板则在项目根目录。
+使用独立包 `jobtrail-skill.zip` 中的 `jobtrail/`，或从完整版 `JobTrail.zip` 复制整个 `.agents/skills/jobtrail/`。两个发布包都已将看板放在技能目录内。直接使用源码时请打开完整仓库，单独复制源码中的 Skill 子目录会缺少看板。
 
 | 使用方式 | 复制后在目标项目中的位置 |
 | --- | --- |
 | [WorkBuddy 项目级技能](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project) | `.codebuddy/skills/jobtrail/SKILL.md` |
 | 支持 `.agents/skills/` 的助手 | `.agents/skills/jobtrail/SKILL.md` |
 | 使用其他技能目录的助手 | 按该助手的约定放置整个 `jobtrail/`，保留其中的 `scripts/`、`references/` 和 `dashboard/` |
-
-进入复制后的 `jobtrail` 目录，在 PowerShell 中运行初始化脚本。
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1
-```
 
 在助手里打开目标项目，说「用 JobTrail 检查求职环境」。如果没有自动识别，直接告诉助手上表中的 `SKILL.md` 路径。只支持在线聊天、无法运行本机命令的客户端不能直接操作本地数据库和浏览器。
 
@@ -236,26 +245,31 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 <details>
 <summary><strong>从 Git 工作区安装依赖、运行测试并生成发布包</strong></summary>
 
-在源码根目录执行以下命令。需要 Git、PowerShell 和带 npm 的 Node.js 22.13 或更高版本。
+在源码根目录执行以下命令。需要 Git 和带 npm 的 Node.js 22.13 或更高版本。根目录的开发依赖仅用于打包和检查发布包。
 
-```powershell
-npm.cmd ci --prefix dashboard
-npm.cmd test --prefix dashboard
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
+```sh
+npm ci
+npm ci --prefix dashboard --include=optional
+npm test
+npm run package
+node scripts/check-package.mjs
+node scripts/check-skill.mjs
 ```
 
-产物位于 `dist/JobTrail.zip`。源码中的 `dashboard/` 位于项目根目录，打包时会移入 Skill 目录。发布脚本只收录运行所需的源码、静态资源、说明文档和安装入口，排除本地数据库、简历、看板快照及 `node_modules`。
+发布包检查会在临时目录中解压、安装依赖，验证看板和简历编辑器。GitHub Actions 已配置为在 Windows 和 macOS 上使用 Node.js 22 和 24 执行这些步骤。
+
+产物为 `dist/jobtrail-skill.zip`（独立技能）和 `dist/JobTrail.zip`（含桌面启动入口的完整版）。源码中的 `dashboard/` 位于项目根目录，打包时会移入 Skill 目录。发布脚本只收录运行所需的源码、静态资源、说明文档和安装入口，排除本地数据库、简历、看板快照及 `node_modules`。
 
 要体验带有截图中示例数据的看板，可在源码安装看板依赖后运行以下命令，打开终端显示的本地网址。它每次创建独立的临时演示数据库，演示模式禁止启动后台执行。
 
-```powershell
+```sh
 node --disable-warning=ExperimentalWarning scripts/demo.mjs
 ```
 
 测试求职命令时，可通过 `--data-dir` 指向独立的测试目录。
 
-```powershell
-node .agents/skills/jobtrail/scripts/jobs.mjs doctor --local --data-dir .\.jobtrail\demo
+```sh
+node .agents/skills/jobtrail/scripts/jobs.mjs doctor --local --data-dir ./.jobtrail/demo
 ```
 
 </details>

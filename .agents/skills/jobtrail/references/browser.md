@@ -1,6 +1,6 @@
 # 平台操作
 
-先读取 ego-browser Skill 的当前用法，若单独安装后只有命令行工具则运行 `ego-browser skill` 获取当前指南。按指南管理浏览器和任务空间。登录、验证与人工接管按 ego-browser 指南处理。浏览器按网页可见能力读写，使用当前任务的登录会话。
+命令中的 `ego-browser` 优先使用本机检查返回的 `egoPath`。先读取 ego-browser Skill 的当前用法，若单独安装后只有命令行工具则运行 `ego-browser skill` 获取当前指南。按指南管理浏览器和任务空间。登录、验证与人工接管按 ego-browser 指南处理。浏览器按网页可见能力读写，使用当前任务的登录会话。
 
 手动和自动都按[访问保护](schedule.md#访问保护)操作。用 `scripts/core.mjs` 的 `openStore(DatabaseSync,directory,true)` 打开当前数据目录的数据库，结束后在 `finally` 关闭。手动导航使用 `scripts/access/browser.mjs` 的 `await visitPage(page,db,{platform,url})`。点击翻页、展开新会话或滚动加载更多前调用 `await accessStep(db,undefined,platform)`。仅查看已加载的信息无需额外申请。看板任务传入本轮运行 ID。
 

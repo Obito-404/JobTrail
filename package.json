@@ -1,0 +1,17 @@
+{
+  "name": "jobtrail",
+  "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "setup": "node --disable-warning=ExperimentalWarning .agents/skills/jobtrail/scripts/setup.mjs",
+    "start": "node --disable-warning=ExperimentalWarning .agents/skills/jobtrail/scripts/setup.mjs --dashboard-only",
+    "doctor": "node --disable-warning=ExperimentalWarning .agents/skills/jobtrail/scripts/jobs.mjs doctor --local",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "fflate": "0.8.4"
+  }
+}

@@ -1,7 +1,7 @@
 import { backup, DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { win32, join, resolve } from 'node:path';
 import { databaseName, openStore, saveSetting, setting, transaction } from './store.mjs';
 
 const tables = ['settings', 'resumes', 'jobs', 'actions', 'messages', 'job_progress'];
@@ -14,12 +14,13 @@ function verify(db) {
   for (const table of tables) db.prepare('SELECT * FROM ' + table + ' LIMIT 0').all();
 }
 
+// win32.basename accepts both Windows and POSIX separators in backups from other machines.
 function attachments(db, directory) {
   const files = new Map();
   for (const row of db.prepare('SELECT id, body FROM resumes').all()) {
     const resume = JSON.parse(row.body);
     if (!resume.file) continue;
-    const file = basename(resume.file);
+    const file = win32.basename(resume.file);
     if (!/^[0-9a-f]{64}(?:\.[a-z0-9_-]+)?$/i.test(file) || !file.startsWith(resume.sha256)) {
       throw new Error('简历附件名称和校验值不一致');
     }
@@ -90,9 +91,12 @@ export async function restoreStore(directory, { id, confirm }) {
   try {
     db.prepare('ATTACH DATABASE ? AS saved').run(source);
     transaction(db, () => {
+      // Registration belongs to this machine, never to the imported database.
+      const localLogin = setting(db, 'loginLauncher', false);
       for (const table of tables) {
         db.exec('DELETE FROM main.' + table + '; INSERT INTO main.' + table + ' SELECT * FROM saved.' + table);
       }
+      saveSetting(db, 'loginLauncher', localLogin);
       const hasTable = (schema, table) => db.prepare("SELECT 1 FROM " + schema + ".sqlite_schema WHERE name=? AND type='table'").get(table);
       db.exec('DELETE FROM main.round_reports');
         db.exec('DELETE FROM main.automation_events');
@@ -107,7 +111,7 @@ export async function restoreStore(directory, { id, confirm }) {
       for (const row of db.prepare('SELECT id,body FROM resumes').all()) {
         const resume = JSON.parse(row.body);
         if (!resume.file) continue;
-        resume.file = resolve(directory, 'resumes', basename(resume.file));
+        resume.file = resolve(directory, 'resumes', win32.basename(resume.file));
         update.run(JSON.stringify(resume), row.id);
       }
       // Restoring a snapshot must never resume unattended sending.

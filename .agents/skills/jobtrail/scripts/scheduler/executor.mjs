@@ -1,6 +1,7 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { findTool } from '../os/index.mjs';
+import { delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const skill = fileURLToPath(new URL('../../', import.meta.url));
@@ -11,19 +12,8 @@ export function codexPath() {
   if (cli && existsSync(cli)) return cli;
   if (Date.now() - checked < 60_000) return null;
   checked = Date.now();
-  const windows = process.platform === 'win32';
-  const paths = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute);
-  cli = paths.map(dir => join(dir, windows ? 'codex.exe' : 'codex')).find(existsSync);
-  if (!cli && windows) {
-    try {
-      const location = execFileSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
-        'Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation'],
-        { encoding:'utf8', timeout:4000, windowsHide:true, stdio:['ignore','pipe','ignore'] }).trim();
-      const bundled = join(location, 'app', 'resources', 'codex.exe');
-      if (isAbsolute(location) && existsSync(bundled)) cli = bundled;
-    } catch { /* A missing executor is shown in the plan and run history. */ }
-  }
-  return cli ?? null;
+  cli = findTool('codex');
+  return cli;
 }
 
 // No shell, user-supplied command, transcript log or persistent Codex thread.
@@ -32,6 +22,9 @@ export function executeCodex({ directory, id, prompt, signal }) {
   if (!executable) return 'cli';
   const data = resolve(directory);
   const env = { ...process.env, JOBTRAIL_DATA_DIR: data, JOBTRAIL_RUN_ID: id };
+  // The Skill may have installed a private Node runtime outside the user's PATH.
+  const ego = findTool('ego-browser');
+  env.PATH = [dirname(process.execPath), ego && dirname(ego), env.PATH].filter(Boolean).join(delimiter);
   delete env.CODEX_THREAD_ID;
   const args = ['exec', '--ephemeral', '--skip-git-repo-check', '--color', 'never', '--cd', skill,
     '--sandbox', 'workspace-write', '--add-dir', data, '-c', 'sandbox_workspace_write.network_access=true',

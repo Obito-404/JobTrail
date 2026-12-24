@@ -1,6 +1,6 @@
 # 本地命令
 
-从 Skill 目录运行 `node scripts/jobs.mjs <命令>`，或使用脚本的绝对路径。写入命令带 `--input <UTF-8 JSON 文件>`，支持 `--input -` 从标准输入读取。结果是 JSON。使用独立的 `--data-dir <路径>` 做模拟和验证，Windows 默认数据目录为 `%LOCALAPPDATA%/JobTrail`。
+从 Skill 目录运行 `node scripts/jobs.mjs <命令>`，或使用脚本的绝对路径。写入命令带 `--input <UTF-8 JSON 文件>`，支持 `--input -` 从标准输入读取。结果是 JSON。使用独立的 `--data-dir <路径>` 做模拟和验证，Windows 默认数据目录为 `%LOCALAPPDATA%/JobTrail`，macOS 为 `~/.jobtrail`。
 
 | 命令 | 用途与输入 |
 |---|---|
@@ -208,7 +208,7 @@
 
 ## 本地看板
 
-用 `doctor --local` 返回的 `dashboard.path` 定位看板目录。若 `dashboard.status` 为 `needs_install`，先在该目录运行 `npm ci`。进入看板目录运行 `node start.mjs --summary`。命令读取本地数据库，输出看板网址和按平台统计的 JSON。Windows 可直接双击项目根目录下的「打开投递看板.cmd」。`node update.mjs --summary` 可刷新本地静态快照 `dashboard/index.html`，页面源码保存在 `dashboard/index.template.html`。需要指定数据目录时追加 `--data-dir`。
+用 `doctor --local` 返回的 `dashboard.path` 定位看板目录。若 `dashboard.status` 为 `needs_install`，按 Skill「唤醒即检查」的看板范围征得同意后安装并复查。进入看板目录运行 `node start.mjs --summary`。命令读取本地数据库，输出看板网址和按平台统计的 JSON。Windows 可双击项目根目录下的「打开投递看板.cmd」，macOS 用「打开投递看板.command」。`node update.mjs --summary` 可刷新本地静态快照 `dashboard/index.html`，页面源码保存在 `dashboard/index.template.html`。需要指定数据目录时追加 `--data-dir`。
 
 「自动求职」`#automation` 在「计划设置」选模式、平台和任务，预览后保存。在「操作间隔」调整秒数、查看每日用量。「最近运行」默认显示 3 次，可查看最近 10 次。点任意任务展开该次运行日志、平台结果与用量。运行中的任务会实时更新，回看历史不会触发任务。「今天」显示下一次执行和仍需处理的问题。静态快照没有调度功能。恢复数据库备份后看板计划保持暂停。
 

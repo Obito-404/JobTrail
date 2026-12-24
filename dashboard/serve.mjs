@@ -263,7 +263,7 @@ export function createDashboardServer(directory, { execute } = {}) {
           if (path === '/api/profile/automation') {
             try {
               const info = automationRequest(directory, input);
-              if (!Object.hasOwn(input,'intervals')) server.emit('plan-saved');
+              if (!Object.hasOwn(input,'intervals')) server.emit('plan-saved', input);
               return json(res, info);
             }
             catch (error) {

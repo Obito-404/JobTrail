@@ -1,3 +1,4 @@
+import { loginHandler } from '../.agents/skills/jobtrail/scripts/os/index.mjs';
 import { saveIntervals } from '../.agents/skills/jobtrail/scripts/access/intervals.mjs';
 import { automationStatus, saveAutomation } from '../.agents/skills/jobtrail/scripts/scheduler/plan.mjs';
 import { store } from '../.agents/skills/jobtrail/scripts/scheduler/store.mjs';
@@ -28,7 +29,7 @@ export function automationRequest(directory, input) {
     else if (input !== undefined) return saveAutomation(db,input);
     return automationStatus(db);
   });
-  return { ...info, cliAvailable:Boolean(codexPath()), worker:workerStatus(directory), supportsLogin:process.platform==='win32' };
+  return { ...info, cliAvailable:Boolean(codexPath()), worker:workerStatus(directory), supportsLogin:Boolean(loginHandler) };
 }
 
 // Production launches an independent worker. Tests may supply a local executor
@@ -48,8 +49,8 @@ export function startAutomation(server, directory, execute) {
     watchdog.unref();
     server.once('close',()=>clearInterval(watchdog));
   });
-  server.on('plan-saved', () => {
+  server.on('plan-saved', input => {
     launchWorker(directory);
-    configureLogin(directory);
+    if (input?.config || input?.pause) configureLogin(directory);
   });
 }

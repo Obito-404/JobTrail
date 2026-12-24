@@ -1,6 +1,6 @@
 # JobTrail 执行架构
 
-看板与 Skill 共用本机数据目录、求职规则和 SQLite。用户配置与定时执行分离。默认不开启计划、外发或 Windows 登录启动。
+看板与 Skill 共用本机数据目录、求职规则和 SQLite。用户配置与定时执行分离。默认不开启计划、外发或系统登录启动。
 
 ```mermaid
 flowchart TD
@@ -32,7 +32,8 @@ flowchart TD
 | `scripts/access/intervals.mjs`、`browser.mjs` | 共用的秒数配置、下一次允许操作的时间、浏览器导航、发送前等待与限制识别。 |
 | `scripts/scheduler/limits.mjs` | 在 SQLite 事务中核对并更新访问计数和平台暂停状态。额外检查定时任务的访问窗口与每轮额度。 |
 | `scripts/scheduler/activity.mjs`、`dashboard/activity.js` | 将平台事件和受限的 AI 步骤转换为固定文案。前端按运行 ID 和序号增量读取。 |
-| `scripts/scheduler/worker.mjs`、`launcher.mjs` | 进程互斥、心跳、暂停退出和可选的 Windows 登录恢复。 |
+| `scripts/setup.mjs`、`scripts/os/` | Windows 和 macOS 共用的环境初始化、工具定位、数据目录和登录启动设置。 |
+| `scripts/scheduler/worker.mjs`、`launcher.mjs` | 进程互斥、心跳、暂停退出和可选的系统登录恢复。 |
 | `scripts/scheduler/queue.mjs`、`runner.mjs` | 领取、合并、限时、汇总和重试。 |
 | `scripts/scheduler/authorization.mjs`、`actions.mjs` | 本轮授权、每日上限、动作去重和实际结果。 |
 | `scripts/platforms/` | 四个平台的页面特征、统一读取接口和增量检查。 |

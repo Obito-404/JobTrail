@@ -9,11 +9,13 @@ import { runDue } from './runner.mjs';
 import { finishRun } from './queue.mjs';
 import { inspectPlatform } from '../platforms/probe.mjs';
 
-export function startWorker(directory, { execute, inspect=inspectPlatform, interval=5000 } = {}) {
+export function startWorker(directory, { execute, inspect=inspectPlatform, interval=5000, login=false } = {}) {
+  if (login && !store(directory, false, db => readPlan(db)?.config.startAtLogin)) return null;
   const owner = randomUUID();
   const signal = new AbortController();
   const acquired = store(directory,true,db => transaction(db,()=>{
-    if (!readPlan(db)?.config.enabled || alive(setting(db,'workerLease',null))) return false;
+    const config = readPlan(db)?.config;
+    if (!config?.enabled || (login && !config.startAtLogin) || alive(setting(db,'workerLease',null))) return false;
     saveSetting(db,'workerLease',{owner,pid:process.pid,time:Date.now()});
     saveSetting(db,'workerError',null);
     return true;
@@ -57,6 +59,8 @@ export function startWorker(directory, { execute, inspect=inspectPlatform, inter
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta.url && process.argv[2]) {
-  const stop = process.argv[3]==='--launch' ? launchWorker(resolve(process.argv[2])) : startWorker(resolve(process.argv[2]));
+  const directory = resolve(process.argv[2]);
+  const stop = process.argv[3] === '--launch' ? launchWorker(directory, true)
+    : startWorker(directory, { login: process.argv[3] === '--login' });
   if (stop) for (const event of ['SIGTERM','SIGINT']) process.once(event,stop);
 }

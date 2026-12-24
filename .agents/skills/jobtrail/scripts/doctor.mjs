@@ -1,4 +1,5 @@
 import { maxNavigationWait } from './access/intervals.mjs';
+import { findTool } from './os/index.mjs';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -18,7 +19,7 @@ const platformLabels = {
 };
 
 function runEgo(args, timeout) {
-  return spawnSync('ego-browser', args, { encoding: 'utf8', timeout, windowsHide: true });
+  return spawnSync(findTool('ego-browser') ?? 'ego-browser', args, { encoding: 'utf8', timeout, windowsHide: true });
 }
 
 function egoOutput(result) {
@@ -91,7 +92,7 @@ function inspectStore(DatabaseSync, directory) {
   }
 }
 
-export async function doctor(directory, requestedPlatforms, localOnly) {
+export async function inspectSqlite() {
   let DatabaseSync;
   let sqlite;
   try {
@@ -110,13 +111,22 @@ export async function doctor(directory, requestedPlatforms, localOnly) {
     sqlite = { status: 'missing', message: '当前 Node 无法使用 node:sqlite，请使用带该模块的 Node.js 22 或更新版本' };
   }
 
-  const saved = inspectStore(DatabaseSync, directory);
+  return { DatabaseSync, sqlite };
+}
+
+export function inspectBrowser() {
   const ego = runEgo(['--version'], 5000);
-  const cliReady = ego.status === 0 && !ego.error;
-  const cli = cliReady
+  return ego.status === 0 && !ego.error
     ? { status: 'ready', version: egoOutput(ego).match(/^ego-browser\s+\S+/m)?.[0] }
     : { status: ego.error?.code === 'ENOENT' ? 'missing' : 'unavailable',
       message: ego.error?.code === 'ENOENT' ? '未找到 ego-browser 命令，请安装或检查 PATH' : 'ego-browser 命令无法运行' };
+}
+
+export async function doctor(directory, requestedPlatforms, localOnly) {
+  const { DatabaseSync, sqlite } = await inspectSqlite();
+  const saved = inspectStore(DatabaseSync, directory);
+  const cli = inspectBrowser();
+  const cliReady = cli.status === 'ready';
   const { preferences, applyGrants, resumes, activeAccounts = [] } = saved.profile;
   const ids = requestedPlatforms.length ? requestedPlatforms : Object.keys(platforms);
   const browser = localOnly || !cliReady || !ids.length

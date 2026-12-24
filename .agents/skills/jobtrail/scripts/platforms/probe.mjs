@@ -1,3 +1,4 @@
+import { findTool } from '../os/index.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -63,7 +64,7 @@ export { closeProbe };
 
 export async function inspectPlatform(platform, account, interviews, signal, context) {
   const module = JSON.stringify(import.meta.url);
-  const invoke = code => exec('ego-browser',['nodejs','-e','await (await import('+module+')).'+code],
+  const invoke = code => exec(findTool('ego-browser') ?? 'ego-browser',['nodejs','-e','await (await import('+module+')).'+code],
     {windowsHide:true,timeout:85000+3*maxNavigationWait,signal,maxBuffer:512*1024});
   let stdout;
   try {

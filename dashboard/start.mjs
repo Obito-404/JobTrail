@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { openUrl } from '../.agents/skills/jobtrail/scripts/os/index.mjs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { dataDirectory, readSnapshot, refreshPage } from './snapshot.mjs';
@@ -46,10 +47,7 @@ if (!await existing()) {
 
 const snapshot = readSnapshot(directory);
 refreshPage(snapshot);
-if (values.open && process.platform === 'win32') {
-  const browser = spawn('explorer.exe', [url], { stdio: 'ignore', windowsHide: true });
-  browser.unref();
-}
+if (values.open) openUrl(url);
 if (values.summary) {
   process.stdout.write(JSON.stringify({
     url, generatedAt: snapshot.generatedAt, platforms: snapshot.platformStats, summary: snapshot.summary,

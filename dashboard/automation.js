@@ -446,7 +446,7 @@
               <p v-else-if="send.length">{{enabled && !dirty?'已授权':enabled?'保存后':'开启后'}}{{send.join('、')}}。</p>
               <p v-else>只同步和保存，不会发送简历或消息。</p>
             </div>
-            <label v-if="info.supportsLogin" class="auto-login"><input type="checkbox" v-model="form.startAtLogin">登录 Windows 后自动恢复</label>
+            <label v-if="info.supportsLogin" class="auto-login"><input type="checkbox" v-model="form.startAtLogin">登录系统后自动恢复</label>
             <p class="auto-hint">可关闭看板，请保持电脑唤醒。运行会使用 Codex 额度。<template v-if="!form.startAtLogin">重启后需打开一次看板。</template></p>
             <p v-if="planProblem || missing.length" class="auto-tip" role="status">{{planProblem || '开启前请补充或核对'+missing.join('、')+'。'}}</p>
             <p v-if="error || notice" role="status" class="status-line" :class="{error:!!error}">{{ error || notice }}</p>

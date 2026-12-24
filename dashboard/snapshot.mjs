@@ -1,8 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { workScheduleLabels } from '../.agents/skills/jobtrail/scripts/work-schedule.mjs';
 import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+export { dataDirectory } from '../.agents/skills/jobtrail/scripts/os/index.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { publicJobUrl } from '../.agents/skills/jobtrail/scripts/job-links.mjs';
 import { chatKey } from '../.agents/skills/jobtrail/scripts/messages.mjs';
@@ -17,8 +16,6 @@ import { platforms } from '../.agents/skills/jobtrail/scripts/platforms.mjs';
 import { savedMatchAssessment } from '../.agents/skills/jobtrail/scripts/listings.mjs';
 import { exclusionCategory, historicalRecheck, reviewCategories } from '../.agents/skills/jobtrail/scripts/review-reasons.mjs';
 
-export const dataDirectory = override => resolve(override ?? (process.env.LOCALAPPDATA
-  ? join(process.env.LOCALAPPDATA, 'JobTrail') : join(homedir(), '.jobtrail')));
 export const dashboardTemplate = new URL('./index.template.html', import.meta.url);
 
 const jobKey = (platform, id) => JSON.stringify([platform, id]);

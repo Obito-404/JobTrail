@@ -59,6 +59,15 @@ function complete(db,id,now,platform='boss',scope='messages',status='complete') 
   return recordSync(db,{platform,account:'demo',scope,status,note:'测试',checkedAt:now.toISOString()},id);
 }
 
+test('旧登录启动项不能启动未勾选登录恢复的计划', t => {
+  const { dir, start } = fixture(t);
+  start();
+  const stop = startWorker(dir, { login: true, execute: async () => {} });
+  if (stop) stop();
+  assert.equal(stop, null);
+  assert.equal(workerStatus(dir).online, false);
+});
+
 test('四个平台使用同一采集接口，过滤跨站和缺字段的岗位链接',()=>{
   for(const [platform,url] of Object.entries({boss:'https://www.zhipin.com/job_detail/demo.html',
     '51job':'https://jobs.51job.com/shanghai/123.html',liepin:'https://www.liepin.com/job/123.shtml',

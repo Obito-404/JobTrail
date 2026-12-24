@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dataDirectory } from './os/index.mjs';
+import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
 import { doctor } from './doctor.mjs';
 import { dashboardUrl } from './dashboard.mjs';
@@ -97,8 +97,7 @@ async function main() {
 
   const selected = [...new Set((values.platform ?? []).map(platformId))];
   const runId = process.env.JOBTRAIL_RUN_ID || values['run-id'];
-  const directory = resolve((runId ? process.env.JOBTRAIL_DATA_DIR : null) ?? values['data-dir'] ?? (process.env.LOCALAPPDATA
-    ? join(process.env.LOCALAPPDATA, 'JobTrail') : join(homedir(), '.jobtrail')));
+  const directory = dataDirectory((runId ? process.env.JOBTRAIL_DATA_DIR : null) ?? values['data-dir']);
   if (runId && ['backup','restore','grant-save','account-save','prefs-save','automation-save','intervals-save','access-resume','company-save','resume-save','resume-restore','thread-save'].includes(command)) {
     throw new Error('定时执行期间不能修改计划、账号、授权或档案');
   }
@@ -118,7 +117,11 @@ async function main() {
     if (command === 'backups') return listBackups(directory);
     if (command === 'backup') return backupStore(directory);
     if (!values.input) throw new Error('请提供备份 id 和恢复确认');
-    return restoreStore(directory, jsonInput(values.input));
+    const result = await restoreStore(directory, jsonInput(values.input));
+    const { configureLogin } = await import('./scheduler/launcher.mjs');
+    try { configureLogin(directory); }
+    catch { result.warning = '已恢复且计划已暂停，请在系统中检查旧的登录启动项。'; }
+    return result;
   }
   if (!writers.has(command) && !readers.has(command)) throw new Error(`未知命令 ${command}`);
   if (selected.length > 1) throw new Error('该命令一次使用一个平台');

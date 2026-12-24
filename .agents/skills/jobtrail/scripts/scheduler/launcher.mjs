@@ -1,4 +1,5 @@
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { findTool, loginHandler } from '../os/index.mjs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,31 +20,30 @@ export function workerStatus(directory) {
   });
 }
 
-export function launchWorker(directory) {
-  if (!store(directory,false,db=>readPlan(db)?.config.enabled) || workerStatus(directory).online) return;
+export function launchWorker(directory, login = false) {
+  const config = store(directory,false,db=>readPlan(db)?.config);
+  if (!config?.enabled || (login && !config.startAtLogin) || workerStatus(directory).online) return;
   const child = spawn(process.execPath,['--disable-warning=ExperimentalWarning',workerFile,resolve(directory)],
     { detached:true, stdio:'ignore', windowsHide:true });
   child.once('error',()=>store(directory,true,db=>saveSetting(db,'workerError','后台进程启动失败，请重新打开看板')));
   child.unref();
 }
 
-// Only a user-requested transition changes this installation's Windows sign-in entry.
+// Only change this data directory's sign-in entry upon explicit plan updates.
 export function configureLogin(directory) {
-  if (process.platform !== 'win32') return;
+  if (!loginHandler) return;
   const settingName = 'loginLauncher';
-  const active = store(directory,false,db=>{
-    const plan = readPlan(db);
-    return { requested:Boolean(plan?.config.enabled && plan.config.startAtLogin), installed:setting(db,settingName,false) };
+  const { enabled, installed } = store(directory, false, db => {
+    const { config } = readPlan(db) ?? {};
+    return { enabled: Boolean(config?.enabled && config.startAtLogin), installed: setting(db, settingName, false) };
   });
-  if (active.requested===active.installed) return;
-  const name = 'JobTrail-' + createHash('sha256').update(resolve(directory).toLowerCase()).digest('hex').slice(0,12);
-  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
-  const line = [process.execPath, workerFile, resolve(directory)].map(s=>'"'+s+'"').join(' ')+' --launch';
+  if (!enabled && !installed) return;
+  const path = resolve(directory);
+  const id = createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex').slice(0,12);
   try {
-    if (active.requested && line.length > 260) throw new Error();
-    execFileSync('reg.exe', active.requested
-      ? ['add',key,'/v',name,'/t','REG_SZ','/d',line,'/f']
-      : ['delete',key,'/v',name,'/f'], {windowsHide:true,stdio:'ignore',timeout:5000});
-    store(directory,true,db=>saveSetting(db,settingName,active.requested));
-  } catch { throw new Error('计划已保存，Windows 登录启动项更新失败，请检查后重试'); }
+    // Re-save paths when the installation or Node version has moved.
+    const tools = enabled && process.platform === 'darwin' ? [findTool('codex'), findTool('ego-browser')] : [];
+    loginHandler({ id, directory: path, worker: workerFile, enabled, tools });
+    store(directory,true,db=>saveSetting(db,settingName,enabled));
+  } catch { throw new Error('计划已保存，系统登录启动项更新失败，请检查权限和安装路径后重试'); }
 }
