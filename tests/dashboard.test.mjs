@@ -521,10 +521,13 @@ test('简历只用一个富文本编辑区，旧标题、加粗和列表可无�
   assert.equal(state.doc.textContent,doc.textContent);
   assert.equal(documentData(state.doc).format[1].pageBreak,true);
   assert.equal(state.doc.textBetween(state.selection.from,state.selection.to),'项目经历');
-  const key=key=>state.plugins.some(p=>p.props.handleKeyDown?.({state,dispatch},{key,ctrlKey:true}));
+  // ProseMirror maps Mod to Command on macOS and Control on Windows.
+  const mac=process.platform==='darwin';
+  const key=(key,shiftKey=false)=>state.plugins.some(p=>p.props.handleKeyDown?.(
+    {state,dispatch},{key,shiftKey,metaKey:mac,ctrlKey:!mac}));
   assert.equal(key('z'),true);
   assert.ok(state.doc.eq(doc));
-  assert.equal(key('y'),true);
+  assert.equal(mac ? key('z',true) : key('y'),true);
   assert.equal(state.doc.child(1).attrs.pageBreak,true);
   insertSection('技能清单')(state,dispatch);
   setKind('bullet')(state,dispatch);
