@@ -16,6 +16,17 @@ const files = unzipSync(archive, { filter({ name, attrs }) {
 } });
 const standalone = unzipSync(readFileSync(new URL('../dist/jobtrail-skill.zip', import.meta.url)));
 const prefix = 'JobTrail/.agents/skills/jobtrail/';
+const license = readFileSync(new URL('../LICENSE', import.meta.url), 'utf8');
+assert.match(license, /Commons Clause.*License Condition v1\.0/);
+assert.match(license, /Apache License\s+Version 2\.0, January 2004/);
+assert.equal(Buffer.from(files['JobTrail/LICENSE']).toString(), license);
+assert.equal(Buffer.from(standalone['jobtrail/LICENSE']).toString(), license);
+assert.equal(JSON.parse(Buffer.from(files['JobTrail/package.json'])).license, 'SEE LICENSE IN LICENSE');
+assert.equal(JSON.parse(Buffer.from(standalone['jobtrail/dashboard/package.json'])).license, 'SEE LICENSE IN ../LICENSE');
+for (const asset of ['LICENSE-lucide.txt', 'noto-sans-sc/LICENSE.txt']) {
+  const original = readFileSync(new URL('../dashboard/assets/' + asset, import.meta.url));
+  assert.deepEqual(Buffer.from(standalone['jobtrail/dashboard/assets/' + asset]), original);
+}
 assert.ok(standalone['jobtrail/SKILL.md']);
 assert.ok(standalone['jobtrail/scripts/os/install-ego.sh']);
 assert.equal(Object.keys(standalone).length, Object.keys(files).filter(name => name.startsWith(prefix)).length);

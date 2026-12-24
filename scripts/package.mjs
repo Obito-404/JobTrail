@@ -17,7 +17,7 @@ const allowed = [
 ];
 // Never walk the working tree. Even ignored HTML snapshots can contain personal records.
 const files = new Set([
-  'README.md','.gitignore','package.json','一键初始化.cmd','打开投递看板.cmd','一键初始化.command','打开投递看板.command',
+  'README.md','LICENSE','.gitignore','package.json','一键初始化.cmd','打开投递看板.cmd','一键初始化.command','打开投递看板.command',
   ...['setup.ps1','setup.sh','setup.mjs','os/windows.mjs','os/macos.mjs','os/index.mjs','os/install-ego.ps1','os/install-ego.sh']
     .map(name => skill + '/scripts/' + name),
   ...tracked.filter(path => allowed.some(rule => rule.test(path))),
@@ -33,8 +33,8 @@ for (const file of files) {
   const executable = /\.(command|sh)$/.test(file);
   let bytes = readFileSync(source);
   if (file === 'package.json') {
-    const { name, private: isPrivate, engines, scripts: { setup, start, doctor } } = JSON.parse(bytes);
-    bytes = strToU8(JSON.stringify({ name, private: isPrivate, engines, scripts: { setup, start, doctor } }, null, 2) + '\n');
+    const { name, private: isPrivate, license, engines, scripts: { setup, start, doctor } } = JSON.parse(bytes);
+    bytes = strToU8(JSON.stringify({ name, private: isPrivate, license, engines, scripts: { setup, start, doctor } }, null, 2) + '\n');
   } else if (file === 'README.md') {
     bytes = strToU8(bytes.toString().replace('src="dashboard/', 'src="' + skill + '/dashboard/'));
   } else if (file.startsWith('dashboard/') && file.endsWith('.mjs')) {
@@ -58,8 +58,10 @@ function archive(name, contents) {
     console.log('已打包 ' + Object.keys(contents).length + ' 个文件到 ' + output);
   } finally { rmSync(temp, { force: true }); }
 }
-archive('JobTrail.zip', entries);
 const prefix = 'JobTrail/' + skill + '/';
+// Keep the combined license with the Skill even when copied out of the full release.
+entries[prefix + 'LICENSE'] = entries['JobTrail/LICENSE'];
+archive('JobTrail.zip', entries);
 const standalone = Object.fromEntries(Object.entries(entries)
   .filter(([path]) => path.startsWith(prefix))
   .map(([path, entry]) => ['jobtrail/' + path.slice(prefix.length), entry]));

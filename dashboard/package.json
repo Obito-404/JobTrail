@@ -1,6 +1,7 @@
 {
   "name": "jobtrail-dashboard",
   "private": true,
+  "license": "SEE LICENSE IN ../LICENSE",
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning start.mjs",
     "test": "node --disable-warning=ExperimentalWarning --test ../tests/*.test.mjs"
