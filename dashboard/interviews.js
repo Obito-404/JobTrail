@@ -231,6 +231,7 @@
           if(r.applied||r.resumeSent)return '已投递';
           return r.contacted?'已开聊':'待核实';
         }
+        if(r.status==='interview')return '邀约待确认';
         if(r.status==='needs_review')return '结果待补录';
         const n=roundName(r.rounds.length);
         return ({upcoming:last(r)?.time||'待定',waiting:n+'结束',done:r.result||'待补录',offer:r.accepted?'已接受':'待决定',reply:'新来信',sent:'已投递',follow:'可跟进',archive:'已归档'})[r.phase];

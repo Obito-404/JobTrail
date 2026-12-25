@@ -1,3 +1,5 @@
+import { readBossMessage } from './platforms/boss.mjs';
+
 // These functions run on the rendered BOSS communication page. Only the contact
 // list is clicked. No editor, send button, attachment or hidden endpoint is used.
 function listState() {
@@ -6,8 +8,12 @@ function listState() {
   if (/访问过于频繁|请求过于频繁|Too Many Requests/i.test(header)) return { stop:'limited' };
   if (/安全验证|人机验证|滑动验证/.test(header)) return { stop:'blocked' };
   if (document.querySelector('.label-list li.selected')?.innerText.trim() !== '全部') return { stop:'filter' };
-  if (document.querySelector('.nav-chat-num')?.textContent.trim() !== '0') return { stop:'unread' };
+  // Only reachable after the caller verified an empty unread filter. The
+  // badge exists but stays blank until the first conversation is selected.
+  if (!['','0'].includes(document.querySelector('.nav-chat-num')?.textContent.trim())) return { stop:'unread' };
   const list = document.querySelector('.user-list-content');
+  if ([...list?.querySelectorAll('.friend-content [class*="unread"],.friend-content [class*="badge"],.friend-content [class*="red-dot"],.friend-content [class*="red-point"]') ?? []]
+    .some(n=>n.getClientRects().length)) return {stop:'unread'};
   const row = list?.querySelector('li .friend-content')?.closest('li');
   if (!row?.offsetHeight) return { stop:'list' };
   const height = row.offsetHeight;
@@ -18,7 +24,7 @@ function listState() {
 function selectReadContact({ index, height }) {
   const list = document.querySelector('.user-list-content');
   if (!list || document.querySelector('.label-list li.selected')?.innerText.trim() !== '全部'
-    || document.querySelector('.nav-chat-num')?.textContent.trim() !== '0') return { stop:'unread' };
+    || !['','0'].includes(document.querySelector('.nav-chat-num')?.textContent.trim())) return { stop:'unread' };
   const top = list.getBoundingClientRect().top;
   const item = [...list.querySelectorAll('li .friend-content')].find(el =>
     Math.round((el.closest('li').getBoundingClientRect().top - top + list.scrollTop) / height) === index);
@@ -82,6 +88,17 @@ function readBubbles() {
     first: list.firstElementChild?.getAttribute('data-mid'),
     canScroll: list.parentElement.scrollHeight > list.parentElement.clientHeight + 1,
     more: Boolean(chat.querySelector('.pre-loading')?.innerText.trim()) };
+}
+
+// Single, already opened conversation. Do not touch the contact list when
+// other rows are unread. A changed or incomplete last bubble invalidates it.
+export async function visibleBossChat(page) {
+  const chat=await page.evaluate(readBubbles);
+  const latest=chat?.messages.findLast(m=>m.direction!=='system');
+  if (!latest) return null;
+  const live=await page.evaluate(readBossMessage,false);
+  if (!live?.id || live.id!==latest.id || live.direction!==latest.direction) return null;
+  return {messages:chat.messages,latest,readOnly:true,partial:Boolean(chat.skipped || chat.more || chat.canScroll)};
 }
 
 export async function collectBossChats(page, { start = 0, limit = 20, unreadChecked = false }, store, beforeAccess) {

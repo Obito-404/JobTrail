@@ -199,7 +199,7 @@
           {key:'today',name:'今天的面试',action:'看安排',rows:booked.filter(r=>r.date===day)},
           {key:'upcoming',name:'接下来的面试',action:'看安排',rows:booked.filter(r=>r.date>day).slice(0,3)},
           {key:'reply',name:'HR 来信',action:'查看沟通',rows:records.filter(r=>r.needsReply && !r.clarifying && r.lifecycle?.group!=='ended').sort((a,b)=>(b.lastInboundAt||'').localeCompare(a.lastInboundAt||''))},
-          {key:'confirm',name:'待确认',action:'更新进展',rows:meetings.filter(r=>['passed','needs_review'].includes(r.status)||booked.includes(r)&&(!r.date||r.date<day))},
+          {key:'confirm',name:'待确认',action:'更新进展',rows:meetings.filter(r=>['interview','passed','needs_review'].includes(r.status)||booked.includes(r)&&(!r.date||r.date<day))},
           {key:'clarify',name:'待澄清',action:'查看沟通',rows:records.filter(r=>r.clarifying)},
           {key:'followup',name:'可跟进',action:'查看沟通',rows:records.filter(r=>r.followupReady && !['ended','interviews'].includes(r.lifecycle?.group) && r.lifecycle?.phase!=='pending')},
           {key:'offer',name:'待决定',action:'查看 Offer',rows:meetings.filter(r=>r.status==='offer')},

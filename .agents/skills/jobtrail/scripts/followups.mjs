@@ -3,7 +3,7 @@ import { choice, platformId, requiredString, saveSetting, setting, timestamp, tr
 import { chatMetadata, listMessages } from './messages.mjs';
 import { listActions } from './history.mjs';
 import { effectivePrefs } from './profile.mjs';
-import { companyRule } from './listings.mjs';
+import { companyRule, listJobs } from './listings.mjs';
 import { interviewEnded, interviewTarget } from './interviews.mjs';
 
 export const threadKey = item => JSON.stringify([item.platform, item.account, item.threadId]);
@@ -45,7 +45,7 @@ export function saveThreadSettings(db, input) {
   });
 }
 
-export function conversations(db, platform, account, excludeActionId) {
+export function conversations(db, platform, account, excludeActionId, pendingApplications = new Set()) {
   const map = new Map();
   function get(item) {
     const key = threadKey(item);
@@ -59,6 +59,9 @@ export function conversations(db, platform, account, excludeActionId) {
   for (const row of listActions(db, platform, account, [])) {
     if (row.id === excludeActionId) continue;
     const action = row.body;
+    if (action.kind === 'apply' && row.status === 'pending') {
+      pendingApplications.add(JSON.stringify([action.platform,action.account,action.target]));
+    }
     if (action.kind === 'apply' || row.status === 'failed') continue;
     get({ ...action, threadId: action.target }).actions.push({ ...action, status: row.status });
   }
@@ -80,7 +83,8 @@ export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = pre
   const actions = group?.actions ?? [];
   const sent = actions.filter(item => item.status === 'verified');
   const followups = sent.filter(item => item.operation.startsWith('follow-up:'));
-  const pending = actions.some(item => item.status === 'pending');
+  const pendingMessage = actions.some(item => item.status === 'pending');
+  const pending = pendingMessage || entry.pendingApplication;
   const latest = messages.at(-1);
   const incoming = messages.findLast(msg => msg.direction === 'incoming');
   const outgoing = messages.findLast(msg => msg.direction === 'outgoing');
@@ -124,7 +128,8 @@ export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = pre
   const reason = manualArchive ? '已结束沟通' : !entry.threadId ? '缺少会话' : stopped ? '已停止跟进' : interviewExcluded ? '按面试进展跳过'
     : entry.interview ? '已进入面试流程，停止投递跟进' : archived ? '跟进后长期未回复，已归档'
     : blocked ? '已设为不再推荐'
-    : closed ? '岗位已下架' : pending ? '有待核实的发送' : ambiguous ? '会话关联多个岗位'
+    : closed ? '岗位已下架' : entry.pendingApplication ? '正式投递结果待核实'
+    : pending ? '有待核实的发送' : ambiguous ? '会话关联多个岗位'
     : !canFollow ? '当前进展不宜跟进'
     : needsReply || latest?.direction === 'incoming' ? '最后一条是来信'
     : followups.length >= prefs.maxFollowups ? '达到跟进次数'
@@ -136,7 +141,7 @@ export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = pre
   return {
     currentStage, clarifying, lastInboundAt, lastOutboundAt, lastSyncAt, followupCount: followups.length, stopped, needsReply,
     latestMessageId: latest?.id ?? null, readWithoutReply, daysSinceOutbound: days,
-    followupReady: !reason, followupReason: reason, pendingMessage: pending, blocked, companyMode: mode, interviewExcluded,
+    followupReady: !reason, followupReason: reason, pendingMessage, blocked, companyMode: mode, interviewExcluded,
   };
 }
 
@@ -162,6 +167,21 @@ export function enrichPipeline(db, rows, threads, override = {}) {
       entry.followupReason = '同一会话已列出';
     }
     if (entry.threadId) seen.add(key);
+  }
+  // An unsent conversation is still a candidate. Use the same current
+  // exclusions as the job list, without reclassifying prior deliveries.
+  const unsent=rows.filter(r=>r.followupReady && r.jobId && !r.applied && !r.resumeSent);
+  if (unsent.length) {
+    const key=(platform,id)=>JSON.stringify([platform,id]);
+    const jobs=listJobs(db,null,override,unsent.map(r=>r.jobId));
+    const excluded=new Map(jobs.filter(j=>j.applicationCheck.status==='excluded')
+      .map(j=>[key(j.platform,j.id),j.applicationCheck.reason]));
+    for (const row of unsent) {
+      const id=key(row.platform,row.jobId);
+      if (!excluded.has(id)) continue;
+      row.followupReady=false;
+      row.followupReason=excluded.get(id) || '岗位不符合求职条件';
+    }
   }
   return rows;
 }

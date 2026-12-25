@@ -26,7 +26,9 @@ export function readDetail(expectedUrl) {
     || /\/(?:security-check|captcha(?:page)?)(?:[_./-]|$)/i.test(location.pathname)
     || location.hostname === 'safe.liepin.com') return { status: 'verification' };
   if (/\/(?:login|signin)(?:[./]|$)/i.test(location.pathname) || /请登录|登录后查看职位/.test(document.title)) return { status: 'login' };
-  if (location.origin !== url.origin || location.pathname !== url.pathname) return { status: 'redirected' };
+  if (location.origin !== url.origin || location.pathname !== url.pathname) {
+    return { status: 'redirected', actual:location.origin+location.pathname };
+  }
   let detail;
   if (url.hostname === 'jobs.51job.com') {
     const data = window.__NUXT__?.data?.map(row => row?.jobInfo?.detailJobInfo)
@@ -60,19 +62,22 @@ export function readDetail(expectedUrl) {
       description: text('.paragraph dd'), industry: fields['企业行业'], size: fields['人数规模'],
       workScheduleEvidence: ['作息','工作时间','工作制度','工作制','休息安排'].filter(label => fields[label])
         .map(label => `${label}：${fields[label]}`).join('\n'),
-      companyUrl: link('.title-box a[href*="/company/"]'), control: text('.job-apply-operate'),
+      companyUrl: link('.title-box a[href*="/company/"]'),
+      control: [text('.job-apply-operate'),text('.btn-main'),text('.btn-chat')].filter(Boolean).join(' '),
     };
   } else if (url.hostname === 'www.zhaopin.com') {
     const data = window.__INITIAL_STATE__?.jobDetail?.detailedPosition;
-    if (data && url.pathname === '/jobdetail/' + data.positionNumber + '.htm') detail = {
+    if (data && ['.htm','.html'].some(ext=>url.pathname === '/jobdetail/' + data.positionNumber + ext)) detail = {
       title: data.positionName, company: data.companyName, salaryLabel: text('.summary-planes__salary'),
       location: data.positionWorkCity, address: data.workAddress, degree: data.education,
       description: text('.describtion-card__detail-content'),
+      size: [...document.querySelectorAll('.join-company-info__value,.company-summary__text,.job-join-company__value')]
+        .map(n=>n.innerText?.trim()).find(line=>/^\d+\s*(?:[-~–]\s*\d+)?\s*人(?:以上|以下)?$/.test(line)),
       workScheduleEvidence: scheduleTags([...(Array.isArray(data.welfareTags)?data.welfareTags:[]),data.positionHighlight]),
     };
   }
   const closed = (detail?.control || header).match(/(?:该|本)?(?:职位|岗位)(?:已关闭|已下线|已下架|已过期|已结束|不存在|已停止招聘)/)?.[0];
-  const active = (detail?.control || header).match(/招聘中|立即投递|立即申请|立即沟通|立即聊|继续聊|沟通中|继续沟通|立即应聘/)?.[0];
+  const active = (detail?.control || header).match(/招聘中|立即投递|立即申请|立即沟通|立即聊|继续聊|聊一聊|沟通中|继续沟通|立即应聘/)?.[0];
   return { status: closed ? 'closed' : detail?.description ? 'found' : 'unavailable',
     evidence: closed || active, detail };
 }
@@ -111,8 +116,11 @@ export function detailPatch(row, result, points = []) {
     const match = Object.keys(levels).find(key => degree.includes(key));
     patch.education = { label: degree, minimum: levels[match] ?? null };
   }
-  const size = /^(\d+)\s*[-–]\s*(\d+)\s*人/.exec(clean(data.size));
+  const size = /^(\d+)\s*[-–~]\s*(\d+)\s*人/.exec(clean(data.size));
   if (size && +size[2] >= +size[1]) patch.companySize = { minEmployees: +size[1], maxEmployees: +size[2] };
+  const openSize = /^(\d+)\s*人(以上|以下)$/.exec(clean(data.size));
+  if (openSize) patch.companySize = openSize[2]==='以上'
+    ? { minEmployees:+openSize[1], maxEmployees:null } : { minEmployees:1, maxEmployees:+openSize[1] };
   if (data.companyUrl?.startsWith(new URL(url).origin + '/')) {
     patch.companyProfile = { url: data.companyUrl, sourceUrls: [url] };
   }
@@ -125,13 +133,19 @@ export function detailPatch(row, result, points = []) {
 }
 
 export async function collectDetail(page, row) {
-  const url = publicJobUrl(row.url, row.platform, row.id);
+  let url = publicJobUrl(row.url, row.platform, row.id);
   if (!url || !row.id || !row.platform) return { status: 'invalid-link' };
   await page.goto(url, { timeout: 15000 });
   await page.waitForFunction(detailReady, undefined, { timeout: 5000 }).catch(error => {
     if (!/timeout|timed out/i.test(error.message)) throw error;
   });
-  const result = await page.evaluate(readDetail, url);
+  let result = await page.evaluate(readDetail, url);
+  // 51job may replace /all/ with a city slug. Do not accept another listing.
+  if (row.platform==='51job' && result.status==='redirected' && publicJobUrl(result.actual,row.platform,row.id)) {
+    url=publicJobUrl(result.actual,row.platform,row.id);
+    row={...row,url};
+    result=await page.evaluate(readDetail,url);
+  }
   if (!['found', 'closed'].includes(result.status)) return { status: result.status };
   const workplace = await page.evaluate(readPlatformWorkplaces, url);
   if (['verification', 'redirected'].includes(workplace.status)) return { status: workplace.status };

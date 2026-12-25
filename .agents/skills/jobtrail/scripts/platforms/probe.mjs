@@ -28,27 +28,29 @@ export async function probeInBrowser(platform, includeInterviews, {directory,run
     const status = await site.login(page);
     if (status==='blocked' || status==='needs_login') return finish({status:status==='blocked'?'blocked':'login'});
     if (status!=='signed_in') return finish({status:'unknown'});
-    const header = await page.evaluate(s=>{
-      const label = document.querySelector(s.identity)?.innerText?.trim();
+    const label=await site.identity(page);
+    if (!label) return finish({status:'unknown'});
+    const identity = digest(label);
+    if (!expectedIdentity || expectedIdentity!==identity) return finish({status:'unknown'});
+    const href = spec.chat ?? await page.evaluate(()=>{
       const link = [...document.querySelectorAll('a[href]')].find(a=>a.getClientRects().length &&
         /^(消息|沟通|我的消息|沟通记录)\s*\d*\+?$/.test(a.innerText.trim()));
-      return {label,href:link?.href};
-    },spec);
-    if (!header.label) return finish({status:'unknown'});
-    const identity = digest(header.label);
-    if (!expectedIdentity || expectedIdentity!==identity) return finish({status:'unknown'});
-    const href = spec.chat ?? header.href;
+      return link?.href;
+    });
     if (!href) return finish({status:'unknown',identity});
     const url = new URL(href);
     if (url.protocol!=='https:' || !url.hostname.endsWith('.'+spec.domain)) return finish({status:'unknown',identity});
     await visit(url.href);
     await page.waitForSelector(spec.threads,{timeout:4000}).catch(()=>{});
+    if (await site.identity(page)!==label) return finish({status:'unknown'});
     const list = await site.conversations(page);
-    if (!list || list.unread) return finish({status:'unknown',identity});
+    if (!list || list.unread!==false) return finish({status:'unknown',identity});
     let appointments;
+    if (includeInterviews && !site.interviews) return finish({status:'unknown',identity});
     if (includeInterviews && site.interviews) {
       await visit(spec.interviews);
-      await page.waitForSelector('.info-primary-interview',{timeout:3000}).catch(()=>{});
+      await page.waitForSelector('.info-primary-interview, .info-primary-noninterview',{timeout:3000}).catch(()=>{});
+      if (await site.identity(page)!==label) return finish({status:'unknown'});
       const data = await site.interviews(page);
       if (!data?.active || data.skipped || (!data.rows.length && !data.empty)) return finish({status:'unknown',identity});
       appointments = digest(data.rows);

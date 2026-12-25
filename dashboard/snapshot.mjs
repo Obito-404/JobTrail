@@ -315,12 +315,13 @@ function buildSnapshot(db) {
   for (const row of records.filter(row => row.currentStage === 'interview' && row.company)) {
     interviews.push({
       recordKey: row.key, recordKeys:[row.key], group:"upcoming", linked: true, platform: row.platform, company: row.company, city: row.city,
-      title: row.title, status: 'scheduled', updatedAt: row.stageAt, rounds: [{date:null,time:null,note:''}],
+      title: row.title, status: 'interview', updatedAt: row.stageAt, rounds: [{date:null,time:null,note:''}],
     });
   }
   return {
     generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
-    platformStats, records, events, interviews: interviews.sort(compareInterviews), interviewLabels,
+    platformStats, records, events, interviews: interviews.sort(compareInterviews),
+    interviewLabels: { ...interviewLabels, interview: '邀约待确认' },
     allowReviewCategories: prefs.allowReviewCategories,
     dailyReport: dailyRoundReport(db, day.format(now), sources),
     setup: { resume: Boolean(sources.resumeId), locations: !!prefs.locations.length,

@@ -5,9 +5,10 @@ export default {
   "company": ".cname, .company-name",
   "salary": ".sal, .salary",
   "area": ".area, .job-area",
-  "identity": ".user-name, .username, .userName",
+  "identity": ".user-info.el-popover__reference, .tle a.uname, .user-name, .username, .userName",
   "threads": ".chat-list .chat-item, .conversation-list .conversation-item",
   "apply": [
+    "立即投递",
     "立即申请",
     "申请职位"
   ]

@@ -1,4 +1,4 @@
-import { setTimeout as delay } from 'node:timers/promises';
+import timers from 'node:timers/promises';
 import { platformId, transaction } from '../core.mjs';
 import { platforms } from '../platforms.mjs';
 import { runContext } from '../scheduler/authorization.mjs';
@@ -13,13 +13,22 @@ function currentConfig(db,runId,platform) {
   return plan.config;
 }
 
-// Sleep outside SQLite, only for the remaining interval. Always acquire
-// the slot under a write lock again: a concurrent caller may have gone first.
+// Timers can resolve just before the wall-clock deadline on Windows.
+// Only finish the original wait. A changed policy or a concurrent claim
+// still has to pass the usual check, and no browser action is retried.
+async function waitForInterval(db,runId,platform,ms) {
+  const deadline=Date.now()+ms;
+  recordActivity(db,runId,'wait',platform,{seconds:Math.ceil(ms/1000)});
+  await timers.setTimeout(ms);
+  const remaining=deadline-Date.now();
+  if (remaining>0 && remaining<=ms) await timers.setTimeout(remaining);
+}
+
+// Sleep outside SQLite. Claim once more under the usual access checks.
 async function waitOnce(db,runId,platform,claim) {
   const wait=claim();
   if (!wait) return;
-  recordActivity(db,runId,'wait',platform,{seconds:Math.ceil(wait/1000)});
-  await delay(wait);
+  await waitForInterval(db,runId,platform,wait);
   if (claim()) throw new Error('访问间隔已变化或被占用，请稍后重新核实');
 }
 
@@ -40,8 +49,7 @@ export async function reserveForExecution(db,input,runId) {
   try { return reserveAction(db,input,runId); }
   catch (error) {
     if (!error.waitMs) throw error;
-    recordActivity(db,runId,'wait',input.platform,{seconds:Math.ceil(error.waitMs/1000)});
-    await delay(error.waitMs);
+    await waitForInterval(db,runId,input.platform,error.waitMs);
     return reserveAction(db,input,runId);
   }
 }

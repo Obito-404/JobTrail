@@ -568,6 +568,40 @@ test('已授权代投只登记一次，已确认投递保留简历与独立读�
   assert.equal(listHistory(db,null,null,[]).length,1);
 });
 
+test('同岗位的正式投递回执待核实时，即使聊天发过简历也暂停跟进，核实后恢复',t=>{
+  const {db,directory}=fixture(t);
+  saveJobs(db,[listing]);
+  const cv=saveResume(db,directory,resume);
+  const {id}=reserveAction(db,{...thread,kind:'apply',authorization:'selected',resumeId:cv.id,onlineResumeVersion:'测试版'});
+  syncHistory(db,[{...history,kind:'resume_sent'}]);
+  saveJobProgress(db,[saved]);
+  saveMessages(db,[out]);
+  const [item]=rows(db);
+  assert.equal(item.pendingApplication,true);
+  assert.equal(item.pendingMessage,false);
+  assert.equal(item.followupReady,false);
+  assert.match(item.followupReason,/投递结果待核实/);
+  assert.throws(()=>reserveAction(db,message),/投递结果待核实/);
+  finishAction(db,{id,status:'failed',evidence:'平台已确认未提交'});
+  assert.equal(rows(db)[0].followupReady,true);
+});
+
+test('仅开聊的岗位按当前硬条件筛选跟进，保留已实际投递的跟进',t=>{
+  const {db}=fixture(t);
+  saveJobs(db,[listing]);
+  syncHistory(db,[{...history,kind:'contact',evidence:'我方发起会话',initiatedByUser:true}]);
+  saveJobProgress(db,[saved]);
+  saveMessages(db,[out]);
+  assert.equal(rows(db)[0].followupReady,true);
+  savePreferences(db,{locations:['广州']});
+  const [excluded]=rows(db);
+  assert.equal(excluded.followupReady,false);
+  assert.match(excluded.followupReason,/工作地点不符/);
+  assert.throws(()=>reserveAction(db,message),/工作地点不符/);
+  syncHistory(db,[{...history,kind:'apply'}]);
+  assert.equal(rows(db)[0].followupReady,true);
+});
+
 test('跟进按会话、发信日期和已确认次数筛选，拦截暂停、待核实和已回复', t => {
   const { db } = fixture(t);
   saveJobs(db,[listing]);
@@ -1278,7 +1312,8 @@ test('面试记录支持从投递明细更新与独立补录，结束后跨平�
     method: 'POST', headers: { 'Content-Type':'application/json', Origin:source }, body: JSON.stringify(input),
   });
   const { interviews: [invite] } = readSnapshot(directory);
-  assert.equal(invite.status,'scheduled');
+  assert.equal(invite.status,'interview');
+  assert.equal(readSnapshot(directory).interviewLabels[invite.status],'邀约待确认');
   assert.equal((await save({ company:'线下公司', status:'declined' }, 'https://example.org')).status,403);
   const opened = await (await save({ recordKey:invite.recordKey, status:'interviewing' })).json();
   const [manual] = opened.interviews;

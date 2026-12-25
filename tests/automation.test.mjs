@@ -1,4 +1,5 @@
 import test from 'node:test';
+import timers from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -29,7 +30,7 @@ import { orderDetails } from '../.agents/skills/jobtrail/scripts/workflows/ranki
 
 import { transaction, saveSetting } from '../.agents/skills/jobtrail/scripts/core.mjs';
 import { resumePlatform, takeStep } from '../.agents/skills/jobtrail/scripts/scheduler/limits.mjs';
-import { visitPage, accessStep, reserveForExecution } from '../.agents/skills/jobtrail/scripts/access/browser.mjs';
+import { visitPage, accessStep, reserveForExecution, waitForDispatch } from '../.agents/skills/jobtrail/scripts/access/browser.mjs';
 import { intervals, saveIntervals } from '../.agents/skills/jobtrail/scripts/access/intervals.mjs';
 import { syncBossInterviews } from '../.agents/skills/jobtrail/scripts/boss-interviews.mjs';
 import { readInterviews } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
@@ -282,13 +283,14 @@ test('BOSS 回复核对网页最新消息与本地历史编号，错会话或新
 
 // No real browser. Include both successful and refused dispatches so neither
 // accepting every button nor refusing every request can pass these tests.
-function dispatchPage(current, last, label = '发送') {
+function dispatchPage(current, last, label = '发送', visibleChat=null) {
   const page = {
     clicks: 0,
     evaluate: async fn => {
       if (fn.name === 'readControls') return [label];
       if (fn.name === 'currentPage') return {identity:'demo', ...current};
       if (fn.name === 'readBossMessage' || fn.name === 'readThreadMessage') return last;
+      if (fn.name === 'readVisibleChat') return visibleChat;
       throw new Error('未知测试页面读取器 ' + fn.name);
     },
     click: async () => { page.clicks++; },
@@ -328,7 +330,8 @@ test('登记后撤销授权、暂停、标记已处理、屏蔽公司均使待�
 
 test('前程无忧、猎聘和智联回复必须核对网页原会话、末条编号和方向', async t => {
   for (const [platform,host] of Object.entries({'51job':'i.51job.com',liepin:'www.liepin.com',zhaopin:'i.zhaopin.com'})) {
-    for (const scenario of ['missing','changed','direction','thread','valid']) {
+    for (const scenario of ['missing','changed','direction','thread','valid','readOnly']) {
+      if (scenario==='readOnly' && platform==='51job') continue;
       const {db}=fixture(t,[platform]);
       saveJobs(db,[{...listing,platform}]);
       saveMessages(db,[{...message,platform}]);
@@ -339,9 +342,12 @@ test('前程无忧、猎聘和智联回复必须核对网页原会话、末条�
       if (scenario==='changed') last.id='new';
       if (scenario==='direction') last.direction='outgoing';
       if (scenario==='thread') last.threadId='other';
-      const page=dispatchPage({threadId:message.threadId,href:'https://'+host+'/chat',text:'项目经验'},scenario==='missing'?null:last);
+      const visible=scenario==='readOnly'?{latest:{direction:'incoming'}}:null;
+      const page=dispatchPage({threadId:message.threadId,href:'https://'+host+'/chat',text:'项目经验'},
+        scenario==='missing'||visible?null:last,'发送',visible);
       const result=clickReserved(page,db,{id,label:'发送'});
       if (scenario==='valid') await result;
+      else if (visible) await assert.rejects(result,/缺少原生/);
       else await assert.rejects(result,/页面最新消息/);
       assert.equal(page.clicks,Number(scenario==='valid'));
     }
@@ -943,6 +949,48 @@ test('两个连接的手动和自动操作共用页面、切换、发送间隔�
     assert.equal(status.runs[0].id,id);
     assert.deepEqual(finishRun(db,id).usage[0],{platform:'boss',pages:2,sends:1});
   } finally {manual.close();}
+});
+
+test('计时器提前 1 毫秒唤醒时，访问、登记和点击前检查都补足原间隔',async t=>{
+  const {db,cv}=automatic(t);
+  saveIntervals(db,{revision:null,values:{pageSeconds:2,sendSeconds:10,jitterSeconds:0}});
+  const waits=[];
+  t.mock.method(timers,'setTimeout',async ms=>{
+    waits.push(ms);
+    t.mock.timers.tick(ms>1?ms-1:ms);
+  });
+  const start=Date.now();
+  await accessStep(db,null,'boss');
+  await accessStep(db,null,'boss');
+  await waitForDispatch(db,null,'boss');
+  assert.equal(transaction(db,()=>takeStep(db,null,null,'boss','reserve')),0);
+  const request={...account,kind:'apply',jobId:'job',resumeId:cv.id,onlineResumeVersion:'v1',authorization:'selected'};
+  const action=await reserveForExecution(db,request);
+  assert.equal(action.proceed,true);
+  assert.equal((await reserveForExecution(db,request)).proceed,false);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM actions').get().n,1);
+  assert.deepEqual(waits,[2000,1,2000,1,10000,1]);
+  assert.equal(Date.now()-start,14000);
+});
+
+test('补足时差后，其他连接已占用时仍停止，不自动追赶新的间隔',async t=>{
+  const {db,dir}=automatic(t);
+  saveIntervals(db,{revision:null,values:{pageSeconds:2,jitterSeconds:0}});
+  await accessStep(db,null,'boss');
+  const waits=[];
+  t.mock.method(timers,'setTimeout',async ms=>{
+    waits.push(ms);
+    if (ms>1) t.mock.timers.tick(ms-1);
+    else {
+      t.mock.timers.tick(ms);
+      const other=openStore(DatabaseSync,dir,true);
+      try { assert.equal(transaction(other,()=>takeStep(other,null,null,'boss','page')),0); }
+      finally { other.close(); }
+    }
+  });
+  await assert.rejects(accessStep(db,null,'boss'),/间隔已变化或被占用/);
+  assert.deepEqual(waits,[2000,1]);
+  assert.equal(automationStatus(db).sites.find(row=>row.platform==='boss').pages,2);
 });
 
 test('手动点击与自动点击核对相同条件，重复提交不消耗额外次数',async t=>{

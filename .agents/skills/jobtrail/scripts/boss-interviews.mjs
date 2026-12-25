@@ -35,7 +35,12 @@ export function readBossInterviewPage() {
     rows.push({ jobId, jobUrl: new URL(path,url.origin).href, title, company, date, time: match[4], place, recruiter, mode, status,
       evidence: `${timeText}${label ? ' · ' + label : ''}` });
   }
-  return { active, rows, skipped, observed: cards.length, empty: active && !cards.length && /暂无面试|没有面试|暂无相关记录/.test(document.body.innerText),
+  const body=document.body.innerText;
+  const historical=active && /以下是历史数据/.test(body)
+    ? [...document.querySelectorAll('.item-content .info-primary-noninterview')].filter(n=>n.getClientRects().length).length : 0;
+  const zeroCurrent=/面试\s*0(?!\d)/.test(body) && historical>0;
+  return { active, rows, skipped, historical, observed: cards.length,
+    empty: active && !cards.length && (zeroCurrent || /暂无面试|没有面试|暂无相关记录/.test(body)),
     sourceUrl: `${url.origin}${url.pathname}?tab=3&page=${url.searchParams.get('page') ?? '1'}` };
 }
 

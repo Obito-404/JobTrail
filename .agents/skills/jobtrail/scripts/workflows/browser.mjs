@@ -1,4 +1,5 @@
 import { adapter } from '../platforms/index.mjs';
+import { missingApplications } from '../platforms/applications.mjs';
 import { publicJobUrl } from '../job-links.mjs';
 import { saveSearchBatch } from '../search-batch.mjs';
 import { transaction } from '../core.mjs';
@@ -6,17 +7,53 @@ import { validateDispatch } from '../actions.mjs';
 import { runContext } from '../scheduler/authorization.mjs';
 import { listJobs, saveJobs } from '../listings.mjs';
 import { listMessages } from '../messages.mjs';
+import { listActions, listHistory } from '../history.mjs';
 import { requireStep } from '../scheduler/limits.mjs';
-import { guardedPage, stopAccess, waitForDispatch } from '../access/browser.mjs';
+import { accessStep, guardedPage, readBarrier, stopAccess, waitForDispatch } from '../access/browser.mjs';
 import { assertActiveAccount, readProfile } from '../profile.mjs';
 import { actionType, recordActivity } from '../scheduler/activity.mjs';
 
+// A view or a missing local record cannot promote a pending action.
+export async function compareApplications(page,db,{platform,account,runId}) {
+  const site=adapter(platform);
+  const {profile}=checkAccount(db,runId,platform,account);
+  const label=profile.activeAccounts.find(a=>a.platform===platform && a.account===account)?.label;
+  if (!label || label!==await site.identity(page)) throw new Error('无法核对投递记录页面账号');
+  const view=await site.applications(page);
+  if (!view) return null;
+  const known=new Set(listHistory(db,platform,account,[]).filter(r=>r.kind==='apply').map(r=>r.jobId));
+  const pending=new Set(listActions(db,platform,account,[]).filter(r=>r.body.kind==='apply' && r.status==='pending').map(r=>r.body.target));
+  const rows=view.rows.map(row=>({...row,local:known.has(row.jobId)?'verified':pending.has(row.jobId)?'pending':'unrecorded'}));
+  return {...view,rows,proposed:missingApplications(platform,account,{...view,rows})};
+}
+
 // For an already opened, account-verified results page. Reads never invoke a send.
-export async function collectCandidates(page, db, {platform,account,roundId,runId,override}) {
-  const { jobs, unrecognized } = await adapter(platform).listings(page);
+export async function collectCandidates(page, db, {platform,account,roundId,runId,override,selectionLimit}) {
+  const {profile}=checkAccount(db,runId,platform,account);
+  const site=adapter(platform);
+  const label=profile.activeAccounts.find(a=>a.platform===platform && a.account===account)?.label;
+  const verifySelection=async()=>{
+    const barrier=await page.evaluate(readBarrier);
+    if (barrier) stopAccess(db,runId,platform,barrier);
+    if (!label || await site.identity(page)!==label) throw new Error('无法核对分栏搜索页账号');
+  };
+  let selected=false;
+  const {jobs,unrecognized,warning} = await site.listings(page,{
+    limit:selectionLimit ?? (runId==null ? Infinity : 4),
+    beforeSelect:async()=>{
+      await accessStep(db,runId,platform);
+      await verifySelection();
+      selected=true;
+    },
+  });
+  if (selected) await verifySelection();
+  else if (warning) {
+    const barrier=await page.evaluate(readBarrier);
+    if (barrier) stopAccess(db,runId,platform,barrier);
+  }
   checkAccount(db,runId,platform,account);
   const batch = saveSearchBatch(db,{platform,account,roundId,jobs,override},runId);
-  return { ...batch, unrecognized, observed:jobs.map(job=>job.id) };
+  return { ...batch, unrecognized, warning, observed:[...jobs.map(job=>job.id),...Array(unrecognized).fill(null)] };
 }
 
 export async function collectCandidateDetail(page, db, {platform,account,id,runId}) {
@@ -52,9 +89,11 @@ function currentPage(spec) {
   )].filter(el => el.getClientRects().length) : [];
   const editor = spec.contact ? (greetings.length === 1 ? greetings[0] : null)
     : document.querySelector('textarea:focus,[contenteditable=true]:focus,.chat-input textarea,.chat-input [contenteditable=true],.chat-conversation [contenteditable=true]');
+  const identities=new Set([...document.querySelectorAll(spec.identity)]
+    .filter(n=>n.getClientRects().length).map(n=>n.innerText?.trim()).filter(Boolean));
   return { href:location.href, threadId:selected?.getAttribute('data-thread-id'),
     text:(editor?.value ?? editor?.innerText ?? '').trim(),
-    identity:document.querySelector(spec.identity)?.innerText?.trim(),
+    identity:identities.size===1 ? [...identities][0] : null,
     blocked:/安全验证|滑动验证|登录后查看|请先登录|人机验证|访问受限/.test(document.title+' '+document.body.innerText.slice(0,1000)),
     limited:/访问过于频繁|操作过于频繁|Too Many Requests/i.test(document.title+' '+document.body.innerText.slice(0,300)) };
 }
@@ -80,6 +119,7 @@ export async function clickReserved(page, db, {id,runId,label}) {
   if (current.blocked || url.protocol!=='https:' || !url.hostname.endsWith('.'+site.spec.domain) ||
     !allowed?.includes(label) || controls.filter(x=>x===label).length!==1) throw new Error('无法唯一核对可用操作');
   if (kind==='message') {
+    if (live?.readOnly) throw new Error('页面仅可核对消息内容，缺少原生会话或消息编号');
     // A manual first message has no previous bubble. Require a native thread ID.
     const identified = anchored && platform === 'boss' ? Boolean(live?.id) : current.threadId===action.target;
     if (anchored && (!live?.id || !live.direction || (platform !== 'boss' && live.threadId !== action.target))) {
@@ -91,7 +131,7 @@ export async function clickReserved(page, db, {id,runId,label}) {
     if (!identified || current.text!==action.text) throw new Error('当前会话或文案与登记不符');
   } else {
     const jobId=action.jobId ?? action.target;
-    if (!publicJobUrl(current.href,platform,jobId) || controls.some(c=>['已申请','已投递','继续沟通'].includes(c))) {
+    if (!publicJobUrl(current.href,platform,jobId) || controls.some(c=>['已申请','已投递','继续沟通','继续聊','沟通中'].includes(c))) {
       throw new Error('岗位不一致或已处理');
     }
   }

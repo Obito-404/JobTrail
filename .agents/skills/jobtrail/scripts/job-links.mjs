@@ -10,6 +10,8 @@ export function publicJobUrl(value, platform, id) {
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:' || url.port || url.username || url.password) return null;
+    const alternate = url.hostname==='www.liepin.com' && /^\/lptjob\/(\d{8})\/?$/.exec(url.pathname);
+    if (alternate) url.pathname='/job/19'+alternate[1]+'.shtml';
     for (const [key, [host, pattern]] of Object.entries(sites)) {
       if (platform && platform !== key || url.hostname !== host) continue;
       const match = pattern.exec(url.pathname);

@@ -94,7 +94,8 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
     WHERE (? IS NULL OR platform = ?) AND (? IS NULL OR account = ?)
   `).all(platform ?? null, platform ?? null, account ?? null, account ?? null) : [];
   const events = listProgress(db, platform, account, [], {});
-  const threads = conversations(db, platform, account, excludeActionId);
+  const pendingApplications = new Set();
+  const threads = conversations(db, platform, account, excludeActionId, pendingApplications);
   const threadKey = entry => JSON.stringify([entry.platform, entry.account, entry.threadId]);
   const jobsByThread = new Map();
   const messageLinks = [...threads.values()].filter(t => t.messages.length).map(t => ({
@@ -197,6 +198,7 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
       || conversation.actions.some(action => action.status === 'verified')));
     results.push({
       ...identity, ...metadata, threadUrl, hasConversation,
+      pendingApplication: pendingApplications.has(JSON.stringify([entry.platform,entry.account,entry.jobId])),
       ambiguousThread: Boolean(entry.threadId && (threadCounts.get(threadKey(entry)) > 1 || (conversation && !uniquelyLinked))),
       interview: interview ? { id: interview.id, status: interview.status, round: interview.rounds.length,
         updatedAt: interview.updatedAt,
