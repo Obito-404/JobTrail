@@ -44,9 +44,9 @@ flowchart TD
 
 在 ego-browser 的已核对账号页面使用 Skill 的绝对文件 URL 导入 `scripts/platforms/index.mjs`。手动和看板任务的页面跳转、详情、切换会话和外发必须先遵守[访问保护](schedule.md#访问保护)。调用 `adapter(platform)` 得到登录检查 `login(page)`、列表 `listings(page)`、详情 `detail(page,row)`、可见会话摘要 `conversations(page)` 和操作控件 `controls(page)`。BOSS 提供 `interviews(page)`。其他平台根据已确认的聊天和邀请补录面试。页面特征无法识别时回到 [平台操作](browser.md) 核实，不把空结果当作成功。
 
-`scripts/workflows/browser.mjs` 的 `collectCandidates(page,db,{platform,account,roundId,runId})` 对已打开的搜索页采集并执行本地初筛。按 `detailIds` 调用 `collectCandidateDetail(page,db,{platform,account,id,runId})`。用 `scripts/core.mjs` 的 `openStore(DatabaseSync,实际数据目录,true)` 打开数据库，及时关闭。列表无法识别的内容单独核实。AI 负责条件语义、项目匹配和拟写回复。预计无法在本轮处理的内容保留待办。
+`scripts/workflows/browser.mjs` 的 `collectCandidates(page,db,{platform,account,roundId,runId,override})` 对已打开的搜索页采集并执行本地初筛。手动搜岗有临时条件时传同一份 `override`，看板任务省略。按 `detailIds` 调用 `collectCandidateDetail(page,db,{platform,account,id,runId})`。用 `scripts/core.mjs` 的 `openStore(DatabaseSync,实际数据目录,true)` 打开数据库，及时关闭。列表无法识别的内容单独核实。AI 负责条件语义、项目匹配和拟写回复。预计无法在本轮处理的内容保留待办。
 
-手动和看板任务外发时，先用 `reserve` 取得本轮的 `proceed:true`。已核对的页面使用 `clickReserved(page,db,{id,runId,label})` 执行单次动作。label 来自当前页面可见控件。消息需要对应已选会话和填好的同一文案。BOSS 用选中联系人和聊天标题交叉核对，再对比最后一条非系统消息的原始编号与收发方向。按钮有歧义、身份或对象无法验证时停止该项，禁止绕过核验改用盲点。回执用 `finish` 单独确认。同步完成但缺少用户所确认操作的回执时，仍显示未完成。超时、断网或返回不明确时不得自动再点一次。
+手动和看板任务外发时，先用 `reserve` 取得本轮的 `proceed:true`。已核对的页面使用 `clickReserved(page,db,{id,runId,label})` 执行单次动作。label 来自当前页面可见控件。消息需要对应已选会话和填好的同一文案。BOSS 用选中联系人和聊天标题交叉核对，再对比最后一条非系统消息的原始编号与收发方向。其余平台仅在原会话有明确的末条标识和方向时外发。首次开聊还须读到唯一可见且与获准原文相同的招呼。按钮有歧义、身份或对象无法验证时停止该项，禁止绕过核验改用盲点。回执用 `finish` 单独确认。同步完成但缺少用户所确认操作的回执时，仍显示未完成。超时、断网或返回不明确时不得自动再点一次。
 
 ## 调度与恢复
 

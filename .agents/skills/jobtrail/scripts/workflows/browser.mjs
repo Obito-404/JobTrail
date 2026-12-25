@@ -2,6 +2,7 @@ import { adapter } from '../platforms/index.mjs';
 import { publicJobUrl } from '../job-links.mjs';
 import { saveSearchBatch } from '../search-batch.mjs';
 import { transaction } from '../core.mjs';
+import { validateDispatch } from '../actions.mjs';
 import { runContext } from '../scheduler/authorization.mjs';
 import { listJobs, saveJobs } from '../listings.mjs';
 import { listMessages } from '../messages.mjs';
@@ -11,10 +12,10 @@ import { assertActiveAccount, readProfile } from '../profile.mjs';
 import { actionType, recordActivity } from '../scheduler/activity.mjs';
 
 // For an already opened, account-verified results page. Reads never invoke a send.
-export async function collectCandidates(page, db, {platform,account,roundId,runId}) {
+export async function collectCandidates(page, db, {platform,account,roundId,runId,override}) {
   const { jobs, unrecognized } = await adapter(platform).listings(page);
   checkAccount(db,runId,platform,account);
-  const batch = saveSearchBatch(db,{platform,account,roundId,jobs},runId);
+  const batch = saveSearchBatch(db,{platform,account,roundId,jobs,override},runId);
   return { ...batch, unrecognized, observed:jobs.map(job=>job.id) };
 }
 
@@ -44,7 +45,13 @@ function checkAccount(db,id,platform,account) {
 
 function currentPage(spec) {
   const selected = document.querySelector('[data-thread-id].selected, [aria-current=true][data-thread-id]');
-  const editor = document.querySelector('textarea:focus,[contenteditable=true]:focus,.chat-input textarea,.chat-input [contenteditable=true],.chat-conversation [contenteditable=true]');
+  // The focused input on a job page may be a search box. Require a unique
+  // visible greeting preview/editor for first contact.
+  const greetings = spec.contact ? [...document.querySelectorAll(
+    '[data-greeting-text],textarea[placeholder*="招呼"],[contenteditable=true][aria-label*="招呼"],.greeting-preview'
+  )].filter(el => el.getClientRects().length) : [];
+  const editor = spec.contact ? (greetings.length === 1 ? greetings[0] : null)
+    : document.querySelector('textarea:focus,[contenteditable=true]:focus,.chat-input textarea,.chat-input [contenteditable=true],.chat-conversation [contenteditable=true]');
   return { href:location.href, threadId:selected?.getAttribute('data-thread-id'),
     text:(editor?.value ?? editor?.innerText ?? '').trim(),
     identity:document.querySelector(spec.identity)?.innerText?.trim(),
@@ -64,17 +71,20 @@ export async function clickReserved(page, db, {id,runId,label}) {
   await waitForDispatch(db,runId,platform);
   const site = adapter(platform);
   const controls = await site.controls(page);
-  const current = await page.evaluate(currentPage,site.spec);
+  const current = await page.evaluate(currentPage,{...site.spec,contact:kind==='contact'});
   if (current.limited || current.blocked) stopAccess(db,runId,platform,current.limited?'limited':'blocked');
   const anchored=kind==='message' && (runId!=null || /^(reply|follow-up|clarify):/.test(action.operation));
-  const live = kind==='message' && site.latestMessage ? await site.latestMessage(page,action.operation.startsWith('clarify:')) : null;
+  const live = kind==='message' ? await site.latestMessage(page,action.operation.startsWith('clarify:')) : null;
   const url = new URL(current.href);
   const allowed = kind==='apply' ? site.spec.apply : kind==='contact' ? site.spec.greet : ['发送'];
   if (current.blocked || url.protocol!=='https:' || !url.hostname.endsWith('.'+site.spec.domain) ||
     !allowed?.includes(label) || controls.filter(x=>x===label).length!==1) throw new Error('无法唯一核对可用操作');
   if (kind==='message') {
     // A manual first message has no previous bubble. Require a native thread ID.
-    const identified = anchored && site.latestMessage ? Boolean(live?.id) : current.threadId===action.target;
+    const identified = anchored && platform === 'boss' ? Boolean(live?.id) : current.threadId===action.target;
+    if (anchored && (!live?.id || !live.direction || (platform !== 'boss' && live.threadId !== action.target))) {
+      throw new Error('无法核对页面最新消息，请保留草稿并核对原会话');
+    }
     if (action.operation.startsWith('clarify:') && (runId || platform!=='boss' || !action.jobId || live?.direction!=='outgoing')) {
       throw new Error('只允许在指定的原会话中核实岗位条件');
     }
@@ -85,10 +95,11 @@ export async function clickReserved(page, db, {id,runId,label}) {
       throw new Error('岗位不一致或已处理');
     }
   }
-  transaction(db,()=>{
+  const invalid = transaction(db,()=>{
     const {profile,plan}=checkAccount(db,runId,platform,account);
     const identity=profile.activeAccounts.find(a=>a.platform===platform)?.label;
     if (!current.identity || identity!==current.identity || lookup.get(id)?.body!==row.body) throw new Error('页面账号或动作已变化');
+    if (kind==='contact' && current.text!==action.text) throw new Error('无法核对首次招呼原文，停止开聊');
     if (kind==='message') {
       const latest=listMessages(db,platform,account,action.target).at(-1);
       if (anchored && (!latest || action.operation.split(':').slice(1).join(':')!==latest.id)) throw new Error('会话有新消息');
@@ -96,15 +107,23 @@ export async function clickReserved(page, db, {id,runId,label}) {
       if (live && (live.id!==(latest.sourceId ?? latest.id) || live.direction!==latest.direction)) {
         throw new Error('页面最新消息与本地会话不一致，请先同步');
       }
-    } else {
-      const job=listJobs(db,platform,{},[action.jobId ?? action.target])[0];
-      if (!job?.applicationCheck.allowed || job.matchStale || profile.resumes[0]?.id!==action.resumeId) throw new Error('简历或岗位已变化');
+    }
+    try {
+      validateDispatch(db,id,action,runId);
+    } catch (error) {
+      // The reservation is still ours and no click has been attempted. Close
+      // invalidated permissions here so a later re-grant cannot revive them.
+      db.prepare("UPDATE actions SET status='failed',evidence=?,updated_at=? WHERE id=?")
+        .run('未点击，'+error.message,new Date().toISOString(),id);
+      recordActivity(db,runId,'outcome',platform,{action:actionType(action),status:'failed'});
+      return error;
     }
     requireStep(db,plan?.config,runId,platform,'click');
     action.dispatchedAt=new Date().toISOString();
     recordActivity(db,runId,'dispatch',platform,{action:actionType(action)});
     db.prepare('UPDATE actions SET body=?,updated_at=? WHERE id=?').run(JSON.stringify(action),action.dispatchedAt,id);
   });
+  if (invalid) throw invalid;
   await page.click('text='+JSON.stringify(label));
   return { id,status:'pending', verify:true };
 }

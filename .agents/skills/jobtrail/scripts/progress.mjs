@@ -86,7 +86,7 @@ export function saveJobProgress(db, inputs) {
   });
 }
 
-export function listPipeline(db, platform, account, jobIds, { stage, company, thread, override, includeUnlinked } = {}) {
+export function listPipeline(db, platform, account, jobIds, { stage, company, thread, override, includeUnlinked, excludeActionId } = {}) {
   if (!db) return [];
   const hasProgress = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'job_progress'").get();
   const saved = hasProgress ? db.prepare(`
@@ -94,7 +94,7 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
     WHERE (? IS NULL OR platform = ?) AND (? IS NULL OR account = ?)
   `).all(platform ?? null, platform ?? null, account ?? null, account ?? null) : [];
   const events = listProgress(db, platform, account, [], {});
-  const threads = conversations(db, platform, account);
+  const threads = conversations(db, platform, account, excludeActionId);
   const threadKey = entry => JSON.stringify([entry.platform, entry.account, entry.threadId]);
   const jobsByThread = new Map();
   const messageLinks = [...threads.values()].filter(t => t.messages.length).map(t => ({

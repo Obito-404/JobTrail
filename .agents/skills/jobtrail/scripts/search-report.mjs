@@ -1,6 +1,6 @@
 import { choice, platformId, requiredString, stringList } from './core.mjs';
-import { listJobs, reusableMatch } from './listings.mjs';
-import { effectivePrefs } from './profile.mjs';
+import { listJobs, reusableMatch, roundMatchBasis } from './listings.mjs';
+import { currentResumeRow, effectivePrefs } from './profile.mjs';
 import { platforms } from './platforms.mjs';
 import { jobKey } from './repair.mjs';
 import { allowsReview, combineAssessment, reviewCategories, reviewCategoryLabels, summarizeReviewCategories, obsoleteSalaryReason, unresolvedExclusion } from './review-reasons.mjs';
@@ -120,6 +120,7 @@ export function searchGroups(db, input) {
   }
 
   const prefs = effectivePrefs(db, override);
+  const resumeId = currentResumeRow(db)?.id;
   const groups = [];
   for (const [platform, occurrences] of Object.entries(observed)) {
     const name = platforms[platformId(platform)].name;
@@ -136,6 +137,7 @@ export function searchGroups(db, input) {
       const cached = job && receipt?.check?.status==='cached' && !job.matchStale
         ? reusableMatch(job,prefs,job.match?.resumeId) : null;
       const outcome = searchOutcome(job, receipt?.check, checked.get(key) ?? cached);
+      if (outcome.matchAssessment) outcome.matchBasis = roundMatchBasis(job, prefs, resumeId);
       const categories = reviewCategories(outcome);
       return { id, record, ...outcome, reviewAllowed: outcome.assessment.status === 'review' && allowsReview(categories, prefs.allowReviewCategories) };
     });

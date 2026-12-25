@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   openStore, readProfile, saveActiveAccount, savePreferences, saveResume, saveJobs, saveMatches, saveMessages,
-  reserveAction, finishAction, listHistory, listPipeline, syncHistory, saveJobProgress,
+  reserveAction, finishAction, listHistory, listPipeline, syncHistory, saveJobProgress, saveGrant, saveCompany,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { automationStatus, claimRun, finishRun, runContext, saveAutomation } from '../.agents/skills/jobtrail/scripts/automation.mjs';
 import { workerStatus } from '../.agents/skills/jobtrail/scripts/scheduler/launcher.mjs';
@@ -15,11 +15,14 @@ import { runDue } from '../.agents/skills/jobtrail/scripts/scheduler/runner.mjs'
 import { recordSync } from '../.agents/skills/jobtrail/scripts/repair.mjs';
 import { saveSearchBatch } from '../.agents/skills/jobtrail/scripts/search-batch.mjs';
 import { searchReport } from '../.agents/skills/jobtrail/scripts/search-report.mjs';
+import { saveRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
+import { listOpportunities } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
 import { decideReview, saveReview } from '../.agents/skills/jobtrail/scripts/workflows/review.mjs';
 import { adapter, normalizeCards } from '../.agents/skills/jobtrail/scripts/platforms/index.mjs';
 import { probeLogins } from '../.agents/skills/jobtrail/scripts/platforms.mjs';
 import { syncBossChats } from '../.agents/skills/jobtrail/scripts/boss-archive.mjs';
-import { collectCandidateDetail, clickReserved } from '../.agents/skills/jobtrail/scripts/workflows/browser.mjs';
+import { collectCandidates, collectCandidateDetail, clickReserved } from '../.agents/skills/jobtrail/scripts/workflows/browser.mjs';
+import { saveThreadSettings } from '../.agents/skills/jobtrail/scripts/followups.mjs';
 import { needsAttention } from '../.agents/skills/jobtrail/scripts/workflows/incremental.mjs';
 import { saveChat } from '../.agents/skills/jobtrail/scripts/chats.mjs';
 import { orderDetails } from '../.agents/skills/jobtrail/scripts/workflows/ranking.mjs';
@@ -132,7 +135,7 @@ test('BOSS 开聊独立授权，首次发送只归为沟通且后续跳过已聊
   const target={id:action.id,runId:id,label:'立即沟通'};
   let clicks=0, identity='另一个账号';
   const page={
-    evaluate:async fn=>fn.name==='readControls'?['立即沟通']:{identity,href:'https://www.zhipin.com/job_detail/job.html'},
+    evaluate:async fn=>fn.name==='readControls'?['立即沟通']:{identity,href:'https://www.zhipin.com/job_detail/job.html',text:request.text},
     click:async()=>{clicks++;},
   };
   await assert.rejects(clickReserved(page,db,target),/账号/);
@@ -275,6 +278,158 @@ test('BOSS 回复核对网页最新消息与本地历史编号，错会话或新
   bubble.direction='incoming';
   await clickReserved(page,db,target);
   assert.equal(clicks,1);
+});
+
+// No real browser. Include both successful and refused dispatches so neither
+// accepting every button nor refusing every request can pass these tests.
+function dispatchPage(current, last, label = '发送') {
+  const page = {
+    clicks: 0,
+    evaluate: async fn => {
+      if (fn.name === 'readControls') return [label];
+      if (fn.name === 'currentPage') return {identity:'demo', ...current};
+      if (fn.name === 'readBossMessage' || fn.name === 'readThreadMessage') return last;
+      throw new Error('未知测试页面读取器 ' + fn.name);
+    },
+    click: async () => { page.clicks++; },
+  };
+  return page;
+}
+
+test('登记后撤销授权、暂停、标记已处理、屏蔽公司均使待发回复失效', async t => {
+  for (const change of ['revoke','stop','handled','blocked','none']) {
+    const {db} = fixture(t);
+    const grant = {...account,kind:'reply',enabled:true};
+    saveGrant(db,grant);
+    saveMessages(db,[message]);
+    const request = {...account,kind:'message',authorization:'standing',jobId:'job',threadId:'thread',operation:'reply:q',text:'项目经验'};
+    const {id} = reserveAction(db,request);
+    if (change === 'revoke') saveGrant(db,{...grant,enabled:false});
+    if (change === 'stop') saveThreadSettings(db,{...account,threadId:'thread',stopped:true});
+    if (change === 'handled') saveThreadSettings(db,{...account,threadId:'thread',handledId:'q'});
+    if (change === 'blocked') saveCompany(db,{name:listing.company,mode:'blocked'});
+    const page = dispatchPage({href:'https://www.zhipin.com/web/geek/chat',text:request.text},message);
+    const click = () => clickReserved(page,db,{id,label:'发送'});
+    if (change === 'none') {
+      await click();
+      assert.equal(page.clicks,1);
+      continue;
+    }
+    await assert.rejects(click(),/授权|暂停|最新|黑名单/);
+    const row = db.prepare('SELECT status,evidence,body FROM actions WHERE id=?').get(id);
+    assert.equal(row.status,'failed');
+    assert.match(row.evidence,/未点击/);
+    assert.equal(JSON.parse(row.body).dispatchedAt,undefined);
+    saveGrant(db,grant);
+    await assert.rejects(click(),/没有待执行动作/);
+    assert.equal(page.clicks,0);
+  }
+});
+
+test('前程无忧、猎聘和智联回复必须核对网页原会话、末条编号和方向', async t => {
+  for (const [platform,host] of Object.entries({'51job':'i.51job.com',liepin:'www.liepin.com',zhaopin:'i.zhaopin.com'})) {
+    for (const scenario of ['missing','changed','direction','thread','valid']) {
+      const {db}=fixture(t,[platform]);
+      saveJobs(db,[{...listing,platform}]);
+      saveMessages(db,[{...message,platform}]);
+      saveGrant(db,{...account,platform,kind:'reply',enabled:true});
+      const {id}=reserveAction(db,{...account,platform,kind:'message',threadId:message.threadId,
+        jobId:'job',operation:'reply:q',authorization:'standing',text:'项目经验'});
+      const last={id:'q',direction:'incoming',threadId:message.threadId};
+      if (scenario==='changed') last.id='new';
+      if (scenario==='direction') last.direction='outgoing';
+      if (scenario==='thread') last.threadId='other';
+      const page=dispatchPage({threadId:message.threadId,href:'https://'+host+'/chat',text:'项目经验'},scenario==='missing'?null:last);
+      const result=clickReserved(page,db,{id,label:'发送'});
+      if (scenario==='valid') await result;
+      else await assert.rejects(result,/页面最新消息/);
+      assert.equal(page.clicks,Number(scenario==='valid'));
+    }
+  }
+});
+
+test('半自动开聊在点击前核实原文，单条确认和最后一个名额只能用一次', async t => {
+  for (const actual of ['', '另一句', '原文']) {
+    const {db,cv,config,start,now}=fixture(t);
+    config.mode='review';
+    config.progress.enabled=false;
+    Object.assign(config.jobs,{enabled:true,limit:1});
+    const {revision}=start();
+    const run=claimRun(db,now);
+    const item=saveReview(db,{...account,kind:'greet',jobId:'job',text:'原文',reason:'项目相关'},run.id);
+    complete(db,run.id,now,'boss','jobs');
+    finishRun(db,run.id,null,now);
+    decideReview(db,{revision,id:item.id,decision:'approve'});
+    const task=claimRun(db,new Date());
+    const request={...account,kind:'contact',jobId:'job',authorization:'standing',text:'原文',control:'立即沟通',
+      historyEmpty:true,matchedRole:'工程师',matchEvidence:'项目相关',resumeId:cv.id};
+    assert.throws(()=>reserveAction(db,{...request,text:'替换'},task.id),/确认/);
+    const {id}=reserveAction(db,request,task.id);
+    const page=dispatchPage({href:'https://www.zhipin.com/job_detail/job.html',text:actual},null,'立即沟通');
+    const click=()=>clickReserved(page,db,{id,runId:task.id,label:'立即沟通'});
+    if (actual==='原文') {
+      await click();
+      await assert.rejects(click(),/已尝试/);
+    } else await assert.rejects(click(),/招呼原文/);
+    assert.equal(page.clicks,Number(actual==='原文'));
+    assert.equal(automationStatus(db).sites[0].sends,1);
+  }
+});
+
+test('手动搜索和投递使用本轮覆盖，自动轮次拒绝临时放宽', async t=>{
+  const {db,cv}=fixture(t);
+  savePreferences(db,{schedule:{accepted:['double_weekend']}});
+  saveMatches(db,[{...account,id:'job',role:'工程师',level:'high',resumeId:cv.id,strengths:['相关'],reason:'项目',advice:'推荐'}]);
+  const override={allowReviewCategories:['作息']};
+  const href='https://www.zhipin.com/job_detail/job.html';
+  const request={...account,kind:'apply',jobId:'job',resumeId:cv.id,authorization:'selected',onlineResumeVersion:'v1'};
+  assert.throws(()=>reserveAction(db,request),/作息/);
+  const {id}=reserveAction(db,{...request,override});
+  const page=dispatchPage({href},null,'投递简历');
+  await clickReserved(page,db,{id,label:'投递简历'});
+  assert.equal(page.clicks,1);
+  assert.deepEqual(readProfile(db).preferences.allowReviewCategories,[]);
+  const cards={evaluate:async()=>[{...listing,location:'深圳',url:'https://www.zhipin.com/job_detail/second.html'}]};
+  const batch=await collectCandidates(cards,db,{...account,override:{locations:['深圳']}});
+  assert.deepEqual(batch.detailIds,['second']);
+  assert.deepEqual(readProfile(db).preferences.locations,['上海']);
+  assert.throws(()=>saveSearchBatch(db,{...account,override,jobs:[]},'run'),/已保存的偏好/);
+});
+
+test('临时方向的匹配只在相应方向、简历和岗位仍一致时生效', t=>{
+  const {db,dir,cv}=fixture(t);
+  const override={roles:['售前']};
+  const report=(id,status)=>saveRoundReport(db,'search',{roundId:'role-'+id,override,
+    observed:{boss:[id]},receipts:[{...account,id,wasNew:false}],
+    assessments:[{platform:'boss',id,status,reason:'按售前职责核对'}]});
+  report('job','excluded');
+  assert.equal(listOpportunities(db,[],{override}).total,0);
+  assert.equal(listOpportunities(db,[]).counts.ready,1);
+  saveJobs(db,[{...listing,id:'other'}]);
+  report('other','matched');
+  const request={...account,kind:'contact',jobId:'other',authorization:'selected',resumeId:cv.id,
+    control:'立即沟通',historyEmpty:true,text:'你好'};
+  assert.throws(()=>reserveAction(db,request),/简历匹配/);
+  const {id}=reserveAction(db,{...request,override});
+  assert.ok(id);
+  finishAction(db,{id,status:'failed',evidence:'未点击'});
+  saveJobs(db,[{...listing,id:'other',description:'岗位职责已变化'}]);
+  assert.throws(()=>reserveAction(db,{...request,override}),/简历匹配/);
+  saveJobs(db,[{...listing,id:'other'}]);
+  const updated=saveResume(db,dir,{label:'新版',content:'新简历正文',facts:['新项目']});
+  assert.throws(()=>reserveAction(db,{...request,override,resumeId:updated.id}),/简历匹配/);
+});
+
+test('实际点击抛错仍为待核实，不允许再次点击',async t=>{
+  const {db,cv}=fixture(t);
+  const {id}=reserveAction(db,{...account,kind:'apply',jobId:'job',resumeId:cv.id,authorization:'selected',onlineResumeVersion:'v1'});
+  const page=dispatchPage({href:'https://www.zhipin.com/job_detail/job.html'},null,'投递简历');
+  page.click=async()=>{page.clicks++;throw new Error('timeout');};
+  const click=()=>clickReserved(page,db,{id,label:'投递简历'});
+  await assert.rejects(click(),/timeout/);
+  await assert.rejects(click(),/已尝试/);
+  assert.equal(page.clicks,1);
+  assert.equal(db.prepare('SELECT status FROM actions WHERE id=?').get(id).status,'pending');
 });
 
 test('只看机会不因本地旧来信反复启动模型，半自动仅对新内容拟稿',t=>{

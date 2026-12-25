@@ -1,6 +1,6 @@
 import { chinaDate, employerKey, setting } from './core.mjs';
 import { listActions } from './history.mjs';
-import { describeSearch, effectivePrefs } from './profile.mjs';
+import { activeAccounts, describeSearch, effectivePrefs } from './profile.mjs';
 import { listJobs } from './listings.mjs';
 import { listPipeline } from './progress.mjs';
 import { jobKey, repairQueue } from './repair.mjs';
@@ -48,9 +48,12 @@ function report(data, names = []) {
   }).sort((a,b) => b.count - a.count);
 }
 
-// Count a job once across accounts, but never merge equal IDs from different platforms.
-export function selectJobs(jobs, pipeline, prefs, now = new Date()) {
-  const trackedJobs = new Set(pipeline.filter(row => row.jobId).map(row => jobKey(row.platform, row.jobId)));
+// Selection follows the active account. Historical conversion statistics below
+// still include earlier accounts.
+export function selectJobs(jobs, pipeline, prefs, now = new Date(), accounts = []) {
+  const active = new Map(accounts.map(a => [a.platform,a.account]));
+  const trackedJobs = new Set(pipeline.filter(row => row.jobId &&
+    (!active.has(row.platform) || active.get(row.platform) === row.account)).map(row => jobKey(row.platform, row.jobId)));
   const day = chinaDate.format(now);
   return jobs.map(job => {
     const tracked = trackedJobs.has(jobKey(job.platform, job.id));
@@ -81,9 +84,10 @@ export function previewSelection(db, changes) {
   const prefs = effectivePrefs(db, changes);
   const pipeline = listPipeline(db, null, null, []);
   const now = new Date();
-  const current = selectJobs(listJobs(db, null, {}, []), pipeline, effectivePrefs(db), now);
+  const accounts = activeAccounts(db);
+  const current = selectJobs(listJobs(db, null, {}, []), pipeline, effectivePrefs(db), now, accounts);
   const rows = Object.keys(changes).length
-    ? selectJobs(listJobs(db, null, changes, []), pipeline, prefs, now) : current;
+    ? selectJobs(listJobs(db, null, changes, []), pipeline, prefs, now, accounts) : current;
   const scoped = rows.filter(row => row.inScope);
   const excluded = new Map();
   for (const { job: { screen } } of scoped) {
@@ -166,7 +170,7 @@ function companyReview(db, pipeline, jobs) {
 }
 
 export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePrefs(db), now = new Date(),
-  selection = selectJobs(jobs, pipeline, prefs, now)) {
+  selection = selectJobs(jobs, pipeline, prefs, now, activeAccounts(db))) {
   const byId = new Map(jobs.map(job => [jobKey(job.platform, job.id), job]));
   const day = chinaDate.format(now);
   const count = pred => pipeline.filter(pred).length;

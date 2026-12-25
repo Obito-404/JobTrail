@@ -21,7 +21,9 @@ export function adapter(id) {
     },
     detail: (page,row) => collectDetail(page,{...row,platform:id}),
     conversations: page => page.evaluate(readConversations,spec),
-    latestMessage: id==='boss' ? (page, allowRoleOnly=false)=>page.evaluate(readBossMessage,allowRoleOnly) : null,
+    latestMessage: id === 'boss'
+      ? (page, allowRoleOnly=false) => page.evaluate(readBossMessage,allowRoleOnly)
+      : page => page.evaluate(readThreadMessage,spec),
     interviews: spec.interviews ? page => page.evaluate(readBossInterviewPage) : null,
     controls: page => page.evaluate(readControls,spec),
   };
@@ -73,4 +75,24 @@ export function readControls(spec) {
   return [...document.querySelectorAll('a,button,[role=button],.apply-btn-new,.btn-startchat,.btn-send')]
     .filter(n=>n.getClientRects().length && !n.disabled && allowed.has(n.innerText?.trim()))
     .map(n=>n.innerText.trim());
+}
+
+// Only accept explicit conversation and message metadata. Unknown layouts
+// cannot establish whether a new reply arrived while we waited.
+export function readThreadMessage(spec) {
+  if (!location.hostname.endsWith('.' + spec.domain)) return null;
+  const visible = el => el.getClientRects().length > 0;
+  const selected = [...document.querySelectorAll('[data-thread-id].selected,[aria-current=true][data-thread-id]')].filter(visible);
+  if (selected.length !== 1) return null;
+  const threadId = selected[0].getAttribute('data-thread-id');
+  const panes = [...document.querySelectorAll('.chat-conversation,.message-list,.chat-messages,[role=log]')]
+    .filter(el => visible(el) && el.closest('[data-thread-id]')?.getAttribute('data-thread-id') === threadId);
+  const roots = panes.filter(el => !panes.some(other => other !== el && other.contains(el)));
+  if (!threadId || roots.length !== 1) return null;
+  const nodes = roots[0].querySelectorAll('[data-message-id],[data-mid],.message-item,[data-direction]');
+  const last = [...nodes].filter(el => !el.matches('[data-direction=system],.item-system,.system-message')).at(-1);
+  if (!last || !visible(last)) return null;
+  const id = last.getAttribute('data-message-id') || last.getAttribute('data-mid');
+  const direction = last.getAttribute('data-direction');
+  return id && ['incoming','outgoing'].includes(direction) ? { threadId, id, direction } : null;
 }

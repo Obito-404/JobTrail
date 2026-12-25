@@ -2,14 +2,14 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
 import { assertActiveAccount, currentResumeRow, effectivePrefs } from './profile.mjs';
-import { companyRule, listJobs, savedMatchAssessment, screen } from './listings.mjs';
+import { companyRule, currentAssessment, listJobs, screen } from './listings.mjs';
 import { locationContext } from './locations.mjs';
 import { threadSettings } from './followups.mjs';
 import { listMessages } from './messages.mjs';
 import { upsertJobProgress, listPipeline } from './progress.mjs';
 import { listProgress } from './history.mjs';
 import { greetingVariant } from './greetings.mjs';
-import { applicationDecision, observationAssessment } from './review-reasons.mjs';
+import { applicationDecision } from './review-reasons.mjs';
 import { latestSearchObservation } from './round-reports.mjs';
 import { canApplyAfterChat } from './lifecycle.mjs';
 import { authorizeRun } from './automation.mjs';
@@ -18,7 +18,7 @@ import { readPlan, readState } from './scheduler/state.mjs';
 import { actionType, recordActivity } from './scheduler/activity.mjs';
 
 // An initial chat can be the platform's only application entry point.
-function checkTarget(db, job, override) {
+function checkTarget(db, job, override, account) {
   const preferences = effectivePrefs(db, override);
   const context = locationContext(db);
   const fit = screen(job, preferences, undefined, context);
@@ -28,17 +28,15 @@ function checkTarget(db, job, override) {
     throw new Error('公司已列入黑名单');
   }
   const current = listJobs(db, job.platform, override, [job.id])[0];
-  const observation = latestSearchObservation(db, current);
-  const saved = savedMatchAssessment(current);
-  const model = saved && (!observation || current.match.assessedAt >= observation.observedAt)
-    ? saved : observationAssessment(observation) ?? saved;
+  const observation = latestSearchObservation(db, current, account);
+  const model = currentAssessment(current, observation, preferences, currentResumeRow(db)?.id);
   const decision = applicationDecision(fit, model, preferences);
   if (decision.status === 'excluded') throw new Error('岗位不符合求职条件：' + (decision.reason || fit.reasons.join('、')));
   if (!decision.allowed) {
     const remaining = decision.reviewCategories.filter(label => !preferences.allowReviewCategories.includes(label) || label === '投递状态');
     throw new Error('仍需核实：' + remaining.join('、'));
   }
-  return { preferences, context, model, decision };
+  return { preferences, context, model, decision, current };
 }
 
 function previousAction(db, action) {
@@ -58,7 +56,7 @@ function insertAction(db, action, status, evidence = null, time = now()) {
   return Number(row.lastInsertRowid);
 }
 
-export function reserveAction(db, input, runId) {
+function prepareAction(db, input, runId, dispatchId) {
   const kind = choice(input.kind, ['apply','message','contact'], 'kind');
   const action = {
     kind,
@@ -69,170 +67,203 @@ export function reserveAction(db, input, runId) {
     authorization: choice(input.authorization, ['selected', 'standing'], 'authorization'),
   };
 
-  return transaction(db, () => {
-    assertActiveAccount(db, action.platform, action.account);
-    const time = now();
-    if (runId && input.override != null) throw new Error('自动求职只使用已保存的偏好');
-    const runGrant = runId ? authorizeRun(db, runId, action, time.localDay, input) : null;
-    if (runId) action.automationRunId = runId;
-    const previous = previousAction(db, action);
-    if (previous) {
+  assertActiveAccount(db, action.platform, action.account);
+  const time = now();
+  if (runId && input.override != null) throw new Error('自动求职只使用已保存的偏好');
+  const runGrant = runId ? authorizeRun(db, runId, action, time.localDay, input, dispatchId) : null;
+  if (runId) action.automationRunId = runId;
+  if (input.override != null) {
+    if (typeof input.override !== 'object' || Array.isArray(input.override)) throw new Error('本轮条件应为对象');
+    action.override = input.override;
+  }
+  const previous = !dispatchId && previousAction(db, action);
+  if (previous) {
+    recordActivity(db,runId,'duplicate',action.platform);
+    return { id: previous.id, status: previous.status, evidence: previous.evidence, proceed: false };
+  }
+  const newOpportunity = kind !== 'message' || (input.jobId && !/^(?:reply:|follow-up:)/.test(action.operation));
+  if (newOpportunity) {
+    const target = kind === 'apply' ? action.target : input.jobId;
+    const unresolved = db.prepare(`SELECT id, status, evidence FROM actions WHERE platform=? AND account=? AND status='pending' AND id<>?
+      AND ((kind='apply' AND target=?) OR json_extract(body,'$.jobId')=?) ORDER BY id DESC LIMIT 1`)
+      .get(action.platform, action.account, dispatchId ?? 0, target, target);
+    if (unresolved) {
       recordActivity(db,runId,'duplicate',action.platform);
-      return { id: previous.id, status: previous.status, evidence: previous.evidence, proceed: false };
+      return { ...unresolved, proceed:false };
     }
-    const newOpportunity = kind !== 'message' || (input.jobId && !/^(?:reply:|follow-up:)/.test(action.operation));
-    if (newOpportunity) {
-      const target = kind === 'apply' ? action.target : input.jobId;
-      const unresolved = db.prepare(`SELECT id, status, evidence FROM actions WHERE platform=? AND account=? AND status='pending'
-        AND ((kind='apply' AND target=?) OR json_extract(body,'$.jobId')=?) ORDER BY id DESC LIMIT 1`)
-        .get(action.platform, action.account, target, target);
-      if (unresolved) {
-        recordActivity(db,runId,'duplicate',action.platform);
-        return { ...unresolved, proceed:false };
-      }
-      if (runId || kind !== 'message') {
-        const rows = listPipeline(db,action.platform,action.account,[target],{includeUnlinked:true});
-        if (kind === 'apply' && rows.length === 1 && canApplyAfterChat(rows[0],input.unsentEvidence)) {
-          action.unsentEvidence = input.unsentEvidence.trim();
-        } else if (input.unsentEvidence != null || rows.some(row=>row.applied || row.contacted || row.resumeSent || row.hasConversation || row.interview || row.stage)) {
-          throw new Error('该岗位已有投递、沟通或进展，请先核对简历发送记录');
-        }
+    if (runId || kind !== 'message') {
+      const rows = listPipeline(db,action.platform,action.account,[target],{includeUnlinked:true,excludeActionId:dispatchId});
+      if (kind === 'apply' && rows.length === 1 && canApplyAfterChat(rows[0],input.unsentEvidence)) {
+        action.unsentEvidence = input.unsentEvidence.trim();
+        action.conversation = [rows[0].threadId, rows[0].latestMessageId, rows[0].currentStage];
+      } else if (input.unsentEvidence != null || rows.some(row=>row.applied || row.contacted || row.resumeSent || row.hasConversation || row.interview || row.stage)) {
+        throw new Error('该岗位已有投递、沟通或进展，请先核对简历发送记录');
       }
     }
-    if (kind === 'message') {
-      const unresolved = db.prepare(`
-        SELECT id, status, evidence FROM actions
-        WHERE platform = ? AND account = ? AND kind = 'message' AND target = ? AND status = 'pending'
-        ORDER BY id DESC LIMIT 1
-      `).get(action.platform, action.account, action.target);
-      if (unresolved) {
-        recordActivity(db,runId,'duplicate',action.platform);
-        return { ...unresolved, proceed: false };
+  }
+  if (kind === 'message') {
+    const unresolved = db.prepare(`
+      SELECT id, status, evidence FROM actions
+      WHERE platform = ? AND account = ? AND kind = 'message' AND target = ? AND status = 'pending' AND id<>?
+      ORDER BY id DESC LIMIT 1
+    `).get(action.platform, action.account, action.target, dispatchId ?? 0);
+    if (unresolved) {
+      recordActivity(db,runId,'duplicate',action.platform);
+      return { ...unresolved, proceed: false };
+    }
+    const followup = action.operation.startsWith('follow-up:');
+    const automaticFollowup = followup && action.authorization === 'standing';
+    if (automaticFollowup) {
+      const grants = setting(db, 'followupGrants', []);
+      if (!runGrant && !grants.some(grant => grant.platform === action.platform && grant.account === action.account)) {
+        throw new Error('这个平台账号缺少自动跟进授权');
       }
-      const followup = action.operation.startsWith('follow-up:');
-      const automaticFollowup = followup && action.authorization === 'standing';
-      if (automaticFollowup) {
-        const grants = setting(db, 'followupGrants', []);
-        if (!runGrant && !grants.some(grant => grant.platform === action.platform && grant.account === action.account)) {
-          throw new Error('这个平台账号缺少自动跟进授权');
-        }
-        if (input.override != null) throw new Error('自动跟进使用已保存的间隔和次数');
-      }
-      const flags = threadSettings(db, { ...action, threadId: action.target });
-      if (flags.stopped && (followup || action.authorization === 'standing')) throw new Error('该会话已暂停跟进');
-      const entries = listPipeline(db, action.platform, action.account, [], {
-        thread: action.target, includeUnlinked: true, override: input.override,
-      });
-      const item = entries[0];
-      if (action.operation.startsWith('clarify:') && (runId || action.platform !== 'boss' ||
-          action.authorization !== 'selected' || entries.length !== 1 || !input.jobId ||
-          item.jobId !== input.jobId || item.ambiguousThread || item.stopped || item.needsReply ||
-          item.interview || !['talking','waiting','unknown'].includes(item.currentStage) ||
-          action.operation !== 'clarify:' + item.latestMessageId)) {
-        throw new Error('只允许在指定的原会话中核实岗位条件');
-      }
-      if (input.jobId) {
-        const saved = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(action.platform, input.jobId);
-        if (saved) {
-          const job = JSON.parse(saved.body);
-          const rule = companyRule(job, effectivePrefs(db));
-          if (rule?.source === 'interview') throw new Error('按已登记的面试进展跳过该公司');
-          if (rule?.mode === 'blocked') throw new Error('公司已列入黑名单');
-          if (!followup && !action.operation.startsWith('reply:')) {
-            const { decision } = checkTarget(db, job, input.override);
-            if (decision.reviewAllowed) action.acceptedReviewCategories = decision.reviewCategories;
-          }
-        }
-      }
-      if (entries.some(row => row.interviewExcluded)) throw new Error('按已登记的面试进展跳过该公司');
-      if (entries.some(row => row.blocked)) throw new Error('公司已列入黑名单');
-      if (followup || action.authorization === 'standing') {
-        if (entries.length !== 1 || (input.jobId && item.jobId && input.jobId !== item.jobId)) throw new Error('请核实会话和岗位的关联');
-        if (item.stage === 'rejected') throw new Error('对方已明确拒绝');
-        if (followup && (!item.followupReady || !item.latestMessageId ||
-            action.operation !== 'follow-up:' + item.latestMessageId)) {
-          throw new Error(item.followupReason || '请核实会话最新发信');
+      if (input.override != null) throw new Error('自动跟进使用已保存的间隔和次数');
+    }
+    const flags = threadSettings(db, { ...action, threadId: action.target });
+    if (flags.stopped && (followup || action.authorization === 'standing')) throw new Error('该会话已暂停跟进');
+    const entries = listPipeline(db, action.platform, action.account, [], {
+      thread: action.target, includeUnlinked: true, override: input.override, excludeActionId: dispatchId,
+    });
+    const item = entries[0];
+    if (action.operation.startsWith('clarify:') && (runId || action.platform !== 'boss' ||
+        action.authorization !== 'selected' || entries.length !== 1 || !input.jobId ||
+        item.jobId !== input.jobId || item.ambiguousThread || item.stopped || item.needsReply ||
+        item.interview || !['talking','waiting','unknown'].includes(item.currentStage) ||
+        action.operation !== 'clarify:' + item.latestMessageId)) {
+      throw new Error('只允许在指定的原会话中核实岗位条件');
+    }
+    if (input.jobId) {
+      const saved = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(action.platform, input.jobId);
+      if (saved) {
+        const job = JSON.parse(saved.body);
+        const rule = companyRule(job, effectivePrefs(db));
+        if (rule?.source === 'interview') throw new Error('按已登记的面试进展跳过该公司');
+        if (rule?.mode === 'blocked') throw new Error('公司已列入黑名单');
+        if (!followup && !action.operation.startsWith('reply:')) {
+          const { decision } = checkTarget(db, job, input.override, action.account);
+          if (decision.reviewAllowed) action.acceptedReviewCategories = decision.reviewCategories;
         }
       }
-      if (input.greetingStyle != null) {
-        if (followup || action.operation.startsWith('reply:')) throw new Error('招呼类型只用于首次打招呼');
-        action.variant = greetingVariant(input.greetingStyle);
-        if (/[{}]/.test(input.text)) throw new Error('请先补全招呼里的占位符');
-      } else if (input.variant != null) action.variant = requiredString(input.variant, '招呼文案类型');
-      if (action.authorization === 'standing' && !followup) {
-        const grant = runGrant ?? setting(db, 'replyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
-        if (!grant) throw new Error('这个平台账号缺少自动回复授权');
-        const messages = listMessages(db, action.platform, action.account, action.target);
-        const incoming = messages.at(-1);
-        if (!item.needsReply || incoming?.direction !== 'incoming' || action.operation !== 'reply:' + incoming.id) {
-          throw new Error('自动回复须对应已同步且尚未回复的最新 HR 来信');
-        }
+    }
+    if (entries.some(row => row.interviewExcluded)) throw new Error('按已登记的面试进展跳过该公司');
+    if (entries.some(row => row.blocked)) throw new Error('公司已列入黑名单');
+    if (followup || action.authorization === 'standing') {
+      if (entries.length !== 1 || (input.jobId && item.jobId && input.jobId !== item.jobId)) throw new Error('请核实会话和岗位的关联');
+      if (item.stage === 'rejected') throw new Error('对方已明确拒绝');
+      if (followup && (!item.followupReady || !item.latestMessageId ||
+          action.operation !== 'follow-up:' + item.latestMessageId)) {
+        throw new Error(item.followupReason || '请核实会话最新发信');
       }
-      action.text = requiredString(input.text, '待发送消息');
-      if (input.jobId) action.jobId = requiredString(input.jobId, '相关平台岗位 ID');
-      if (input.threadUrl != null) action.threadUrl = requiredWebUrl(input.threadUrl, '原会话链接');
+    }
+    if (input.greetingStyle != null) {
+      if (followup || action.operation.startsWith('reply:')) throw new Error('招呼类型只用于首次打招呼');
+      action.variant = greetingVariant(input.greetingStyle);
+      if (/[{}]/.test(input.text)) throw new Error('请先补全招呼里的占位符');
+    } else if (input.variant != null) action.variant = requiredString(input.variant, '招呼文案类型');
+    if (action.authorization === 'standing' && !followup) {
+      const grant = runGrant ?? setting(db, 'replyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
+      if (!grant) throw new Error('这个平台账号缺少自动回复授权');
+    }
+    if (!followup && (action.authorization === 'standing' || (dispatchId && action.operation.startsWith('reply:')))) {
+      const messages = listMessages(db, action.platform, action.account, action.target);
+      const incoming = messages.at(-1);
+      if (entries.length !== 1 || !item?.needsReply || item.ambiguousThread || incoming?.direction !== 'incoming' || action.operation !== 'reply:' + incoming.id) {
+        throw new Error('自动回复须对应已同步且尚未回复的最新 HR 来信');
+      }
+    }
+    action.text = requiredString(input.text, '待发送消息');
+    if (input.jobId) action.jobId = requiredString(input.jobId, '相关平台岗位 ID');
+    if (input.threadUrl != null) action.threadUrl = requiredWebUrl(input.threadUrl, '原会话链接');
+  } else {
+    const row = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?').get(action.platform, action.target);
+    if (!row) throw new Error('先保存平台上确认的岗位详情');
+    action.job = JSON.parse(row.body);
+    const { preferences, context, model, decision, current } = checkTarget(db, action.job, input.override, action.account);
+    if (dispatchId && current.matchStale && !model) throw new Error('简历或岗位已变化，请重新评估');
+    if (action.unsentEvidence && model?.status !== 'matched') throw new Error('先核实已开聊岗位与简历匹配');
+    if (decision.reviewAllowed) action.acceptedReviewCategories = decision.reviewCategories;
+    action.resumeId = requiredString(input.resumeId, '实际使用的简历版本 ID');
+    const resumeRow = currentResumeRow(db);
+    if (!resumeRow) throw new Error('先归档实际使用的简历版本');
+    if (resumeRow.id !== action.resumeId) throw new Error('当前简历已变化，请先核对实际投递版本');
+    const resume = JSON.parse(resumeRow.body);
+    if (kind === 'contact') {
+      if ((!runGrant && action.authorization !== 'selected') || action.platform !== 'boss' || input.control !== '立即沟通' || input.historyEmpty !== true) {
+        throw new Error('首次开聊须核实 BOSS 立即沟通入口、空会话和本轮授权');
+      }
+      if (!model || !['matched','review'].includes(model.status)) throw new Error('请先核实岗位与简历匹配');
+      action.jobId = action.target;
+      action.text = requiredString(input.text,'首次招呼');
+      if (input.greetingStyle != null) action.variant = greetingVariant(input.greetingStyle);
+      if (/[{}]/.test(action.text)) throw new Error('请完成招呼文案');
+      action.initiatedByUser = true;
+      action.operation = 'first-contact';
+      action.target = 'job:' + action.jobId;
     } else {
-      const row = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?').get(action.platform, action.target);
-      if (!row) throw new Error('先保存平台上确认的岗位详情');
-      action.job = JSON.parse(row.body);
-      const { preferences, context, model, decision } = checkTarget(db, action.job, input.override);
-      if (action.unsentEvidence && model?.status !== 'matched') throw new Error('先核实已开聊岗位与简历匹配');
-      if (decision.reviewAllowed) action.acceptedReviewCategories = decision.reviewCategories;
-      action.resumeId = requiredString(input.resumeId, '实际使用的简历版本 ID');
-      const resumeRow = currentResumeRow(db);
-      if (!resumeRow) throw new Error('先归档实际使用的简历版本');
-      if (resumeRow.id !== action.resumeId) throw new Error('当前简历已变化，请先核对实际投递版本');
-      const resume = JSON.parse(resumeRow.body);
-      if (kind === 'contact') {
-        if ((!runGrant && action.authorization !== 'selected') || action.platform !== 'boss' || input.control !== '立即沟通' || input.historyEmpty !== true) {
-          throw new Error('首次开聊须核实 BOSS 立即沟通入口、空会话和本轮授权');
-        }
-        if (!model || !['matched','review'].includes(model.status)) throw new Error('请先核实岗位与简历匹配');
-        action.jobId = action.target;
-        action.text = requiredString(input.text,'首次招呼');
-        if (/[{}]/.test(action.text)) throw new Error('请完成招呼文案');
-        action.initiatedByUser = true;
-        action.operation = 'first-contact';
-        action.target = 'job:' + action.jobId;
-      } else {
-        const hasFile = resume.file && !resume.fileOutdated && existsSync(resume.file)
-          && (!resume.sha256 || createHash('sha256').update(readFileSync(resume.file)).digest('hex') === resume.sha256);
-        let onlineVersion = input.onlineResumeVersion;
-        if (onlineVersion == null && resume.online?.platform === action.platform && resume.online.account === action.account) {
-          onlineVersion = resume.online.version;
-        }
-        if (onlineVersion != null) onlineVersion = requiredString(onlineVersion, '已核对的当前平台简历版本');
-        const methods = [...(hasFile ? ['file'] : []), ...(onlineVersion ? ['online'] : [])];
-        if (!methods.length && resume.fileOutdated) throw new Error('简历正文已修改，请先更新附件或核对在线简历版本');
-        if (!methods.length) throw new Error('提供可用的本地简历文件或已核对的当前平台简历版本');
-        action.resumeMethod = choice(input.resumeMethod ?? (methods.length === 1 ? methods[0] : null), methods, 'resumeMethod');
-        if (action.resumeMethod === 'online') action.onlineResumeVersion = onlineVersion;
+      const hasFile = resume.file && !resume.fileOutdated && existsSync(resume.file)
+        && (!resume.sha256 || createHash('sha256').update(readFileSync(resume.file)).digest('hex') === resume.sha256);
+      let onlineVersion = input.onlineResumeVersion;
+      if (onlineVersion == null && resume.online?.platform === action.platform && resume.online.account === action.account) {
+        onlineVersion = resume.online.version;
       }
-      if (action.authorization === 'standing') {
-        const grant = runGrant ?? setting(db, 'applyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
-        if (!grant) throw new Error('这个平台账号缺少持续投递授权');
-        const matchedRole = requiredString(input.matchedRole, '符合的授权方向');
-        const currentRole = requiredString(input.currentRole ?? matchedRole, '本轮匹配的求职方向');
-        action.matchEvidence = requiredString(input.matchEvidence, '岗位要求对应的简历经历');
-        const scope = { ...grant.scope, allowReviewCategories: grant.scope.allowReviewCategories ?? preferences.allowReviewCategories };
-        if (!preferences.platforms.includes(action.platform)
-          || !applicationDecision(screen(action.job, preferences, currentRole, context), model, preferences).allowed
-          || !applicationDecision(screen(action.job, scope, matchedRole, context), model, scope).allowed) {
-          throw new Error('岗位须符合当前条件和已授权范围');
-        }
-        const used = db.prepare(`
-          SELECT count(*) AS count FROM actions WHERE platform = ? AND account = ?
-          AND kind IN ('apply','contact') AND local_day = ? AND status <> 'failed'
-          AND json_extract(body, '$.authorization') = 'standing'
-        `).get(action.platform, action.account, time.localDay).count;
-        if (grant.maxPerDay !== null && used >= grant.maxPerDay) throw new Error('已达到该账号的每日投递上限');
-        action.scope = grant.scope;
-      }
+      if (onlineVersion != null) onlineVersion = requiredString(onlineVersion, '已核对的当前平台简历版本');
+      const methods = [...(hasFile ? ['file'] : []), ...(onlineVersion ? ['online'] : [])];
+      if (!methods.length && resume.fileOutdated) throw new Error('简历正文已修改，请先更新附件或核对在线简历版本');
+      if (!methods.length) throw new Error('提供可用的本地简历文件或已核对的当前平台简历版本');
+      action.resumeMethod = choice(input.resumeMethod ?? (methods.length === 1 ? methods[0] : null), methods, 'resumeMethod');
+      if (action.resumeMethod === 'online') action.onlineResumeVersion = onlineVersion;
     }
+    if (action.authorization === 'standing') {
+      const grant = runGrant ?? setting(db, 'applyGrants', []).find(item => item.platform === action.platform && item.account === action.account);
+      if (!grant) throw new Error('这个平台账号缺少持续投递授权');
+      const matchedRole = requiredString(input.matchedRole, '符合的授权方向');
+      const currentRole = requiredString(input.currentRole ?? matchedRole, '本轮匹配的求职方向');
+      action.matchedRole = matchedRole;
+      action.currentRole = currentRole;
+      action.matchEvidence = requiredString(input.matchEvidence, '岗位要求对应的简历经历');
+      const scope = { ...grant.scope, allowReviewCategories: grant.scope.allowReviewCategories ?? preferences.allowReviewCategories };
+      if (!preferences.platforms.includes(action.platform)
+        || !applicationDecision(screen(action.job, preferences, currentRole, context), model, preferences).allowed
+        || !applicationDecision(screen(action.job, scope, matchedRole, context), model, scope).allowed) {
+        throw new Error('岗位须符合当前条件和已授权范围');
+      }
+      const used = db.prepare(`
+        SELECT count(*) AS count FROM actions WHERE platform = ? AND account = ?
+        AND kind IN ('apply','contact') AND local_day = ? AND id <> ? AND status <> 'failed'
+        AND json_extract(body, '$.authorization') = 'standing'
+      `).get(action.platform, action.account, time.localDay, dispatchId ?? 0).count;
+      if (grant.maxPerDay !== null && used >= grant.maxPerDay) throw new Error('已达到该账号的每日投递上限');
+      action.scope = grant.scope;
+    }
+  }
+  return { action, time };
+}
+
+export function reserveAction(db, input, runId) {
+  return transaction(db, () => {
+    const prepared = prepareAction(db, input, runId);
+    if (prepared.proceed === false) return prepared;
+    const { action, time } = prepared;
     requireStep(db,runId ? readPlan(db).config : null,runId,action.platform,'reserve');
     recordActivity(db,runId,'reserved',action.platform,{action:actionType(action)});
     return { id: insertAction(db, action, 'pending', null, time), status: 'pending', proceed: true };
   });
+}
+
+// The caller holds the write lock and has verified the pending row and run ID.
+// Re-evaluate today's rules without re-consuming the review, quota or send slot.
+export function validateDispatch(db, id, action, runId) {
+  const input = { ...action, jobId:action.kind === 'apply' ? action.target : action.jobId,
+    threadId:action.target };
+  if (action.kind === 'contact') Object.assign(input, { control:'立即沟通', historyEmpty:true });
+  const { action: fresh } = prepareAction(db, input, runId, id);
+  if (!fresh) throw new Error('已有其他待核实操作');
+  if (JSON.stringify(fresh.conversation) !== JSON.stringify(action.conversation)) {
+    throw new Error('原会话已变化，请重新核实简历发送记录');
+  }
+  if (action.job && (fresh.job.company !== action.job.company || fresh.job.title !== action.job.title ||
+      fresh.job.description !== action.job.description)) throw new Error('岗位已变化，请重新评估');
 }
 
 function historyMetadata(input, kind) {

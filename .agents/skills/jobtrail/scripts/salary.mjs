@@ -25,3 +25,8 @@ export function monthlyCeiling(label) {
   const ceiling = amount(match[3], match[4] || match[2]);
   return floor !== null && ceiling !== null && ceiling >= floor ? ceiling : null;
 }
+
+export function openMonthlyRange(label) {
+  const match = monthlySalaryMatch(label);
+  return Boolean(match && !match[3] && /(?:以上|起)$/.test(match[0]));
+}

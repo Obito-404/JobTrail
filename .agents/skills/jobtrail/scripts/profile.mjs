@@ -50,7 +50,25 @@ export function currentResumeRow(db) {
   return versions.find(version => hasResumeDocument(JSON.parse(version.body))) ?? versions[0] ?? null;
 }
 
-export function readProfile(db, override) {
+function resumeSummary(db) {
+  const activeId = setting(db, activeResumeSetting, null);
+  if (activeId) {
+    const info = db.prepare("SELECT id, json_extract(body, '$.label') AS label FROM resumes WHERE id=?").get(activeId);
+    if (info) return [{ ...info }];
+  }
+  // Older archives may not have an explicit active version yet.
+  const row = currentResumeRow(db);
+  return row ? [{ id:row.id, label:JSON.parse(row.body).label }] : [];
+}
+
+export function readProfile(db, override, { brief = false } = {}) {
+  const preferences = effectivePrefs(db);
+  const summary = {
+    preferences,
+    search: describeSearch(override ? effectivePrefs(db, override) : preferences),
+    homeConfigured: Boolean(setting(db, 'dashboardHome', null)),
+  };
+  if (brief) return { ...summary, resumes:resumeSummary(db) };
   const row = currentResumeRow(db);
   const resumes = [];
   if (row) {
@@ -60,15 +78,12 @@ export function readProfile(db, override) {
     delete resume.typography;
     resumes.push({ ...resume, id: row.id });
   }
-  const preferences = effectivePrefs(db);
   return {
-    preferences,
-    search: describeSearch(override ? effectivePrefs(db, override) : preferences),
+    ...summary,
     applyGrants: setting(db, 'applyGrants', []),
     replyGrants: setting(db, 'replyGrants', []),
     followupGrants: setting(db, 'followupGrants', []),
     activeAccounts: activeAccounts(db),
-    homeConfigured: Boolean(setting(db, 'dashboardHome', null)),
     resumes,
   };
 }

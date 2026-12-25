@@ -45,15 +45,17 @@ export function runContext(db, id, now = new Date()) {
   return { run, profile, scope, plan };
 }
 
-export function authorizeRun(db, id, action, day, input) {
+export function authorizeRun(db, id, action, day, input, dispatchId) {
   const { plan, scope, profile, run } = runContext(db, id);
   const kind = action.kind === 'apply' ? 'apply' : action.kind === 'contact' ? 'greet' : action.operation.startsWith('follow-up:') ? 'followup' : 'reply';
   if (action.authorization !== 'standing' || !scope.platforms.includes(action.platform)
     || plan.accounts[action.platform] !== action.account || !scope.send.includes(kind)) throw new Error('超出自动求职授权范围');
-  if (run.reviewId) consumeReview(db,plan,run.reviewId,action,kind,input);
+  // A review is consumed exactly once, in the reservation transaction. Dispatch
+  // rechecks the live run against that same, immutable reservation.
+  if (run.reviewId && !dispatchId) consumeReview(db,plan,run.reviewId,action,kind,input);
   if (kind === 'apply' || kind === 'greet') {
     if (kind === 'greet' && action.platform !== 'boss') throw new Error('仅支持 BOSS 直聘主动开聊');
-    const used = db.prepare("SELECT count(*) AS n FROM actions WHERE kind IN ('apply','contact') AND status<>'failed' AND local_day=? AND json_extract(body,'$.automationRunId') IS NOT NULL").get(day);
+    const used = db.prepare("SELECT count(*) AS n FROM actions WHERE kind IN ('apply','contact') AND status<>'failed' AND local_day=? AND id<>? AND json_extract(body,'$.automationRunId') IS NOT NULL").get(day, dispatchId ?? 0);
     if (used.n >= plan.config.jobs.limit) throw new Error('已达到自动求职每日投递上限');
   }
   if (kind === 'greet' && profile.applyGrants.some(g => g.platform==='boss' && g.account===action.account)) {

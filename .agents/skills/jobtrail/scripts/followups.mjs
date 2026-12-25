@@ -45,7 +45,7 @@ export function saveThreadSettings(db, input) {
   });
 }
 
-export function conversations(db, platform, account) {
+export function conversations(db, platform, account, excludeActionId) {
   const map = new Map();
   function get(item) {
     const key = threadKey(item);
@@ -57,6 +57,7 @@ export function conversations(db, platform, account) {
   }
   for (const msg of listMessages(db, platform, account)) get(msg).messages.push(msg);
   for (const row of listActions(db, platform, account, [])) {
+    if (row.id === excludeActionId) continue;
     const action = row.body;
     if (action.kind === 'apply' || row.status === 'failed') continue;
     get({ ...action, threadId: action.target }).actions.push({ ...action, status: row.status });

@@ -122,7 +122,8 @@ function buildSnapshot(db) {
     .filter(row => !row.messageOnly || jobs.has(jobKey(row.platform,row.jobId)));
   const now = new Date();
   const prefs = effectivePrefs(db);
-  const selection = selectJobs(savedJobs, pipeline, prefs, now);
+  const accounts = activeAccounts(db);
+  const selection = selectJobs(savedJobs, pipeline, prefs, now, accounts);
   const byJob = new Map();
   const byThread = new Map();
   const latest = {};
@@ -239,9 +240,10 @@ function buildSnapshot(db) {
     related.push(row);
     relatedRecords.set(id, related);
   }
-  const sources = { history: [...history.values()], actions, pipeline, jobs: savedJobs };
-  const details = dailyJobDetails(db, sources);
-  const { byListing: lifecycle, byRecord } = buildLifecycle(sources, details, prefs, activeAccounts(db));
+  const sources = { history: [...history.values()], actions, pipeline, jobs: savedJobs, resumeId:currentResumeRow(db)?.id };
+  const details = dailyJobDetails(db, sources, accounts, true);
+  const currentDetails = details.current ?? details;
+  const { byListing: lifecycle, byRecord } = buildLifecycle(sources, currentDetails, prefs, accounts);
   for (const record of records) {
     const state = byRecord.get(pipeline[record.id]);
     if (state) record.lifecycle = { group:state.group, phase:state.phase, label:state.label };
@@ -321,7 +323,7 @@ function buildSnapshot(db) {
     platformStats, records, events, interviews: interviews.sort(compareInterviews), interviewLabels,
     allowReviewCategories: prefs.allowReviewCategories,
     dailyReport: dailyRoundReport(db, day.format(now), sources),
-    setup: { resume: Boolean(currentResumeRow(db)), locations: !!prefs.locations.length,
+    setup: { resume: Boolean(sources.resumeId), locations: !!prefs.locations.length,
       roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null || prefs.monthlyMaxCny != null, platforms: !!prefs.platforms.length },
     workplaceJobs, activityJobs,
     ...buildInsights(db, savedJobs, pipeline, actions, prefs, now, selection),

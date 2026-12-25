@@ -16,6 +16,7 @@ import { setting } from '../.agents/skills/jobtrail/scripts/core.mjs';
 import { bossImporter, bossTime } from '../.agents/skills/jobtrail/scripts/boss-archive.mjs';
 import { collectBossChats } from '../.agents/skills/jobtrail/scripts/boss-chat.mjs';
 import { publicJobUrl } from '../.agents/skills/jobtrail/scripts/job-links.mjs';
+import { readThreadMessage } from '../.agents/skills/jobtrail/scripts/platforms/index.mjs';
 import { insights } from '../.agents/skills/jobtrail/scripts/insights.mjs';
 import { dailyRoundReport, saveRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
 import { saveSearchBatch } from '../.agents/skills/jobtrail/scripts/search-batch.mjs';
@@ -50,10 +51,10 @@ function fixture(t) {
   return { db, directory };
 }
 
-function roundReport(directory, command, input, runId) {
+function roundReport(directory, command, input, runId, flags = []) {
   const script = fileURLToPath(new URL('../.agents/skills/jobtrail/scripts/jobs.mjs', import.meta.url));
   return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, command,
-    '--data-dir', directory, '--input', '-', ...(runId ? ['--run-id',runId] : [])], {
+    '--data-dir', directory, '--input', '-', ...(runId ? ['--run-id',runId] : []), ...flags], {
     input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
   }));
 }
@@ -1110,6 +1111,28 @@ test('今日统计同时计入真实发生于今天的历史动作，批次内�
   assert.equal(merged.apply.platforms.find(row=>row.platform==='51job').planRecorded,false);
 });
 
+test('网页读取器只接受可见且唯一的原会话，不能越过证据不足的新消息', () => {
+  const node = attrs => ({ getClientRects:()=>[{}], getAttribute:name=>attrs[name] ?? null,
+    matches:()=>attrs['data-direction']==='system' });
+  const selected = node({'data-thread-id':'t'});
+  const messages = [node({'data-mid':'q','data-direction':'incoming'}),node({'data-direction':'system'})];
+  const pane = { ...node({}), closest:()=>selected, querySelectorAll:()=>messages };
+  const tabs = [selected];
+  const document = { querySelectorAll:selector=>selector.includes('.selected') ? tabs : [pane] };
+  const read = () => runInNewContext('('+readThreadMessage.toString()+')(spec)',{
+    spec:{domain:'51job.com'},location:{hostname:'i.51job.com'},document,
+  });
+  assert.deepEqual({...read()},{threadId:'t',id:'q',direction:'incoming'});
+  messages.push(node({'data-message-id':'new'}));
+  assert.equal(read(),null);
+  messages.pop();
+  tabs.push(node({'data-thread-id':'other'}));
+  assert.equal(read(),null);
+  tabs.pop();
+  pane.closest=()=>node({'data-thread-id':'other'});
+  assert.equal(read(),null);
+});
+
 test('BOSS 详情使用实际沟通入口，通用职位标签不遮盖入口和关闭状态', () => {
   const url = 'https://www.zhipin.com/job_detail/example.html';
   const read = (status, operation) => {
@@ -1466,6 +1489,67 @@ test('同一岗位从入库到入职，Skill 和看板全程保持唯一进度',
   }
   assert.equal(cli('opportunities').total,0);
   assert.deepEqual(state.effectiveness.funnel,{sent:1,replies:1,interviews:1,offers:1,onboarded:1});
+});
+
+test('换账号后机会池、试算和看板不沿用旧投递，历史复盘仍保留原回执', t => {
+  const {db,directory}=fixture(t);
+  savePreferences(db,{platforms:['boss'],roles:['开发'],locations:['东莞']});
+  saveActiveAccount(db,{...base,evidence:'测试 A'});
+  const cv=saveResume(db,directory,resume);
+  const batch=saveSearchBatch(db,{...base,jobs:[listing]});
+  saveMatches(db,[{...base,id:listing.id,resumeId:cv.id,level:'high',role:'开发',strengths:['项目'],reason:'匹配',advice:'推荐'}]);
+  const query=()=>roundReport(directory,'opportunities',{},undefined,['--platform','boss','--platform','liepin']);
+  assert.equal(query().counts.ready,1);
+  const event=syncHistory(db,[{...history,eventAt:ago(0)}]).receipts[0];
+  saveRoundReport(db,'apply',{roundId:'active-apply',targets:{boss:[{id:listing.id,actionIds:[event.id]}]}});
+  saveRoundReport(db,'search',{roundId:'active-search',observed:{boss:[listing.id]},receipts:batch.receipts,
+    assessments:[{platform:'boss',id:listing.id,status:'already',reason:'已投'}]});
+  assert.equal(query().total,0);
+  saveActiveAccount(db,{...base,account:'B',evidence:'测试 B'});
+  assert.equal(query().counts.ready,1);
+  const switched={...base,account:'B',jobs:[listing],roundId:'active-search'};
+  assert.throws(()=>saveSearchBatch(db,switched),/另起一轮/);
+  assert.throws(()=>saveRoundReport(db,'search',{roundId:'mixed',observed:{boss:[listing.id]},receipts:batch.receipts}),/账号已变化/);
+  db.prepare("UPDATE round_reports SET body=json_remove(body,'$.boss[0].account') WHERE kind='apply'").run();
+  assert.equal(query().counts.ready,1);
+  const state=readSnapshot(directory);
+  assert.equal(state.workplaceJobs[0].lifecycle.phase,'ready');
+  assert.equal(state.workplaceJobs[0].tracked,false);
+  assert.equal(state.dailyReport.apply.total.sent,1);
+  assert.equal(roundReport(directory,'prefs-preview',{}).before.untracked,1);
+  assert.equal(listHistory(db,'boss',base.account,[]).length,1);
+  saveActiveAccount(db,{...base,evidence:'切回 A'});
+  assert.equal(query().total,0);
+});
+
+test('精简档案只返回当前简历标识、偏好和本轮摘要', t=>{
+  const {db,directory}=fixture(t);
+  const cv=saveResume(db,directory,resume);
+  savePreferences(db,{locations:['东莞']});
+  saveActiveAccount(db,{...base,evidence:'测试'});
+  saveGrant(db,{...base,kind:'reply',enabled:true});
+  const brief=roundReport(directory,'profile',{locations:['深圳']},undefined,['--brief']);
+  assert.deepEqual(brief.resumes,[{id:cv.id,label:cv.label}]);
+  assert.deepEqual(brief.preferences.locations,['东莞']);
+  assert.match(brief.search.summary,/深圳/);
+  for (const key of ['activeAccounts','applyGrants','replyGrants','followupGrants']) assert.ok(!(key in brief));
+  assert.equal(readProfile(db).resumes[0].content,resume.content);
+});
+
+test('城市与区县名可共存，开放式薪酬不误判为固定薪资',t=>{
+  const {db}=fixture(t);
+  savePreferences(db,{locations:['深圳'],monthlyMinCny:10000});
+  const entries=['深圳','深圳市','深圳·南山区','深圳市-福田区','深圳市南山区','广州','深圳/广州','深圳-广州']
+    .map((location,i)=>({...listing,id:'c'+i,location}));
+  entries.push(...['8K起','8K以上','8K','8-9K','8-10K'].map((salaryLabel,i)=>({...listing,location:'深圳',id:'s'+i,monthlyMinCny:null,salaryLabel})));
+  const batch=saveSearchBatch(db,{...base,jobs:entries});
+  assert.deepEqual(batch.receipts.map(row=>row.check.initial),[
+    'eligible','eligible','eligible','eligible','eligible','excluded','review','review',
+    'review','review','excluded','excluded','eligible']);
+  assert.equal(jobs(db).find(j=>j.id==='c2').location,'深圳·南山区');
+  assert.equal(jobs(db,{locations:['深圳市']}).find(j=>j.id==='c0').screen.status,'eligible');
+  saveJobs(db,[{...base,id:'s0',salaryLabel:'15K起'}]);
+  assert.equal(jobs(db).find(j=>j.id==='s0').screen.status,'eligible');
 });
 
 test('机会池与看板共用生命周期，允许缺项、只开聊、回执和澄清分别处理', async t => {

@@ -4,6 +4,33 @@ import { listJobs } from './listings.mjs';
 import { applicationGroups, normalizeTargets, summarizeApplicationGroups, summarizeApplications } from './apply-report.mjs';
 import { listActions, listHistory } from './history.mjs';
 import { platforms } from './platforms.mjs';
+import { activeAccounts } from './profile.mjs';
+
+// Only the stored round needs account attribution. Public daily statistics
+// still aggregate by platform and native job ID, including historical accounts.
+function bindAccounts(db, kind, data, input) {
+  const accounts = new Map(activeAccounts(db).map(a => [a.platform,a.account]));
+  if (kind === 'search') {
+    for (const receipt of input.receipts) {
+      if (!receipt.account) continue;
+      const account = requiredString(receipt.account,'本轮搜岗账号');
+      if (accounts.has(receipt.platform) && accounts.get(receipt.platform) !== account) {
+        throw new Error('搜岗账号已变化，请按账号分别保存批次');
+      }
+      accounts.set(receipt.platform,account);
+    }
+    for (const group of data) group.account = accounts.get(group.platform);
+  } else {
+    const lookup = db.prepare('SELECT platform,account FROM actions WHERE id=?');
+    for (const [platform,targets] of Object.entries(data)) {
+      for (const item of targets) {
+        const owners = new Set(item.actionIds.map(id => lookup.get(id)).filter(row => row?.platform === platform).map(row => row.account));
+        if (owners.size > 1) throw new Error('请按账号分别保存投递批次');
+        item.account = [...owners][0] ?? accounts.get(platform);
+      }
+    }
+  }
+}
 
 // A round is a replaceable snapshot of the same search or application batch.
 // Retries of an older revision must leave the newer snapshot and its day intact.
@@ -18,6 +45,7 @@ export function saveRoundReport(db, kind, input) {
     let row = previous;
     if (!previous || revision > previous.revision) {
       const data = kind === 'search' ? searchGroups(db, input) : normalizeTargets(input);
+      bindAccounts(db, kind, data, input);
       const time = now();
       row = { kind, round_id: id, local_day: previous?.local_day ?? time.localDay,
         revision, updated_at: time.iso, body: JSON.stringify(data) };
@@ -133,7 +161,7 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
 
 // Persisted search outcomes describe the conditions used in their own round.
 // Application targets retain the action IDs so a later confirmation updates the day.
-function mergeReports(reports, jobs) {
+function mergeReports(reports, jobs, inScope = () => true) {
   const search = new Map();
   const targets = {};
   let searchRounds = 0;
@@ -142,12 +170,12 @@ function mergeReports(reports, jobs) {
     const body = JSON.parse(report.body);
     if (report.kind === 'search') {
       searchRounds++;
-      mergeSearch(search, body, report.updated_at);
+      mergeSearch(search, body.filter(group => inScope(group.platform,group.account)), report.updated_at);
     } else {
       applyRounds++;
       for (const [platform, entries] of Object.entries(body)) {
         const rows = targets[platform] ??= [];
-        rows.push(...entries);
+        rows.push(...entries.filter(item => inScope(platform,item.account,item.actionIds)));
       }
     }
   }
@@ -160,13 +188,14 @@ function currentJobs(db, sources) {
   return new Map((sources.jobs ?? listJobs(db, null, {}, [])).map(job => [JSON.stringify([job.platform, job.id]), job]));
 }
 
-export function latestSearchObservation(db, job) {
+export function latestSearchObservation(db, job, account) {
   const row = db.prepare(`
     SELECT rr.updated_at, item.value AS body
     FROM round_reports AS rr, json_each(rr.body) AS platform, json_each(platform.value, '$.rows') AS item
     WHERE rr.kind = 'search' AND json_extract(platform.value, '$.platform') = ? AND json_extract(item.value, '$.id') = ?
+    AND (? IS NULL OR json_extract(platform.value, '$.account') IS NULL OR json_extract(platform.value, '$.account') = ?)
     ORDER BY rr.updated_at DESC, rr.rowid DESC LIMIT 1
-  `).get(job.platform, job.id);
+  `).get(job.platform, job.id, account ?? null, account ?? null);
   return row ? { ...correctSalaryOutcome(JSON.parse(row.body), job), observedAt: row.updated_at } : null;
 }
 
@@ -188,14 +217,32 @@ export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources
 
 // Preserve each day's observations, with the obsolete salary judgment corrected
 // in the displayed report using the stored salary range and current preference.
-export function dailyJobDetails(db, sources = {}) {
+export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory = false) {
   const available = db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
   const reports = available ? db.prepare(`
     SELECT kind, body, local_day, updated_at FROM round_reports ORDER BY local_day, updated_at, rowid
   `).all() : [];
-  const history = sources.history ?? listHistory(db, null, null, []);
-  const actions = sources.actions ?? listActions(db, null, null, []);
-  const pipeline = sources.pipeline ?? [];
+  const active = new Map(accounts.map(a => [a.platform,a.account]));
+  const allActions = sources.actions ?? listActions(db, null, null, []);
+  let owners;
+  let mixed = false;
+  function inScope(platform, account, ids) {
+    // Earlier releases stored receipt IDs but no account on application targets.
+    if (!account && ids?.length && active.has(platform)) {
+      owners ??= new Map(allActions.map(({id,body}) => [id,body]));
+      const first = owners.get(ids[0]);
+      if (first && ids.every(id => owners.get(id)?.platform === platform && owners.get(id).account === first.account)) {
+        account = first.account;
+      }
+    }
+    if (!account || !active.has(platform) || active.get(platform) === account) return true;
+    mixed = true;
+    return includeHistory;
+  }
+  const keep = row => inScope(row.platform,row.account);
+  const history = (sources.history ?? listHistory(db, null, null, [])).filter(keep);
+  const actions = allActions.filter(row => keep(row.body));
+  const pipeline = (sources.pipeline ?? []).filter(keep);
   const jobs = currentJobs(db, sources);
   const days = new Map();
   for (const report of reports) {
@@ -215,12 +262,14 @@ export function dailyJobDetails(db, sources = {}) {
   const search = [];
   const apply = [];
   for (const [date, rows] of [...days.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const merged = mergeReports(rows, jobs);
+    const merged = mergeReports(rows, jobs, inScope);
     for (const group of merged.search) {
       for (const row of group.rows) search.push({ date, platform: group.platform, ...row });
     }
     const result = dailyApplications(db, merged.targets, date, merged.applyRounds, history, actions, pipeline);
     for (const row of result.rows) apply.push({ date, ...row });
   }
+  // Only a mixed-account dashboard needs both views.
+  if (includeHistory && mixed) return { search, apply, current:dailyJobDetails(db,sources,accounts) };
   return { search, apply };
 }

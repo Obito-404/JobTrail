@@ -20,6 +20,8 @@ const files = new Set([
   'README.md','LICENSE','.gitignore','package.json','一键初始化.cmd','打开投递看板.cmd','一键初始化.command','打开投递看板.command',
   ...['setup.ps1','setup.sh','setup.mjs','os/windows.mjs','os/macos.mjs','os/index.mjs','os/install-ego.ps1','os/install-ego.sh']
     .map(name => skill + '/scripts/' + name),
+  ...['setup','profile','dashboard','search','application','communication','commands','browser','schedule','architecture']
+    .map(name => skill + '/references/' + name + '.md'),
   ...tracked.filter(path => allowed.some(rule => rule.test(path))),
 ]);
 if (!files.has(skill + '/README.md') || !files.has(skill + '/scripts/jobs.mjs') || !files.has('dashboard/package-lock.json')) {

@@ -60,6 +60,7 @@ export function saveSearchBatch(db, input, runId) {
   const platform = platformId(input?.platform);
   const account = requiredString(input.account, '已核对的平台账号标识');
   const override = input.override ?? {};
+  if (runId && input.override != null) throw new Error('自动求职只使用已保存的偏好');
   if (!override || typeof override !== 'object' || Array.isArray(override)) throw new Error('本轮条件应为对象');
   if (!Array.isArray(input.jobs)) throw new Error('提供本批搜到的岗位列表');
   const batch = input.jobs.map(job => {
@@ -70,7 +71,9 @@ export function saveSearchBatch(db, input, runId) {
   return transaction(db, () => {
     assertActiveAccount(db, platform, account);
     const previous = roundId ? db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id=?").get(roundId) : null;
-    const priorRows = previous ? JSON.parse(previous.body).find(group => group.platform === platform)?.rows ?? [] : [];
+    const priorGroup = previous && JSON.parse(previous.body).find(group => group.platform === platform);
+    if (priorGroup?.account && priorGroup.account !== account) throw new Error('搜岗账号已变化，请另起一轮');
+    const priorRows = priorGroup?.rows ?? [];
     const seen = new Set(priorRows.filter(row => row.record !== 'unrecorded').map(row => row.id));
     const observed = new Map();
     for (const job of batch) observed.set(job.id, { ...observed.get(job.id), ...job });
@@ -99,7 +102,7 @@ export function saveSearchBatch(db, input, runId) {
     const receipts = result.receipts.map(receipt => {
       const check = seen.has(receipt.id) ? { status: 'repeat', reason: '本轮已收录' } : checks.get(receipt.id);
       seen.add(receipt.id);
-      return { ...receipt, check };
+      return { ...receipt, account, check };
     });
     recordActivity(db,runId,'batch',platform,{receipts});
     return { ...result, receipts, ...orderDetails(detailIds,observed,pipeline,prefs.roles), reused };

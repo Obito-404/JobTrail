@@ -2,11 +2,11 @@ import { choice, companySizeBands, educationChoices, educationOrder, employeeRan
 import { createHash } from 'node:crypto';
 import { currentResumeRow, effectivePrefs, employerKey } from './profile.mjs';
 import { defaultPrefs, timestamp } from './core.mjs';
-import { locationContext, locationFit, workplaceAddressKey } from './locations.mjs';
+import { cityFit, locationContext, locationFit, workplaceAddressKey } from './locations.mjs';
 import { jobScheduleInfo, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules } from './interviews.mjs';
-import { allowsReview, applicationDecision, obsoleteSalaryReason, reviewCategories, reviewCategoryLabels, unresolvedExclusion } from './review-reasons.mjs';
-import { monthlyCeiling, monthlyFloor } from './salary.mjs';
+import { allowsReview, applicationDecision, observationAssessment, obsoleteSalaryReason, reviewCategories, reviewCategoryLabels, unresolvedExclusion } from './review-reasons.mjs';
+import { monthlyCeiling, monthlyFloor, openMonthlyRange } from './salary.mjs';
 import { recordActivity } from './scheduler/activity.mjs';
 export { workplaceAddressKey } from './locations.mjs';
 
@@ -121,6 +121,9 @@ export function writeJobs(db, inputs) {
     job.title = requiredString(job.title, '岗位名称');
     job.company = requiredString(job.company, '公司名称');
     if (input.url != null) job.url = requiredWebUrl(input.url, '岗位原文链接');
+    if (input.salaryLabel !== undefined && input.salaryLabel !== previous.salaryLabel && input.monthlyMinCny === undefined) {
+      job.monthlyMinCny = monthlyFloor(input.salaryLabel);
+    }
     job.monthlyMinCny = nonnegativeInteger(job.monthlyMinCny ?? null, 'monthlyMinCny');
     job.doubleWeekend = choice(job.doubleWeekend ?? 'unknown', ['yes', 'no', 'unknown'], '岗位双休状态');
     if (Object.hasOwn(input, 'workScheduleEvidence')) {
@@ -244,10 +247,9 @@ export function screen(job, prefs, matchedRole, context) {
   const company = rule?.mode ?? null;
   if (company === 'blocked') excluded.push(rule.source === 'interview' ? '按已登记的面试进展跳过该公司' : '公司已列入黑名单');
   if (job.availability?.status === 'closed') excluded.push('岗位已下架');
-  if (prefs.locations.length && !prefs.locations.includes('不限')) {
-    if (!job.location) review.push('工作地点待核实');
-    else if (!prefs.locations.includes(job.location)) excluded.push('工作地点不符');
-  }
+  const city = cityFit(job.location, prefs.locations);
+  if (city === 'unknown') review.push('工作地点待核实');
+  else if (city === 'outside') excluded.push('工作地点不符');
   const floor = job.monthlyMinCny > 0 ? job.monthlyMinCny : monthlyFloor(job.salaryLabel);
   const publishedCeiling = monthlyCeiling(job.salaryLabel);
   const ceiling = publishedCeiling !== null && publishedCeiling >= floor ? publishedCeiling : null;
@@ -258,7 +260,8 @@ export function screen(job, prefs, matchedRole, context) {
     if (!Number.isSafeInteger(floor) || floor <= 0) review.push('薪资下限待核实');
     else if (prefs.monthlyMaxCny > 0 && floor > prefs.monthlyMaxCny) excluded.push('岗位月薪起点超出上限');
     else if (prefs.monthlyMinCny > 0 && (ceiling ?? floor) < prefs.monthlyMinCny) {
-      excluded.push(ceiling === null ? '薪资下限不足' : '招聘薪资上限低于期望下限');
+      if (ceiling === null && openMonthlyRange(job.salaryLabel)) review.push('招聘薪资上限待核实');
+      else excluded.push(ceiling === null ? '薪资下限不足' : '招聘薪资上限低于期望下限');
     }
   }
   const degreeFit = educationFit(job.education, prefs.educationMax);
@@ -316,6 +319,9 @@ export function savedMatchAssessment(job) {
 export function listJobs(db, platform, override, jobIds) {
   if (!db) return [];
   const prefs = effectivePrefs(db, override);
+  // A one-off hard filter is checked by screen. The stored assessment is
+  // still tied to the persisted profile and to the current semantic criteria.
+  const savedPrefs = Object.keys(override ?? {}).length ? effectivePrefs(db) : prefs;
   const context = locationContext(db);
   const resumeId = currentResumeRow(db)?.id;
   const ids = JSON.stringify(jobIds);
@@ -329,7 +335,7 @@ export function listJobs(db, platform, override, jobIds) {
     const fit = screen(job, prefs, undefined, context);
     const matchStale = Boolean(job.match && (job.match.resumeId !== resumeId ||
       job.match.basis !== matchBasis(job, prefs) ||
-      (job.match.reuseBasis && job.match.reuseBasis !== reuseBasis(job, prefs)) ||
+      (job.match.reuseBasis && job.match.reuseBasis !== reuseBasis(job, savedPrefs)) ||
       (fit.salaryRangeMatches && ['low', 'review'].includes(job.match.level) && obsoleteSalaryReason(job.match.reason))));
     const item = { ...job, firstSeen: row.first_seen, lastSeen: row.last_seen, matchStale, screen: fit };
     return { ...item, applicationCheck: applicationDecision(fit, savedMatchAssessment(item), prefs) };
@@ -353,6 +359,23 @@ function matchBasis(job, prefs) {
     'education','doubleWeekend','companySize','industry','companyType'];
   return createHash('sha256').update(JSON.stringify([fields.map(key => job[key]), prefs.roles,
     prefs.required, prefs.preferred])).digest('hex');
+}
+
+// A search can use a different role or resume from the saved match. Keep its
+// judgment in the round, and re-evaluate hard filters with today's preferences.
+export function roundMatchBasis(job, prefs, resumeId) {
+  return createHash('sha256').update(JSON.stringify([resumeId, matchBasis(job, prefs)])).digest('hex');
+}
+
+export function currentAssessment(job, observation, prefs, resumeId) {
+  const saved = savedMatchAssessment(job);
+  const recent = observationAssessment(observation);
+  // Uncertain receipts survive changes of resume or search direction.
+  if (recent?.reviewCategories?.includes('投递状态')) return recent;
+  if (!recent || (saved && job.match.assessedAt >= observation.observedAt)) return saved;
+  if (observation.matchBasis && observation.matchBasis !== roundMatchBasis(job, prefs, resumeId)) return saved;
+  if (!observation.matchBasis && job.matchStale && recent.status === 'matched') return saved;
+  return recent;
 }
 
 // Exclude timestamps and UI-only fields. Old assessments remain visible but

@@ -142,7 +142,7 @@ function collectDue(state, plan, now) {
 export function runPrompt(profile, plan, run, selected = run.selected) {
   const { config } = plan;
   const scope = scopeFor(config, run.tasks, selected, run.approvedKind);
-  const prompt = schedulePlan(profile, scope).prompt + '\n' + [
+  const prompt = schedulePlan(profile, scope, { dashboardRun:true }).prompt + '\n' + [
     '本轮来自看板自动求职。运行 ID 为 ' + run.id + '。每次 jobs.mjs 命令必须带 --run-id ' + run.id + '，从本 Skill 目录运行。',
     '请先读取当前工作目录的 SKILL.md 和 references/schedule.md。只执行本轮，禁止创建计划或改授权，按看板执行流程操作。',
     '按 references/schedule.md 的运行日志说明，在各平台开始搜索、比对、会话核对和面试处理时用 activity-save 报告步骤。只用规定的枚举，不写思考过程、个人资料或原文。',

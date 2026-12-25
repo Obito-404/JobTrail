@@ -16,6 +16,23 @@ export function workplaceAddressKey(address) {
   return typeof address === 'string' ? address.trim().replace(/\s+/g, ' ') || null : null;
 }
 
+// Compare a city with a platform label without discarding the original district
+// or treating arbitrary substrings (e.g. 北京路) as a city match.
+export function cityFit(location, cities) {
+  if (!cities.length || cities.includes('不限')) return 'match';
+  const text = typeof location === 'string' ? location.trim() : '';
+  if (!text) return 'unknown';
+  if (cities.includes(text)) return 'match';
+  if (/[、,，/／|或]/u.test(text)) return 'unknown';
+  const city = s => s.trim().replace(/^(.{2,})市$/u, '$1');
+  const [first, ...rest] = text.split(/[·•・\s—-]+/u);
+  const head = first.replace(/^(.{2,}市).+(?:区|县|镇|街道)$/u, '$1');
+  if (!head || /(?:区|县|镇|街道)$/.test(head)) return 'unknown';
+  if (rest.some(part => part.endsWith('市')) ||
+      (/[—-]/u.test(text) && !/(?:区|县|镇|街道)/.test(rest.join('')))) return 'unknown';
+  return cities.some(name => city(name) === city(head)) ? 'match' : 'outside';
+}
+
 export function locationContext(db) {
   const exists = db?.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='dashboard_workplace_locations'").get();
   const cache = new Map(exists ? db.prepare('SELECT id,body FROM dashboard_workplace_locations')

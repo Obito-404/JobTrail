@@ -80,6 +80,7 @@ async function main() {
       job: { type: 'string', multiple: true },
       input: { type: 'string' },
       local: { type: 'boolean' },
+      brief: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -95,6 +96,7 @@ async function main() {
     };
   }
   if (positionals.length !== 1) throw new Error('每次执行一个命令');
+  if (values.brief && command !== 'profile') throw new Error('--brief 只用于读取精简档案');
 
   const selected = [...new Set((values.platform ?? []).map(platformId))];
   const runId = process.env.JOBTRAIL_RUN_ID || values['run-id'];
@@ -125,7 +127,7 @@ async function main() {
     return result;
   }
   if (!writers.has(command) && !readers.has(command)) throw new Error(`未知命令 ${command}`);
-  if (selected.length > 1) throw new Error('该命令一次使用一个平台');
+  if (selected.length > 1 && command !== 'opportunities') throw new Error('该命令一次使用一个平台');
 
   if (writers.has(command) && !values.input) throw new Error('写入命令需要 --input 指定 UTF-8 JSON 文件');
   const input = values.input ? jsonInput(values.input) : {};
@@ -142,6 +144,10 @@ async function main() {
     const context = runId && command !== 'finish' ? runContext(db, runId) : null;
     if (context) {
       if (platform && !context.scope.platforms.includes(platform)) throw new Error('平台不在本轮计划内');
+      if ((command === 'search-report' && input?.override != null) ||
+          (['profile','jobs','favorites'].includes(command) && Object.keys(input ?? {}).length)) {
+        throw new Error('自动求职只使用已保存的偏好');
+      }
       if (['boss-interviews-save','interview-save'].includes(command) && !context.run.scopes.includes('interviews')) {
         throw new Error('本轮未开启面试登记');
       }
@@ -182,12 +188,13 @@ async function main() {
       case 'schedule-plan': {
         if (platform) throw new Error('定时任务请用 --input 中的 platforms 指定平台');
         db?.exec('BEGIN');
-        return context ? schedulePlan(context.profile, context.scope) : schedulePlan(readProfile(db), input);
+        return context ? schedulePlan(context.profile, context.scope, {dashboardRun:true}) : schedulePlan(readProfile(db), input);
       }
       case 'profile': {
         if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('本轮条件应为 JSON 对象');
         db?.exec('BEGIN');
-        return context?.profile ?? readProfile(db, values.input ? input : undefined);
+        if (context && !values.brief) return context.profile;
+        return readProfile(db, values.input ? input : undefined, { brief:values.brief });
       }
       case 'greeting-draft': return greetingDraft(db,input);
       case 'chat-save': return saveChat(db,input,runId);

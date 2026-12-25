@@ -28,6 +28,10 @@ for (const asset of ['LICENSE-lucide.txt', 'noto-sans-sc/LICENSE.txt']) {
   assert.deepEqual(Buffer.from(standalone['jobtrail/dashboard/assets/' + asset]), original);
 }
 assert.ok(standalone['jobtrail/SKILL.md']);
+for (const [, path] of Buffer.from(standalone['jobtrail/SKILL.md']).toString('utf8')
+  .matchAll(/\]\((references\/[\w-]+\.md)(?:#[^)]*)?\)/g)) {
+  assert.ok(standalone['jobtrail/' + path], '独立 Skill 缺少 ' + path);
+}
 const guide = Buffer.from(standalone['jobtrail/README.md']).toString('utf8');
 for (const folder of ['.agents', '.codebuddy']) assert.ok(guide.includes(folder + '/skills/jobtrail/SKILL.md'));
 const readme = Buffer.from(files['JobTrail/README.md']).toString('utf8');

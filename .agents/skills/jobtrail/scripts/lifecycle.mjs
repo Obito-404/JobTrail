@@ -1,9 +1,9 @@
-import { listJobs, savedMatchAssessment } from './listings.mjs';
-import { effectivePrefs, activeAccounts } from './profile.mjs';
+import { currentAssessment, listJobs, savedMatchAssessment } from './listings.mjs';
+import { effectivePrefs, activeAccounts, currentResumeRow } from './profile.mjs';
 import { listPipeline } from './progress.mjs';
 import { listActions } from './history.mjs';
 import { dailyJobDetails } from './round-reports.mjs';
-import { applicationDecision, observationAssessment } from './review-reasons.mjs';
+import { applicationDecision } from './review-reasons.mjs';
 import { interviewEnded, interviewLabels } from './interviews.mjs';
 import { publicJobUrl } from './job-links.mjs';
 
@@ -37,10 +37,9 @@ export function recordLifecycle(row, pending = false) {
   return step('records', 'unknown', '进展待查');
 }
 
-function opportunity(job, row, search, application, prefs) {
+function opportunity(job, row, search, application, prefs, resumeId) {
   const saved = savedMatchAssessment(job);
-  const newer = saved && (!search?.observedAt || job.match.assessedAt >= search.observedAt);
-  const model = newer ? saved : observationAssessment(search) ?? saved;
+  const model = currentAssessment(job, search, prefs, resumeId);
   const decision = applicationDecision(job.screen, model, prefs);
   if (job.availability?.status === 'closed') return step('ended', 'closed', '岗位下架');
   if (job.screen.companyMode === 'blocked') return step('ended', 'blocked', '已跳过公司');
@@ -63,21 +62,24 @@ function opportunity(job, row, search, application, prefs) {
 }
 
 // Use native job IDs. Company names can be abbreviated or absent in old receipts.
-export function buildLifecycle({ jobs, pipeline, actions }, details, prefs, accounts) {
+export function buildLifecycle({ jobs, pipeline, actions, resumeId }, details, prefs, accounts) {
   const current = new Map(accounts.map(item => [item.platform, item.account]));
   const byJob = new Map();
   const pending = new Set();
+  const pendingForAccount = new Set();
   for (const { body, status } of actions) {
     if (status !== 'pending' || !['apply', 'resume_sent', 'contact'].includes(body.kind)) continue;
     const id = body.kind === 'apply' ? body.target : body.jobId;
-    if (id) pending.add(jobKey(body.platform, id));
+    if (!id) continue;
+    pendingForAccount.add(JSON.stringify([body.platform,body.account,id]));
+    if (!current.has(body.platform) || current.get(body.platform) === body.account) pending.add(jobKey(body.platform, id));
   }
   const byRecord = new Map();
   for (const row of pipeline) {
     const key = jobKey(row.platform, row.jobId);
-    const state = recordLifecycle(row, pending.has(key));
+    const state = recordLifecycle(row, pendingForAccount.has(JSON.stringify([row.platform,row.account,row.jobId])));
     byRecord.set(row, state);
-    if (!row.jobId) continue;
+    if (!row.jobId || (current.has(row.platform) && current.get(row.platform) !== row.account)) continue;
     const previous = byJob.get(key);
     if (!previous || row.account === current.get(row.platform)) byJob.set(key, row);
   }
@@ -95,7 +97,7 @@ export function buildLifecycle({ jobs, pipeline, actions }, details, prefs, acco
     if (!state && ['applied', 'resumeSent'].includes(application?.status)) {
       state = step('records', 'unknown', '进展待查');
     }
-    state ??= opportunity(job, row, searches.get(key), application, prefs);
+    state ??= opportunity(job, row, searches.get(key), application, prefs, resumeId);
     byListing.set(key, { state, row });
     if (row) byRecord.set(row, state);
   }
@@ -112,9 +114,10 @@ export function listOpportunities(db, platforms, input = {}) {
   const prefs = effectivePrefs(db, override);
   const selected = platforms.length ? platforms : prefs.platforms;
   const jobs = listJobs(db, null, override, []);
-  const sources = { jobs, pipeline: listPipeline(db, null, null, [], { override, includeUnlinked:true }),
+  const sources = { jobs, resumeId:currentResumeRow(db)?.id, pipeline: listPipeline(db, null, null, [], { override, includeUnlinked:true }),
     actions: listActions(db, null, null, []) };
-  const { byListing } = buildLifecycle(sources, dailyJobDetails(db, sources), prefs, activeAccounts(db));
+  const accounts = activeAccounts(db);
+  const { byListing } = buildLifecycle(sources, dailyJobDetails(db, sources, accounts), prefs, accounts);
   const counts = { ready:0, chat:0, verify:0, assess:0 };
   const rows = [];
   for (const job of jobs) {
