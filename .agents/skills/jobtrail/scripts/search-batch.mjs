@@ -50,9 +50,11 @@ function screenListing(stored, observed, prefs, context) {
     if (Object.hasOwn(observed, field)) visible[field] = observed[field];
   }
   const fit = screen(visible, prefs, undefined, context);
+  // Missing list fields still warrant a detail visit. They cannot reopen a
+  // blocked review when a previously verified detail is reused.
   return { status: fit.status === 'excluded' ? 'excluded' : 'detail',
     initial: fit.status, reasons: fit.reasons, reason: fit.reasons[0] ?? null,
-    reviewCategories: fit.reviewCategories, reviewAllowed: fit.reviewAllowed };
+    reviewCategories: fit.reviewCategories, reviewAllowed: fit.reviewAllowed && stored.screen.applicationAllowed };
 }
 
 // One collection batch commits the list observations and their local decisions

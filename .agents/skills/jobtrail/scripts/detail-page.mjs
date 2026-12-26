@@ -18,6 +18,7 @@ export function readDetail(expectedUrl) {
   const url = new URL(expectedUrl);
   const text = selector => document.querySelector(selector)?.innerText?.trim();
   const link = selector => document.querySelector(selector)?.href?.split(/[?#]/)[0];
+  const sizeLine = value => /^\d+(?:[-–—~至]\d+)?人(?:以上|以下)?$/.test(value?.normalize('NFKC').replace(/\s/g,''));
   const scheduleLabels = value => value?.split('\n').map(line => line.trim()).filter(line =>
     /^(?:(?:作息|工作时间|上班时间|工作制度|工作制|休息安排)\s*[:：].{1,120}|(?:周末)?双休|周末休息|单休|大小周|轮休|五天半|5\.5\s*天|五天工作制|[五5]\s*天\s*[八8]\s*小时(?:工作制)?)$/.test(line)).join('\n');
   const scheduleTags = values => scheduleLabels(values.filter(value => typeof value === 'string').join('\n').replace(/[、，,；;]/g,'\n'));
@@ -48,7 +49,7 @@ export function readDetail(expectedUrl) {
       description: text('.job-detail .job-sec-text'), degree: text('.text-degree'),
       workScheduleEvidence: [scheduleLabels(text('.job-detail')),scheduleTags([...document.querySelector('.job-tags')?.children ?? []].map(tag=>tag.innerText))].filter(Boolean).join('\n'),
       companyUrl: link('.sider-company a[href*="/gongsi/"]'),
-      size: text('.sider-company')?.split('\n').find(line => /^\d+[-\d]+人/.test(line.trim())),
+      size: text('.sider-company')?.split('\n').find(sizeLine),
       control: [text('.job-op'), text('.job-status')].filter(Boolean).join('\n'),
     };
   } else if (url.hostname === 'www.liepin.com') {
@@ -72,7 +73,7 @@ export function readDetail(expectedUrl) {
       location: data.positionWorkCity, address: data.workAddress, degree: data.education,
       description: text('.describtion-card__detail-content'),
       size: [...document.querySelectorAll('.join-company-info__value,.company-summary__text,.job-join-company__value')]
-        .map(n=>n.innerText?.trim()).find(line=>/^\d+\s*(?:[-~–]\s*\d+)?\s*人(?:以上|以下)?$/.test(line)),
+        .map(n=>n.innerText?.trim()).find(sizeLine),
       workScheduleEvidence: scheduleTags([...(Array.isArray(data.welfareTags)?data.welfareTags:[]),data.positionHighlight]),
     };
   }
@@ -116,11 +117,14 @@ export function detailPatch(row, result, points = []) {
     const match = Object.keys(levels).find(key => degree.includes(key));
     patch.education = { label: degree, minimum: levels[match] ?? null };
   }
-  const size = /^(\d+)\s*[-–~]\s*(\d+)\s*人/.exec(clean(data.size));
+  const sizeText = clean(data.size).normalize('NFKC').replace(/\s/g,'');
+  const size = /^(\d+)[-–—~至](\d+)人/.exec(sizeText);
   if (size && +size[2] >= +size[1]) patch.companySize = { minEmployees: +size[1], maxEmployees: +size[2] };
-  const openSize = /^(\d+)\s*人(以上|以下)$/.exec(clean(data.size));
+  const openSize = /^(\d+)人(以上|以下)$/.exec(sizeText);
   if (openSize) patch.companySize = openSize[2]==='以上'
     ? { minEmployees:+openSize[1], maxEmployees:null } : { minEmployees:1, maxEmployees:+openSize[1] };
+  const exactSize = /^(\d+)人$/.exec(sizeText);
+  if (exactSize) patch.companySize = { minEmployees:+exactSize[1], maxEmployees:+exactSize[1] };
   if (data.companyUrl?.startsWith(new URL(url).origin + '/')) {
     patch.companyProfile = { url: data.companyUrl, sourceUrls: [url] };
   }

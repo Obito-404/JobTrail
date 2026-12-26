@@ -34,7 +34,7 @@ function checkTarget(db, job, override, account) {
   if (decision.status === 'excluded') throw new Error('岗位不符合求职条件：' + (decision.reason || fit.reasons.join('、')));
   if (!decision.allowed) {
     const remaining = decision.reviewCategories.filter(label => !preferences.allowReviewCategories.includes(label) || label === '投递状态');
-    throw new Error('仍需核实：' + remaining.join('、'));
+    throw new Error('仍需核实：' + (remaining.join('、') || decision.reason));
   }
   return { preferences, context, current, ...check };
 }

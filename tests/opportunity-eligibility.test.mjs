@@ -58,8 +58,69 @@ function fixture(t, preferences = {}) {
   }
   const reserve = () => reserveAction(db, { ...account, kind:'apply', authorization:'standing', manualApply:true,
     jobId:job.id, resumeId, onlineResumeVersion:'v1', matchedRole:job.title, matchEvidence:'有软件开发经历' });
-  return { db, directory, match, report, check, reserve };
+  return { db, directory, resumeId, match, report, check, reserve };
 }
+
+const strictBounds = {
+  monthlyMinCny:10000, monthlyMaxCny:20000, companySize:{mode:'require',minEmployees:100,maxEmployees:9999},
+  allowReviewCategories:['薪资','公司条件','作息'],
+};
+const crossing = {minEmployees:50,maxEmployees:150};
+
+test('人数跨界不能被公司条件放行，列表、缓存、报告、机会池和投递登记一致', t => {
+  const {db,match,check,reserve,resumeId} = fixture(t, strictBounds);
+  const pending = { ...job,companySize:crossing };
+  const first = saveSearchBatch(db,{...account,jobs:[pending]});
+  const [receipt] = first.receipts;
+  assert.equal(receipt.check.initial,'review');
+  assert.equal(receipt.check.reviewAllowed,false);
+  assert.deepEqual(first.detailIds,[job.id]);
+  match();
+  // A refresh can omit the size that was verified on the detail page.
+  const cached = saveSearchBatch(db,{...account,jobs:[job]});
+  assert.equal(cached.receipts[0].check.status,'cached');
+  assert.equal(cached.receipts[0].check.reviewAllowed,false);
+  const report = saveRoundReport(db,'search',{roundId:'size',observed:{zhaopin:[job.id]},receipts:cached.receipts});
+  assert.equal(report.total.final.review,1);
+  assert.deepEqual(report.platforms[0].reviewAllowedIds,[]);
+  const card = check('assess',['公司条件']);
+  assert.match(card.reasons.join(' '),/公司人数/);
+  const [day] = datedJobs([card],{dateFrom:card.searchHistory[0].date,allowReviewCategories:['公司条件']});
+  assert.equal(day.reviewAllowed,false);
+  assert.throws(reserve,/仍需核实.*公司人数/);
+  const selected = {...account,kind:'apply',authorization:'selected',jobId:job.id,resumeId,onlineResumeVersion:'v1'};
+  assert.throws(()=>reserveAction(db,selected),/仍需核实.*公司人数/);
+  // A later detail can resolve the range without changing stored preferences.
+  saveJobs(db,[{...job,companySize:{minEmployees:100,maxEmployees:150}}]);
+  match();
+  check('ready');
+  assert.equal(reserve().proceed,true);
+});
+
+test('列表未披露人数，详情补为跨界后须阻断报告放行和已登记的发送', t => {
+  const {db,match,check,reserve} = fixture(t, strictBounds);
+  const batch = saveSearchBatch(db,{...account,jobs:[job]});
+  match();
+  check('ready',['公司条件'],true);
+  const {id} = reserve();
+  const [{body}] = listActions(db,account.platform,account.account,[]);
+  saveJobs(db,[{...job,companySize:{minEmployees:5000,maxEmployees:10000}}]);
+  const report = saveRoundReport(db,'search',{roundId:'detail',observed:{zhaopin:[job.id]},receipts:batch.receipts});
+  assert.equal(report.total.reviewAllowed,0);
+  assert.throws(()=>transaction(db,()=>validateDispatch(db,id,body)),/公司人数/);
+});
+
+test('旧的中高匹配或本轮匹配不能放行招聘起薪不足的岗位', t => {
+  const {db,directory,match,report,reserve} = fixture(t, strictBounds);
+  saveJobs(db,[{...job,monthlyMinCny:6000,salaryLabel:'6千-1万',companySize:crossing}]);
+  match();
+  report('old-result','matched');
+  const [card] = readSnapshot(directory).workplaceJobs;
+  assert.equal(card.status,'excluded');
+  assert.equal(card.reviewAllowed,false);
+  assert.equal(listOpportunities(db,[]).counts.ready,0);
+  assert.throws(reserve,/薪资下限不足/);
+});
 
 test('jobs、favorites 与机会池读取相同的最新缺项，并隔离换号前的评估', t => {
   const {db,directory,match,report,check} = fixture(t);

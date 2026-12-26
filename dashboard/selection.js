@@ -124,8 +124,11 @@
       const live = !limited && job.lifecycle?.assessment;
       const categories = live ? job.reviewCategories : assessment.status === 'review' ? reviewLabels(assessment) : [];
       const currentCategories = current.status === 'review' ? reviewLabels(current) : [];
+      // Historical categories can narrow the current decision, never override a blocked review.
+      const needsReview = job.status === 'review' || current.status === 'review';
       const reviewAllowed = live ? job.reviewAllowed
         : assessment.status === 'review' && !job.activityOnly && current.status !== 'excluded' &&
+          (!needsReview || job.reviewAllowed === true) &&
           application?.status !== 'pending' && currentApplication(job)?.status !== 'pending' &&
           allowsReview([...new Set([...categories, ...currentCategories])], allowed);
       return [{ ...job, tracked: job.tracked || assessment.status === 'already', observation, assessment, application, prior, later, otherReasons, fitReason, matchGaps, currentMatch,
@@ -326,7 +329,7 @@
         <p v-if="dateLimited && dateSource === 'search'" class="result-count">按搜索批次记录展示所选日期的去重岗位，包含新收录和再次搜到的岗位。</p>
         <p v-else-if="dateLimited && dateSource === 'application'" class="result-count">按所选日期的投递记录查看岗位及操作回执。</p>
         <p v-else-if="scope === 'eligible'" class="result-count">按所选平台和可核实的硬条件初筛。岗位方向、项目经验和文字要求还需结合简历判断。</p>
-        <p v-if="!temporary && scope === 'review'" class="result-count">待核实指筛选时缺少信息，其中可能已有投递、面试或结束记录。当前进度见每个岗位的标签。</p>
+        <p v-if="!temporary && scope === 'review'" class="result-count">待核实包括信息不全或公司人数范围仅部分符合的岗位。已有投递、面试或结束记录的岗位，请查看当前进度标签。</p>
         <p v-if="!temporary && scope === 'ready' && !groups.ready.length" class="result-count">可投递需要有当前简历的匹配结论，并通过偏好检查。已开聊的岗位要先核对简历发送记录。</p>
         <p v-if="scope === 'favorites'" class="result-count">可对求职助手说「帮我看收藏里有哪些岗位适合投」。收藏不会触发投递。</p>
         <p v-if="scope === 'blocked'" class="result-count">按公司偏好或面试进展跳过的岗位。</p>

@@ -1167,6 +1167,27 @@ test('网页读取器只接受可见且唯一的原会话，不能越过证据�
   assert.equal(read(),null);
 });
 
+test('BOSS 人数区间支持不同连接符，跨界时即使允许公司条件也不能首次开聊', t => {
+  const {db,cv}=automationFixture(t);
+  savePreferences(db,{companySize:{mode:'require',minEmployees:100,maxEmployees:9999},allowReviewCategories:['公司条件']});
+  const url=listing.url;
+  for (const size of ['50-150人','50 ～ 150 人','50–150人','50 至 150人']) {
+    const fields={'.sider-company':'制造业\n'+size, '.job-detail .job-sec-text':'知识库开发'};
+    const document={title:'职位详情',body:{innerText:'招聘中'},
+      querySelector:selector=>fields[selector]?{innerText:fields[selector]}:null};
+    const detail=runInNewContext('('+readDetail.toString()+')(url)',{URL,url,document,location:new URL(url)});
+    const patch=detailPatch(listing,detail);
+    assert.deepEqual(patch.companySize,{minEmployees:50,maxEmployees:150});
+    saveJobs(db,[{...listing,...patch}]);
+  }
+  saveMatches(db,[{...listing,resumeId:cv.id,role:'开发',level:'high',reason:'有知识库项目经历',strengths:['知识库'],advice:'核实人数'}]);
+  const action={...base,kind:'contact',jobId:listing.id,resumeId:cv.id,authorization:'selected',
+    control:'立即沟通',historyEmpty:true,usePlatformGreeting:true};
+  assert.throws(()=>reserveAction(db,action),/仍需核实.*公司人数/);
+  assert.equal(reserveAction(db,{...action,override:{companySize:{mode:'require',minEmployees:50}}}).proceed,true);
+  assert.equal(jobs(db)[0].screen.reviewAllowed,false);
+});
+
 test('BOSS 详情使用实际沟通入口，通用职位标签不遮盖入口和关闭状态', () => {
   const url = 'https://www.zhipin.com/job_detail/example.html';
   const read = (status, operation) => {
@@ -1571,7 +1592,7 @@ test('精简档案只返回当前简历标识、偏好和本轮摘要', t=>{
   assert.equal(readProfile(db).resumes[0].content,resume.content);
 });
 
-test('城市与区县名可共存，开放式薪酬不误判为固定薪资',t=>{
+test('城市与区县名可共存，开放式薪酬和区间薪酬均按明确起薪筛选',t=>{
   const {db}=fixture(t);
   savePreferences(db,{locations:['深圳'],monthlyMinCny:10000});
   const entries=['深圳','深圳市','深圳·南山区','深圳市-福田区','深圳市南山区','广州','深圳/广州','深圳-广州']
@@ -1580,7 +1601,7 @@ test('城市与区县名可共存，开放式薪酬不误判为固定薪资',t=>
   const batch=saveSearchBatch(db,{...base,jobs:entries});
   assert.deepEqual(batch.receipts.map(row=>row.check.initial),[
     'eligible','eligible','eligible','eligible','eligible','excluded','review','review',
-    'review','review','excluded','excluded','eligible']);
+    'excluded','excluded','excluded','excluded','excluded']);
   assert.equal(jobs(db).find(j=>j.id==='c2').location,'深圳·南山区');
   assert.equal(jobs(db,{locations:['深圳市']}).find(j=>j.id==='c0').screen.status,'eligible');
   saveJobs(db,[{...base,id:'s0',salaryLabel:'15K起'}]);
@@ -1892,7 +1913,7 @@ test('同公司历史记录和招聘主体缺失保留待核实，专项队列�
   assert.deepEqual(repairPlan(db,'boss','A',{reason:'schedule'}).items.map(row=>row.id).sort(),['company','history']);
 });
 
-test('招聘薪资区间与期望区间相交即通过，搜索列表和历史报告使用正确的薪资判断', t => {
+test('招聘月薪下限须落在期望范围内，搜索、持久化报告和看板不再按上限放行', t => {
   const {db,directory}=fixture(t);
   savePreferences(db,{monthlyMinCny:10000,monthlyMaxCny:20000});
   assert.equal(monthlyCeiling('8-15K·13薪'),15000);
@@ -1902,24 +1923,28 @@ test('招聘薪资区间与期望区间相交即通过，搜索列表和历史�
   assert.equal(monthlyCeiling('150-300元/天'),null);
   assert.equal(monthlyCeiling('8K起'),null);
   const entries=[{...listing,id:'overlap',monthlyMinCny:8000,salaryLabel:'8-15K'},
-    {...listing,id:'boundary',monthlyMinCny:8000,salaryLabel:'8千-1万'},
+    {...listing,id:'boundary',monthlyMinCny:null,salaryLabel:'6千-1万'},
     {...listing,id:'wide',monthlyMinCny:null,salaryLabel:'6000-12000元/月'},
     {...listing,id:'upper-overlap',monthlyMinCny:18000,salaryLabel:'18-25K'},
     {...listing,id:'too-low',monthlyMinCny:8000,salaryLabel:'8-9K'},
     {...listing,id:'too-high',monthlyMinCny:22000,salaryLabel:'22-30K'},
-    {...listing,id:'fits',monthlyMinCny:12000,salaryLabel:'12-18K'}];
+    {...listing,id:'fits',monthlyMinCny:10000,salaryLabel:'10-18K'},
+    {...listing,id:'max',monthlyMinCny:null,salaryLabel:'20-30K'},
+    {...listing,id:'unknown',monthlyMinCny:null,salaryLabel:'面议'}];
   const batch=saveSearchBatch(db,{platform:'boss',account:'A',jobs:entries});
   const listings=jobs(db);
-  assert.equal(listings.find(j=>j.id==='overlap').screen.status,'eligible');
-  assert.deepEqual(listings.find(j=>j.id==='overlap').screen.reasons,[]);
-  assert.deepEqual(batch.detailIds.sort(),['boundary','fits','overlap','upper-overlap','wide']);
-  assert.equal(listings.find(j=>j.id==='too-low').screen.status,'excluded');
+  for (const id of ['overlap','boundary','wide','too-low']) {
+    const j = listings.find(j=>j.id===id);
+    assert.equal(j.screen.status,'excluded');
+    assert.deepEqual(j.screen.reasons,['薪资下限不足']);
+    assert.equal(j.applicationCheck.allowed,false);
+  }
+  assert.deepEqual(batch.detailIds.sort(),['fits','max','unknown','upper-overlap']);
+  assert.equal(listings.find(j=>j.id==='unknown').screen.status,'review');
   assert.equal(listings.find(j=>j.id==='too-high').screen.status,'excluded');
   const report=saveRoundReport(db,'search',{roundId:'salary-overlap',observed:{boss:entries.map(j=>j.id)},receipts:batch.receipts,
-    assessments:[{platform:'boss',id:'overlap',status:'excluded',reason:'薪资起点低于10K'}]});
-  assert.equal(report.total.final.review,0);
-  assert.equal(report.total.final.excluded,2);
-  assert.equal(report.total.final.unassessed,5);
+    assessments:[{platform:'boss',id:'overlap',status:'matched',reason:'岗位职责符合简历'}]});
+  assert.deepEqual(report.total.final,{matched:0,review:1,excluded:5,already:0,unassessed:3});
   const body=JSON.parse(db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id='salary-overlap'").get().body);
   const old=body[0].rows.find(row=>row.id==='overlap');
   Object.assign(old,{initial:'excluded',assessment:{status:'excluded',reason:'薪资下限不足'},screenReasons:['薪资下限不足'],matchAssessment:null});
@@ -1930,12 +1955,12 @@ test('招聘薪资区间与期望区间相交即通过，搜索列表和历史�
   db.prepare("UPDATE round_reports SET body=? WHERE kind='search' AND round_id='salary-overlap'").run(JSON.stringify(body));
   const snapshot=readSnapshot(directory);
   const observation=id=>snapshot.workplaceJobs.find(j=>j.id===id).searchHistory[0];
-  assert.equal(observation('overlap').status,'unassessed');
-  assert.equal(observation('overlap').initial,'eligible');
-  assert.deepEqual(observation('overlap').screenReasons,[]);
-  assert.equal(observation('boundary').status,'review');
-  assert.deepEqual(observation('boundary').reviewCategories,['作息']);
+  assert.equal(observation('overlap').status,'excluded');
+  assert.equal(observation('overlap').initial,'excluded');
+  assert.deepEqual(observation('overlap').screenReasons,['薪资下限不足']);
+  assert.equal(observation('boundary').status,'excluded');
+  assert.deepEqual(observation('boundary').screenReasons,['薪资下限不足','作息待核实']);
   assert.equal(observation('wide').reason,'实际职责为销售');
-  assert.deepEqual(snapshot.dailyReport.search.total.final,{matched:0,review:1,excluded:3,already:0,unassessed:3});
+  assert.deepEqual(snapshot.dailyReport.search.total.final,report.total.final);
   assert.equal(JSON.parse(db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id='salary-overlap'").get().body)[0].rows.find(row=>row.id==='overlap').assessment.reason,'薪资下限不足');
 });

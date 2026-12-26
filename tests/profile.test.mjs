@@ -634,13 +634,19 @@ test('公司规模可多选非连续区间，网页保存、试算及 Skill 使�
   ]);
   const before=await (await get()).json();
   assert.deepEqual(before.companySizeBands.map(band=>band.id),['0-20','20-99','100-499','500-999','1000-9999','10000+']);
-  const preferences={companySize:{mode:'require',bands:['100-499','0-20','0-20']}};
+  const preferences={companySize:{mode:'require',bands:['100-499','0-20','0-20']},allowReviewCategories:['公司条件']};
   const preview=await (await send('/api/profile/preview',{preferences})).json();
   assert.deepEqual(Object.fromEntries(preview.jobs.map(job=>[job.id,job.status])),{
     small:'eligible',gap:'excluded',medium:'eligible',partial:'review',large:'excluded',unknown:'review',
   });
+  assert.equal(preview.after.reviewAllowed,1);
+  assert.equal(preview.after.reviewAllowedUntracked,1);
   assert.equal((await post({versions:before.versions,preferences})).status,200);
   assert.deepEqual(readProfile(db).preferences.companySize,{mode:'require',bands:['0-20','100-499']});
+  const saved = listJobs(db,null,{},[]);
+  assert.equal(saved.find(job=>job.id==='partial').applicationCheck.allowed,false);
+  assert.equal(saved.find(job=>job.id==='unknown').applicationCheck.allowed,true);
+  assert.equal(listJobs(db,null,{companySize:{mode:'prefer',bands:['100-499']}},['partial'])[0].screen.status,'eligible');
   const adjacent=listJobs(db,null,{companySize:{mode:'require',bands:['20-99','100-499']}},[]);
   assert.equal(adjacent.find(job=>job.id==='partial').screen.companySizeFit,'match');
   assert.equal(listJobs(db,null,{companySize:{mode:'prefer',bands:['10000+']}},[]).find(job=>job.id==='gap').screen.status,'eligible');

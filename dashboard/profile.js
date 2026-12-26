@@ -17,7 +17,7 @@
     followupDays: '跟进间隔', maxFollowups: '跟进次数', greeting:'招呼文案' };
   const parseTags = text => text.split(/[,，、;；\n]/).map(s => s.trim()).filter(Boolean);
   const listFields = ['locations','roles','preferredAreas','excludedAreas'];
-  const reviewHints = { 作息:'未说明双休、大小周等', 公司条件:'人数规模、招聘主体等不明确', 学历:'未标注学历要求', 薪资:'面议或薪资信息不完整',
+  const reviewHints = { 作息:'未说明双休、大小周等', 公司条件:'未披露公司人数、招聘主体等', 学历:'未标注学历要求', 薪资:'面议或未标明月薪下限',
     地点与距离:'实际地址或距离不明确', 岗位匹配:'职责或经验要求有待确认', 其他:'其余未知条件' };
 
   async function request(data, path = '') {
@@ -224,11 +224,12 @@
         }).filter(Boolean).join('\n') || '无';
         const schedules = list(p.schedule.accepted.map(id=>labels[id]),'不限') +
           (p.schedule.preferred ? '（'+labels[p.schedule.preferred]+'优先）' : '');
-        const reviewRule = allowed.length ? this.reviewAllowanceSummary + '不明确可投 · 其余先核实' : '全部先核实';
+        const reviewRule = allowed.length ? this.reviewAllowanceSummary + '不明确可投 · 其余先核实'
+          + (p.companySize?.mode === 'require' && allowed.includes('公司条件') ? '\n公司人数范围仅部分符合时仍须先核实' : '') : '全部先核实';
         const followRule = p.maxFollowups === 0 ? '暂停跟进（间隔 '+p.followupDays+' 天）' : '至少间隔 '+p.followupDays+' 天，最多 '+p.maxFollowups+' 次';
         return [
           { title:'岗位与待遇', key:'basics', fields:[['岗位方向',list(this.tagValues('roles'))],['工作地点',list(this.tagValues('locations'))],
-            ['薪酬范围',this.salarySummary],['可投学历',this.degrees[p.educationMax] || '未设置'],
+            ['岗位月薪下限',this.salarySummary],['可投学历',this.degrees[p.educationMax] || '未设置'],
             ['作息',schedules],['求职平台',list(p.platforms.map(id=>this.platforms[id] || id))]] },
           { title:'公司与筛选', key:'companies', fields:[['公司规模',companySize],['公司名单',companyList],
             ['必须条件',p.required.filter(s=>s.trim()).join('\n') || '无'],['优先条件',p.preferred.filter(s=>s.trim()).join('\n') || '无'],
@@ -493,7 +494,7 @@
           <div class="preference-overview-grid">
             <section v-for="group in overviewSections" :key="group.title" class="panel preference-overview-card">
               <header><h2>{{ group.title }}</h2><button type="button" class="profile-link" :aria-label="'修改'+group.title" @click="openPreferenceSection(group.key)">修改</button></header>
-              <dl><div v-for="[label,value,editKey] in group.fields" :key="label"><dt>{{ label }}</dt><dd :class="{'pref-value-empty':value==='无'||value==='未设置','pref-value-emphasis':label==='薪酬范围'}">{{ value }} <button v-if="editKey" type="button" class="profile-link pref-inline-edit" :aria-label="editKey==='manualApply' ? '修改手动搜岗后的投递规则' : '修改'+label+'时的投递规则'" @click="openPreferenceSection(editKey)">修改规则</button></dd></div></dl>
+              <dl><div v-for="[label,value,editKey] in group.fields" :key="label"><dt>{{ label }}</dt><dd :class="{'pref-value-empty':value==='无'||value==='未设置','pref-value-emphasis':label==='岗位月薪下限'}">{{ value }} <button v-if="editKey" type="button" class="profile-link pref-inline-edit" :aria-label="editKey==='manualApply' ? '修改手动搜岗后的投递规则' : '修改'+label+'时的投递规则'" @click="openPreferenceSection(editKey)">修改规则</button></dd></div></dl>
             </section>
           </div>
         </section>
@@ -534,7 +535,7 @@
                       <label>上限<input type="number" min="1" step="1" v-model.number="prefs.monthlyMaxCny" placeholder="不限" aria-describedby="salary-help"></label>
                     </template>
                   </div>
-                  <p v-if="salaryMode === 'range'" id="salary-help" class="profile-help">单位为元/月，至少填一项。岗位薪资与期望区间有交集即通过薪资筛选。</p>
+                  <p v-if="salaryMode === 'range'" id="salary-help" class="profile-help">单位为元/月，至少填一项。岗位月薪下限须在所设范围内，含边界。</p>
 
                   <fieldset class="platform-picks schedule-picks">
                     <legend>可接受的作息<span class="profile-help" v-if="!prefs.schedule.accepted.length"> · 不限</span></legend>
@@ -566,6 +567,7 @@
                   <label class="pref-inline" v-if="!sizeUnrestricted">筛选方式
                     <select v-model="prefs.companySize.mode" aria-label="公司规模筛选方式"><option value="require">只看所选规模</option><option value="prefer">所选规模优先</option></select>
                   </label>
+                  <p class="profile-help" v-if="prefs.companySize?.mode === 'require'">公司人数范围与所选规模仅部分重合时，列为待核实，不直接投递。</p>
                   <div class="profile-subhead">
                     <h3>公司名单</h3>
                     <button class="profile-link" type="button" @click="addLine(prefs.companies,'companyRows',{name:'',mode:'prefer'})">＋ 添加公司</button>
@@ -626,6 +628,7 @@
                   </label>
                 </div>
                 <div class="review-pick-actions"><button class="profile-link" type="button" @click="prefs.allowReviewCategories=source.allowedReviewCategoryLabels.filter(label=>['作息','公司条件'].includes(label))">推荐选择（作息、公司条件）</button><button class="profile-link" type="button" @click="prefs.allowReviewCategories=[...source.allowedReviewCategoryLabels]">全选</button><button class="profile-link" type="button" @click="prefs.allowReviewCategories=[]">清空</button></div>
+                <p class="profile-help" v-if="prefs.companySize?.mode === 'require'">即使勾选「公司条件」，公司人数范围仅部分符合时仍须先核实。</p>
                 <p class="profile-help">明确不符合的岗位会被排除。历史投递状态须核实平台回执。</p>
               </div>
             </details>

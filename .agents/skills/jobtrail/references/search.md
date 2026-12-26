@@ -8,7 +8,9 @@
 2. 临时调整以本轮条件为基础。比如已选东莞，用户说「这次也看深圳」，用 `{"locations":["东莞","深圳"]}` 作为覆盖。明确要长期修改时，从最新的 `profile.preferences` 合并指定字段，经 `prefs-save` 保存后重读档案。网页保存后也重读档案。
 3. 用 `profile --brief --input -` 核对覆盖，显示 `search.summary` 的关键条件和本轮其他明确要求，条件可用时直接开始。`search.missing` 列的是待补字段，`preferences` 仍是持久化的值。给 `jobs --input` 及授权投递的 `reserve.override` 传这轮同一份覆盖。查询本轮结果时，用对应的 `--platform` 和观察到的 `--job` ID 限定范围。
 
-本轮限定的平台、城市、作息等条件统一传递。`profile`、`jobs`、`favorites` 直接以条件对象为输入，`opportunities`、`search-batch`、`search-report`、`reserve` 使用 `override`。用 [collectCandidates](architecture.md#平台操作接口) 采集时同样传入 `override`。看板运行只用保存的偏好，不传临时覆盖。作息不明也可投时只合并本轮明确允许的分类，全部待核实分类均获准才可投。投递回执不明始终先核实。已放行的缺项仍保留原因，不反复补采。
+本轮限定的平台、城市、作息等条件统一传递。`profile`、`jobs`、`favorites` 直接以条件对象为输入，`opportunities`、`search-batch`、`search-report`、`reserve` 使用 `override`。用 [collectCandidates](architecture.md#平台操作接口) 采集时同样传入 `override`。看板运行只用保存的偏好，不传临时覆盖。
+
+按[偏好与档案](profile.md#偏好与档案)核对硬条件。招聘月薪下限须落在期望范围内。公司人数为「必须」且 `companySizeFit` 为 `partial` 时，保留待核实，不计入 `reviewAllowed`，不投递、不开聊。人数未披露、作息不明等缺项按已保存的分类设置处理，只合并本轮明确允许的分类，全部获准才可投。已放行的缺项仍保留原因，不反复补采。投递回执不明始终先核实。
 
 ## 本地机会池
 
@@ -107,7 +109,7 @@
 
 ## 岗位和公司资料
 
-每条岗位包含 `platform`、平台原生 `id`、`title`、`company`、`url`（职位原文链接）、`description`、`location`（保留招聘方地点原文，筛选时兼容“深圳”“深圳市”“深圳·南山区”）、`salaryLabel`（招聘方薪资原文）、`monthlyMinCny`、`workSchedule`（岗位明示的作息，取[偏好与档案](profile.md#偏好与档案)列出的五种之一或 `unknown`）和可选的 `workScheduleEvidence`（招聘方标注的作息原文）。`address` 是岗位实际工作地址列表，按网页标注保存，多个地点逐项填入。单条地址文本写入时也会转成列表。岗位原文随记录保存。旧岗位仍可读取，明确的 JD 表述（如五天八小时工作制、每周工作五天、隔周双休）或原双休标记会参与当前筛选。没有详情、详情未标明作息、有冲突三种情况在明细中分别提示。历史搜岗统计保留当时的筛选记录，旧薪资下限判断按上述区间规则修正显示。
+每条岗位包含 `platform`、平台原生 `id`、`title`、`company`、`url`（职位原文链接）、`description`、`location`（保留招聘方地点原文，筛选时兼容“深圳”“深圳市”“深圳·南山区”）、`salaryLabel`（招聘方薪资原文）、`monthlyMinCny`（招聘月薪下限，单位为人民币元）、`workSchedule`（岗位明示的作息，取[偏好与档案](profile.md#偏好与档案)列出的五种之一或 `unknown`）和可选的 `workScheduleEvidence`（招聘方标注的作息原文）。`address` 是岗位实际工作地址列表，按网页标注保存，多个地点逐项填入。单条地址文本写入时也会转成列表。岗位原文随记录保存。旧岗位仍可读取，明确的 JD 表述（如五天八小时工作制、每周工作五天、隔周双休）或原双休标记会参与当前筛选。没有详情、详情未标明作息、有冲突三种情况在明细中分别提示。
 
 `workplaceCoordinates` 记录招聘平台给出的工作地点坐标。传入列表，每项包含 `address`（对应 `address` 里的工作地址）、数值 `lat` 和 `lng`、原始 `crs`（`gcj02`、`bd09` 或 `wgs84`）和 `sourceUrl`（核对过的职位详情，省略时使用 `url`）。只有一个明确工作地址或岗位只披露地图点时，坐标项中的 `address` 可以省略。补录旧岗位可只传 `platform`、`id` 与坐标。原工作地址或城市变更时，已不适用的旧点随之清理。看板统一用 WGS84 计算直线距离，展示到高德底图时转换为 GCJ-02。
 

@@ -279,7 +279,7 @@ test('求职偏好首页先展示完整总览，分组编辑与未明条件规�
   const panel=window.JobTrailProfile;
   const source=readDashboardProfile(emptyDir);
   source.preferences={...source.preferences,roles:['示例岗位'],locations:['示例城市'],allowReviewCategories:['作息','公司条件'],
-    monthlyMinCny:10000,required:['示例必须条件']};
+    monthlyMinCny:10000,companySize:{mode:'require',bands:['100-499']},required:['示例必须条件']};
   function render(overviewMode){
     const app=createSSRApp({...panel,data(){
       const state={...panel.data(),source,overviewMode};
@@ -295,6 +295,7 @@ test('求职偏好首页先展示完整总览，分组编辑与未明条件规�
   assert.match(overview,/修改岗位与待遇/);
   assert.match(overview,/修改公司与筛选/);
   assert.match(overview,/作息、公司条件不明确可投/);
+  assert.match(overview,/公司人数范围仅部分符合时仍须先核实/);
   assert.match(overview,/修改条件不明确时的投递规则/);
   assert.match(overview,/示例必须条件/);
   assert.match(overview,/class="profile-layout"[^>]*style="display:none;/);
@@ -303,6 +304,9 @@ test('求职偏好首页先展示完整总览，分组编辑与未明条件规�
   assert.match(editor,/查看总览/);
   assert.match(editor,/保存偏好/);
   assert.match(editor,/本地岗位初筛/);
+  assert.match(editor,/岗位月薪下限须在所设范围内，含边界/);
+  assert.match(editor,/仅部分重合时，列为待核实，不直接投递/);
+  assert.match(editor,/即使勾选「公司条件」.*仍须先核实/);
 });
 
 test('今天用一张平台总览显示找岗和实际投递，合并待处理数量', async () => {
@@ -422,6 +426,30 @@ test('首页按平台和结果下钻，找岗位按搜岗日期保留历史筛�
   assert.match(range,/昨日旧记录工程师/);
   assert.match(range,/本日符合的岗位/);
   assert.doesNotMatch(range,/本日投递的旧岗位/);
+});
+
+test('勾选公司条件后，列表和地图按当前判断区分跨区间与未披露人数，按日期回看也不放开限制', async () => {
+  const snapshot = readSnapshot(emptyDir);
+  const date = snapshot.summary.day;
+  const reviewCategories = ['公司条件'];
+  snapshot.allowReviewCategories = reviewCategories;
+  const base = { platform:'boss', company:'示例公司', inScope:true, status:'review', reviewCategories,
+    lifecycle:{group:'jobs',phase:'assess',assessment:'review',label:'待评估'},
+    searchHistory:[{date,initial:'review',status:'review',reviewCategories}] };
+  snapshot.workplaceJobs = [
+    {...base,id:'partial',title:'人数跨区间岗位',reviewAllowed:false},
+    {...base,id:'unknown',title:'人数未披露岗位',reviewAllowed:true},
+  ];
+  const {component} = loadBoard(snapshot);
+  for (const range of [{},{dateFrom:date,dateTo:date}]) {
+    const jobContext = {...range,reviewDisposition:'waiting'};
+    const waiting = await renderView(snapshot,'catalog',{jobScope:'review',jobContext});
+    assert.match(waiting,/人数跨区间岗位.*等待条件核实/s);
+    assert.doesNotMatch(waiting,/人数未披露岗位|偏好允许待核实投递/);
+    const mapContext = {...jobContext,scope:'review',view:'catalog',reviewDisposition:'allowed'};
+    const rows = component.computed.mapJobs.call({snapshot,mapContext});
+    assert.deepEqual(Array.from(rows,job=>job.id),['unknown']);
+  }
 });
 
 test('作息待核实展示缺失详情与原文，已有方向排除结论不会回到当前待核实', async () => {

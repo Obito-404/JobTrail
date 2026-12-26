@@ -41,15 +41,19 @@
 
 示例偏好为 `{"locations":["东莞"],"roles":["AI 应用实施","运维"],"monthlyMinCny":10000,"monthlyMaxCny":20000,"schedule":{"accepted":["double_weekend","five_and_half"],"preferred":"double_weekend"},"platforms":["51job"],"required":[],"preferred":[]}`。地点写统一城市名，也可以填写「远程」或「不限」。其他必须和优先条件放 `required` 和 `preferred`，由当前模型核对。
 
-`monthlyMinCny` 和 `monthlyMaxCny` 分别记录期望月薪下限和上限，单位为人民币元。设范围时至少填一项正整数，留空的一侧用 `null`，下限须小于或等于上限。两项均为 `null` 表示待定，`monthlyMinCny: 0` 加 `monthlyMaxCny: null` 表示明确不限。例如设 10–20K 时，岗位公布 6–12K、8–10K、18–25K 均通过薪资筛选，8–9K 或起点 22K 排除。使用平台原薪资标签核实区间，面议、月薪起点不明的岗位列为待核实。期望 10K 起时，8K 起、8K 以上的上限未知，列为待核实。明确固定 8K 或 8–9K 则排除。历史搜索报告按已存薪资范围及当前薪资偏好修正旧的薪资下限判断，原始搜索记录保存在数据库中。用 `prefs-save` 保存，单轮可通过 `jobs --input` 和投递的 `override` 覆盖。
+`monthlyMinCny` 和 `monthlyMaxCny` 分别记录期望月薪下限和上限，单位为人民币元。设范围时至少填一项正整数，留空的一侧用 `null`，下限须小于或等于上限。两项均为 `null` 表示待定，`monthlyMinCny: 0` 加 `monthlyMaxCny: null` 表示明确不限。用 `prefs-save` 保存，单轮可通过 `jobs --input` 和投递的 `override` 覆盖。
+
+有薪资要求时，只比较**招聘月薪下限**与已设的期望上下限，包含边界。期望 10–20K 时，10–15K、18–25K、20K 起通过，8–15K、8K 以上、22K 起排除。面议或无法核实月薪下限时列为待核实。
 
 `schedule.accepted` 可以多选 `double_weekend`（双休）、`five_and_half`（5.5 天）、`alternating`（大小周）、`single_day`（单休）和 `rotating`（轮休或排班）。空列表为不限。`schedule.preferred` 可填其中一项或 `null`，用于排序。有可接受范围时从已选项内选首选。旧的双休设置在读取时转换为对应的作息偏好。
 
 `educationMax` 保存用户允许的最高岗位学历门槛。`{"educationMax":"bachelor"}` 表示接受最低要求为本科及以下的岗位，包含「本科及以上」。从低到高用 `middle_school`（初中）、`high_school`（高中或同等学历）、`associate`（大专）、`bachelor`（本科）、`master`（硕士）、`doctorate`（博士）。`any` 表示明确不限，`null` 表示未设置。长期设置用 `prefs-save`，本轮条件可用 `jobs --input` 和投递的 `override`。
 
-`companySize` 支持多选公司规模，例如 `{"mode":"require","bands":["20-99","100-499"]}`。可选值为 `0-20`、`20-99`、`100-499`、`500-999`、`1000-9999` 和 `10000+`。`mode` 取 `prefer`、`require` 或 `any`，对应优先、必须和明确不限。未设置用 `null`。硬筛要求平台标注区间完整落在所选范围的并集内，相邻区间合并。部分重叠或人数未披露时标记待核实。原有的 `minEmployees`、`maxEmployees` 自定义范围仍可读取，例如 `{"mode":"prefer","minEmployees":100,"maxEmployees":500}`。行业、公司性质和是否接受外包等可用现有的 `required` 与 `preferred`。
+`companySize` 支持多选公司规模，例如 `{"mode":"require","bands":["20-99","100-499"]}`。可选值为 `0-20`、`20-99`、`100-499`、`500-999`、`1000-9999` 和 `10000+`。`mode` 取 `prefer`、`require` 或 `any`，对应优先、必须和明确不限。未设置用 `null`。原有的 `minEmployees`、`maxEmployees` 自定义范围仍可读取，例如 `{"mode":"prefer","minEmployees":100,"maxEmployees":500}`。行业、公司性质和是否接受外包等可用现有的 `required` 与 `preferred`。
 
-`allowReviewCategories` 记录允许待核实的条件，例如 `{"allowReviewCategories":["作息","公司条件"]}`。可选作息、公司条件、学历、薪资、地点与距离、岗位匹配、其他。空列表表示全部先核实。所有缺项都获准时 `reviewAllowed` 为真，仍保留待核实状态和原因。投递状态不明始终先查回执。
+只有「必须」按人数硬筛。合并相邻的所选区间后，平台标注范围完全落入其中则通过，完全在外则排除。仅部分重叠时列为待核实，禁止投递和首次开聊。例如公司标注 50–149 人，只选 100–499 人时待核实，同时选中 20–99 人和 100–499 人时通过。人数未披露也列为待核实，可按「公司条件」设置放行。
+
+`allowReviewCategories` 记录允许待核实的条件，例如 `{"allowReviewCategories":["作息","公司条件"]}`。可选作息、公司条件、学历、薪资、地点与距离、岗位匹配、其他。空列表表示全部先核实。缺项全部获准时 `reviewAllowed` 为真，仍保留待核实状态和原因。公司人数与必选范围仅部分重叠时，`reviewAllowed` 始终为假。投递状态不明始终先查回执。
 
 - 初筛看 `search-batch` 的 `check` 和 `jobs` 的 `screen.applicationAllowed`。`applicationCheck` 还结合已存简历匹配。`prefs-preview` 的 `reviewAllowed` 和 `reviewAllowedUntracked` 是允许缺项的数量和其中未跟踪的数量。
 - 本轮 `search-report` 用 `reviewAllowed` 和各平台 `reviewAllowedIds` 汇报允许缺项的岗位。「全部岗位 → 待核实」可按「允许投递」「仍需核实」筛选。

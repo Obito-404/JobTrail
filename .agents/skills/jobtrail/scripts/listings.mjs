@@ -6,7 +6,7 @@ import { cityFit, locationContext, locationFit, workplaceAddressKey } from './lo
 import { jobScheduleInfo, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules } from './interviews.mjs';
 import { allowsReview, applicationDecision, observationAssessment, obsoleteSalaryReason, reviewCategories, reviewCategoryLabels, unresolvedExclusion } from './review-reasons.mjs';
-import { monthlyCeiling, monthlyFloor, openMonthlyRange } from './salary.mjs';
+import { monthlyFloor } from './salary.mjs';
 import { recordActivity } from './scheduler/activity.mjs';
 export { workplaceAddressKey } from './locations.mjs';
 
@@ -251,25 +251,23 @@ export function screen(job, prefs, matchedRole, context) {
   if (city === 'unknown') review.push('工作地点待核实');
   else if (city === 'outside') excluded.push('工作地点不符');
   const floor = job.monthlyMinCny > 0 ? job.monthlyMinCny : monthlyFloor(job.salaryLabel);
-  const publishedCeiling = monthlyCeiling(job.salaryLabel);
-  const ceiling = publishedCeiling !== null && publishedCeiling >= floor ? publishedCeiling : null;
-  const salaryRangeMatches = floor > 0 && ceiling !== null
-    && (!(prefs.monthlyMinCny > 0) || ceiling >= prefs.monthlyMinCny)
-    && (!(prefs.monthlyMaxCny > 0) || floor <= prefs.monthlyMaxCny);
+  // Both preference bounds apply to the advertised starting salary.
+  const knownFloor = Number.isSafeInteger(floor) && floor > 0;
+  const belowMinimum = knownFloor && prefs.monthlyMinCny > 0 && floor < prefs.monthlyMinCny;
+  const aboveMaximum = knownFloor && prefs.monthlyMaxCny > 0 && floor > prefs.monthlyMaxCny;
   if (prefs.monthlyMinCny > 0 || prefs.monthlyMaxCny > 0) {
-    if (!Number.isSafeInteger(floor) || floor <= 0) review.push('薪资下限待核实');
-    else if (prefs.monthlyMaxCny > 0 && floor > prefs.monthlyMaxCny) excluded.push('岗位月薪起点超出上限');
-    else if (prefs.monthlyMinCny > 0 && (ceiling ?? floor) < prefs.monthlyMinCny) {
-      if (ceiling === null && openMonthlyRange(job.salaryLabel)) review.push('招聘薪资上限待核实');
-      else excluded.push(ceiling === null ? '薪资下限不足' : '招聘薪资上限低于期望下限');
-    }
+    if (!knownFloor) review.push('薪资下限待核实');
+    else if (belowMinimum) excluded.push('薪资下限不足');
+    else if (aboveMaximum) excluded.push('岗位月薪起点超出上限');
   }
   const degreeFit = educationFit(job.education, prefs.educationMax);
   if (degreeFit === 'outside') excluded.push('岗位学历高于上限');
   if (degreeFit === 'unknown') review.push('岗位学历待核实');
   const sizeFit = companySizeFit(job.companySize, prefs.companySize);
+  const partialSize = prefs.companySize?.mode === 'require' && sizeFit === 'partial';
   if (prefs.companySize?.mode === 'require' && sizeFit !== 'match') {
     if (sizeFit === 'outside') excluded.push('公司人数范围不符');
+    else if (partialSize) review.unshift('公司人数范围跨越所选区间，需核实实际人数');
     else review.push('公司人数范围待核实');
   }
   const { accepted, preferred } = prefs.schedule ?? normalizeWorkSchedule(null, prefs.doubleWeekend);
@@ -285,11 +283,11 @@ export function screen(job, prefs, matchedRole, context) {
   }
   const status = excluded.length ? 'excluded' : review.length ? 'review' : 'eligible';
   const categories = reviewCategories({ assessment: { status }, screenReasons: review });
-  const reviewAllowed = status === 'review' && allowsReview(categories, prefs.allowReviewCategories);
+  const reviewAllowed = status === 'review' && !partialSize && allowsReview(categories, prefs.allowReviewCategories);
   return {
     status, reviewCategories: categories, reviewAllowed, applicationAllowed: status === 'eligible' || reviewAllowed,
     reasons: [...excluded, ...review],
-    salaryRangeMatches,
+    salaryRangeMatches: knownFloor && !belowMinimum && !aboveMaximum,
     ...geo,
     locationUnresolved,
     companyMode: company,

@@ -11,8 +11,10 @@ const reasonRules = [
 export const reviewCategoryLabels = [...reasonRules.map(([label]) => label), '其他'];
 export const allowedReviewCategoryLabels = reviewCategoryLabels.filter(label => label !== '投递状态');
 
-export function allowsReview(categories, allowed = []) {
-  return categories.length > 0 && categories.every(label => allowedReviewCategoryLabels.includes(label) && allowed.includes(label));
+export function allowsReview(categories, allowed = [], screen) {
+  // Merging a model assessment or a report must never relax the hard screen.
+  return screen?.applicationAllowed !== false && categories.length > 0
+    && categories.every(label => allowedReviewCategoryLabels.includes(label) && allowed.includes(label));
 }
 
 export function combineAssessment(screen, assessment) {
@@ -26,7 +28,7 @@ export function combineAssessment(screen, assessment) {
 export function applicationDecision(screen, model, prefs) {
   const assessment = combineAssessment(screen, model ?? { status: 'eligible' });
   const categories = reviewCategories({ assessment, screenReasons: screen.reasons, matchAssessment: model });
-  const reviewAllowed = assessment.status === 'review' && allowsReview(categories, prefs.allowReviewCategories);
+  const reviewAllowed = assessment.status === 'review' && allowsReview(categories, prefs.allowReviewCategories, screen);
   return { status: assessment.status, reason: assessment.reason, reviewCategories: categories, reviewAllowed,
     allowed: ['eligible','matched'].includes(assessment.status) || reviewAllowed };
 }

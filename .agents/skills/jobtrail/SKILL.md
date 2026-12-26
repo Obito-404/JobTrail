@@ -49,6 +49,8 @@ description: 使用 JobTrail 管理本地求职档案和看板，按偏好搜岗
 
 ## 外发边界
 
+搜岗、看板和投递共用[筛选规则](references/profile.md#偏好与档案)。按招聘月薪下限判断薪资是否符合期望。公司人数设为「必须」时，若标注区间与所选范围仅部分重叠，列为待核实。即使允许「公司条件」不明，也不投递、不开聊。
+
 1. **本轮指示优先**。只看、先别投、只写草稿等限制立即生效，不登记、不点击对应动作。只投指定岗位或本轮放宽条件时，按明确范围执行，不重复确认，不修改长期偏好或独立计划。
 2. 手动搜岗或投递先读 `profile --brief`，按[手动搜岗后的投递方式](references/application.md#手动搜岗后的投递方式)区分本轮明确授权和已保存的直投偏好。看板任务只认本轮运行 ID 的授权，独立宿主任务还需核对 `send` 和账号授权。要求停发时区分[暂停计划与完全停发](references/schedule.md#暂停计划与完全停发)。
 3. 外发先读[发送前核对](references/application.md#发送前核对)及[动作登记](references/application.md#动作登记)。仅本次 `reserve` 返回 `proceed:true` 才用 `clickReserved` 执行一次，再用 `finish` 核实。回执不明留 `pending`，只核实，不补点。

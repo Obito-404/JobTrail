@@ -244,12 +244,13 @@ export function describeSearch(prefs) {
     summary: [
       locations.includes('不限') ? '地点不限' : locations.join('、'),
       roles.includes('不限') ? '方向不限' : roles.join('、'),
-      salary,
+      min > 0 || max > 0 ? '招聘月薪下限 ' + salary : salary,
       schedule.accepted.map(id => workScheduleLabels[id]).join('或'),
       schedule.preferred && `${workScheduleLabels[schedule.preferred]}优先`,
       educationMax && educationMax !== 'any' && `${educationLabels[educationMax]}及以下`,
       prefs.companySize && prefs.companySize.mode !== 'any' && `公司规模 ${formatCompanySize(prefs.companySize)}`,
       prefs.allowReviewCategories?.length && `允许待核实投递 ${prefs.allowReviewCategories.join('、')}`,
+      prefs.companySize?.mode === 'require' && prefs.allowReviewCategories?.includes('公司条件') && '人数跨区间须先核实',
       prefs.platforms.map(id => platforms[id].name).join('、'),
     ].filter(Boolean).join(' · '),
     missing: [

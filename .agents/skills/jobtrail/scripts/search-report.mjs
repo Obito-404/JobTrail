@@ -125,7 +125,8 @@ export function searchGroups(db, input) {
       const outcome = searchOutcome(job, receipt?.check, keepLatest ? cached : assessment ?? cached);
       if (outcome.matchAssessment) outcome.matchBasis = roundMatchBasis(job, prefs, resumeId);
       const categories = reviewCategories(outcome);
-      return { id, record, ...outcome, reviewAllowed: outcome.assessment.status === 'review' && allowsReview(categories, prefs.allowReviewCategories) };
+      return { id, record, ...outcome, reviewAllowed: outcome.assessment.status === 'review'
+        && allowsReview(categories, prefs.allowReviewCategories, job?.screen) };
     });
     groups.push({ platform, name, found: occurrences.length, missingId: occurrences.length - ids.length, rows });
   }

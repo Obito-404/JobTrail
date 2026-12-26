@@ -178,6 +178,29 @@ test('反馈仅改变查看顺序，已核实样本不足时保留全部岗位�
   assert.equal(ranking[0].known,5);
 });
 
+test('半自动和全自动均拦截低起薪和人数跨界的高匹配岗位', t=>{
+  for(const mode of ['review','auto']){
+    const {db,cv,config,now,start}=fixture(t);
+    savePreferences(db,{companySize:{mode:'require',minEmployees:100,maxEmployees:9999},allowReviewCategories:['公司条件','薪资']});
+    config.mode=mode;
+    Object.assign(config.jobs,{enabled:true,apply:mode==='auto'});
+    config.progress.enabled=false;
+    start();
+    const run=claimRun(db,now);
+    for(const [job,error] of [
+      [{...listing,id:'salary',salaryLabel:'6千-1万',monthlyMinCny:6000},/薪资下限不足/],
+      [{...listing,id:'size',companySize:{minEmployees:50,maxEmployees:150}},/公司人数/],
+    ]){
+      saveJobs(db,[job]);
+      saveMatches(db,[{...job,role:'工程师',level:'high',strengths:['项目经验'],reason:'项目相关',advice:'推荐',resumeId:cv.id}]);
+      const intent={...account,kind:'apply',jobId:job.id,reason:'岗位匹配'};
+      if(mode==='review') assert.throws(()=>saveReview(db,intent,run.id),/重新核对/);
+      else assert.throws(()=>reserveAction(db,{...intent,authorization:'standing',resumeId:cv.id,
+        onlineResumeVersion:'v1',matchedRole:'工程师',matchEvidence:'项目经验'},run.id),error);
+    }
+  }
+});
+
 test('已开聊岗位补投须核对未发送依据，半自动确认后会话变化须重新检查', t=>{
   for(const changed of [false,true]){
     const {db,cv,config,now,start}=fixture(t);
