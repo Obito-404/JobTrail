@@ -96,7 +96,8 @@ function actionDay(eventDate, eventAt) {
 
 function attemptedJob({body, status}) {
   if (!['pending', 'failed'].includes(status) || !['selected', 'standing'].includes(body.authorization)) return null;
-  return body.kind === 'apply' ? body.target : body.kind === 'contact' ? body.jobId : null;
+  if (body.kind === 'apply') return body.target;
+  return ['contact', 'resume_sent'].includes(body.kind) ? body.jobId : null;
 }
 
 function dailyApplications(db, targets, day, rounds, history, actions, pipeline) {

@@ -147,7 +147,7 @@ export function runPrompt(profile, plan, run, selected = run.selected) {
     '请先读取当前工作目录的 SKILL.md 和 references/schedule.md。只执行本轮，禁止创建计划或改授权，按看板执行流程操作。',
     '按 references/schedule.md 的运行日志说明，在各平台开始搜索、比对、会话核对和面试处理时用 activity-save 报告步骤。只用规定的枚举，不写思考过程、个人资料或原文。',
     '本轮只用受限访问接口，先读 references/schedule.md 的访问保护。每次打开页面、翻页或切会话用 visitPage 或 access-step，禁止直接导航、后台并行访问和额外在线 doctor。外发只用 clickReserved。',
-    '逐平台串行操作。单平台本轮最多 '+limits.pagesPerRun+' 次页面操作、'+limits.sendsPerRun+' 次发送。访问和发送使用与手动 Skill 共用的 intervals，交由脚本等待。达到上限写 budget 后结束该平台。出现登录、验证、限流立即写 login、blocked、limited 并停止该平台，禁止循环重试。',
+    '逐平台串行操作。页面操作次数不设上限，单平台本轮最多 '+limits.sendsPerRun+' 次发送。访问和发送使用与手动 Skill 共用的 intervals，交由脚本等待。达到上限写 budget 后结束该平台。出现登录、验证、限流立即写 login、blocked、limited 并停止该平台，禁止循环重试。',
     '每个平台分别用 sync-save 记录以下范围（无变化和失败也记录）' + JSON.stringify(run.scopes) + '。遇阻跳过继续其他平台。',
     run.scopes.includes('interviews') ? '同步并登记已确认的面试，不代替用户接受邀约。' : '本轮跳过面试同步和登记。',
     scope.send.includes('apply') ? '所有平台每日自动投递和主动开聊合计上限 ' + config.jobs.limit + '。' : '',

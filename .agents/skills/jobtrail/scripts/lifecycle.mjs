@@ -1,4 +1,4 @@
-import { currentApplicationCheck, listJobs } from './listings.mjs';
+import { currentApplicationCheck, listJobs, savedMatchAssessment } from './listings.mjs';
 import { effectivePrefs, activeAccounts, currentResumeRow } from './profile.mjs';
 import { listPipeline } from './progress.mjs';
 import { listActions } from './history.mjs';
@@ -41,7 +41,16 @@ function opportunity(job, row, application, prefs, { decision, ready, already })
   if (job.availability?.status === 'closed') return step('ended', 'closed', '岗位下架');
   if (job.screen.companyMode === 'blocked') return step('ended', 'blocked', '已跳过公司');
   if (decision.status === 'excluded') return { ...step('ended', 'excluded', '条件不符'), reason:decision.reason };
-  if (row?.pendingMessage || row?.ambiguousThread || decision.reviewCategories.includes('投递状态')) {
+  if (row?.pendingMessage || row?.ambiguousThread) {
+    return step('jobs', 'verify', '先核对发送记录');
+  }
+  if (decision.reviewCategories.includes('投递状态')) {
+    // A review flag from a search is not a pending action. Keep it as a
+    // sending restriction, but respect a current exclusion in the pool.
+    const match = savedMatchAssessment(job);
+    if (match?.status === 'excluded') {
+      return { ...step('ended', 'excluded', '条件不符'), reason:match.reason };
+    }
     return step('jobs', 'verify', '先核对发送记录');
   }
   if (row?.contacted || row?.lastInboundAt || row?.hasConversation || application?.status === 'contactOnly') {

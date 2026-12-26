@@ -6,7 +6,7 @@ import { recordActivity } from './activity.mjs';
 // Local safeguards, independent of any platform's own restrictions. Keep the
 // meters outside the plan so a restart, edit or account change cannot reset them.
 export const limits = Object.freeze({
-  intervalMinutes:15, roundsPerDay:32, pagesPerRun:16, pagesPerDay:120,
+  intervalMinutes:15, roundsPerDay:32, pagesPerRun:null, pagesPerDay:null,
   sendsPerRun:3, sendsPerDay:20,
 });
 export const defaultHours = { start:'08:00', end:'22:00' };
@@ -38,9 +38,11 @@ function meter(data, platform) {
   return data.sites[platform] ??= {rounds:0,pages:0,sends:0};
 }
 
+const pageLimitReached = (count, limit) => limit != null && count >= limit;
+
 export function usage(data, platform, now) {
   const site=meter(data,platform);
-  const exhausted=site.rounds>=limits.roundsPerDay || site.pages>=limits.pagesPerDay;
+  const exhausted=site.rounds>=limits.roundsPerDay || pageLimitReached(site.pages,limits.pagesPerDay);
   return {platform,rounds:site.rounds,pages:site.pages,sends:site.sends,exhausted,
     hold:site.hold,reason:holds[site.hold],heldAt:site.heldAt,
     resumeAfter:site.resumeAfter,canResume:Boolean(site.hold && !(site.resumeAfter>+now)),
@@ -127,7 +129,7 @@ export function takeStep(db,config,runId,platform,kind,now=new Date(),preview=fa
   if (scheduled && (!runId || site.runId!==runId || !inWindow(config,now))) throw new Error('已超出本轮访问时段');
   if (site.hold) throw Object.assign(new Error(holds[site.hold]+'，本平台已暂停'),{platformStatus:site.hold});
   const page=kind!=='reserve';
-  if ((scheduled && site.runPages>=limits.pagesPerRun) || site.pages>=limits.pagesPerDay) {
+  if (pageLimitReached(site.pages,limits.pagesPerDay) || (scheduled && pageLimitReached(site.runPages,limits.pagesPerRun))) {
     throw new Error('已达平台页面访问上限，停止本轮访问');
   }
   if (kind==='reserve' && ((scheduled && site.runSends>=limits.sendsPerRun) || site.sends>=limits.sendsPerDay)) {

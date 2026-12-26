@@ -275,6 +275,19 @@ test('再搜到同一岗位时，列表缓存和批次回执不能覆盖后来�
   assert.throws(reserve,/已处理/);
 });
 
+test('当前明确排除的岗位退出待核对，旧投递状态提示仍阻止发送', t => {
+  const {db,match,report,check,reserve,resumeId,directory} = fixture(t);
+  match();
+  report('history','review',['投递状态']);
+  check('verify',['投递状态']);
+  t.mock.timers.tick(10);
+  saveMatches(db, [{...job, role:job.title, level:'low', resumeId, strengths:[], gaps:['学历'],
+    reason:'正文要求本科，当前学历大专', advice:'排除'}]);
+  assert.equal(listOpportunities(db, []).counts.verify, 0);
+  assert.equal(readSnapshot(directory).workplaceJobs[0].lifecycle.phase, 'excluded');
+  assert.throws(reserve,/投递状态/);
+});
+
 test('超过缓存期仅重新采集列表，未完成新评估前仍保留投递状态待核实', t => {
   const {db,match,report,check,reserve} = fixture(t);
   match();

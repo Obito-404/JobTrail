@@ -135,11 +135,13 @@ export async function clickReserved(page, db, {id,runId,label,manual}) {
   if (!row) throw new Error('没有待执行动作');
   const action = JSON.parse(row.body);
   const {platform,account,kind}=action;
-  if ((action.automationRunId ?? null)!==(runId ?? null) || action.dispatchedAt) throw new Error('动作已尝试或不在本轮');
+  const confirmAttachment = kind==='resume_sent' && label==='确定' && action.dispatchedAt && !action.confirmedAt;
+  if ((action.automationRunId ?? null)!==(runId ?? null) || (action.dispatchedAt && !confirmAttachment)) throw new Error('动作已尝试或不在本轮');
   const selected = manual !== undefined;
   if (selected && (runId != null || action.authorization !== 'selected')) {
     throw new Error('仅手动单次授权可使用现场页面核对');
   }
+  if (!selected && kind==='resume_sent') throw new Error('会话附件需手动核对页面');
   if (!selected && kind==='contact' && (platform!=='boss' || action.usePlatformGreeting)) {
     throw new Error('此开聊方式需手动核对页面');
   }
@@ -150,7 +152,7 @@ export async function clickReserved(page, db, {id,runId,label,manual}) {
   const current = await page.evaluate(currentPage,{...site.spec,contact:kind==='contact' && !composer});
   if (current.limited || current.blocked) stopAccess(db,runId,platform,current.limited?'limited':'blocked');
   const anchored=kind==='message' && (runId!=null || /^(reply|follow-up|clarify):/.test(action.operation));
-  const live = kind==='message' || composer ? await site.latestMessage(page,action.operation.startsWith('clarify:')) : null;
+  const live = kind==='message' || composer || kind==='resume_sent' ? await site.latestMessage(page,action.operation.startsWith('clarify:')) : null;
   const url = new URL(current.href);
   if (url.protocol!=='https:' || url.port || url.username || url.password || !url.hostname.endsWith('.'+site.spec.domain)) {
     throw new Error('当前操作不在指定平台');
@@ -178,18 +180,19 @@ export async function clickReserved(page, db, {id,runId,label,manual}) {
     try {
       validateDispatch(db,id,action,runId);
     } catch (error) {
-      // The reservation is still ours and no click has been attempted. Close
-      // invalidated permissions here so a later re-grant cannot revive them.
+      // A failed second check closes the reservation before the confirmation click.
+      const evidence = confirmAttachment ? '已点击发简历，未点击确定，' : '未点击，';
       db.prepare("UPDATE actions SET status='failed',evidence=?,updated_at=? WHERE id=?")
-        .run('未点击，'+error.message,new Date().toISOString(),id);
+        .run(evidence+error.message,new Date().toISOString(),id);
       recordActivity(db,runId,'outcome',platform,{action:actionType(action),status:'failed'});
       return error;
     }
     requireStep(db,plan?.config,runId,platform,'click');
     if (selected) action.manualCheck = {label, evidence:manual.evidence, ...(manual.consent ? {consent:manual.consent} : {})};
-    action.dispatchedAt=new Date().toISOString();
+    if (confirmAttachment) action.confirmedAt=new Date().toISOString();
+    else action.dispatchedAt=new Date().toISOString();
     recordActivity(db,runId,'dispatch',platform,{action:actionType(action)});
-    db.prepare('UPDATE actions SET body=?,updated_at=? WHERE id=?').run(JSON.stringify(action),action.dispatchedAt,id);
+    db.prepare('UPDATE actions SET body=?,updated_at=? WHERE id=?').run(JSON.stringify(action),action.confirmedAt ?? action.dispatchedAt,id);
   });
   if (invalid) throw invalid;
   await page.click(selection.selector);

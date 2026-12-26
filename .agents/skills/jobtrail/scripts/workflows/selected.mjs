@@ -76,6 +76,30 @@ function clickTarget(label, controls, manual, observation) {
 export async function inspectSelected(page, manual, {site,action,label,current,controls,live}) {
   checkManual(manual,action);
   const {kind,platform} = action;
+  if (kind === 'resume_sent') {
+    if (platform !== 'boss' || manual.threadId !== action.target || manual.fileName !== action.fileName ||
+        live?.id !== action.latestMessageId || live.direction !== 'incoming' ||
+        label !== (action.dispatchedAt ? '确定' : '发简历')) {
+      throw new Error('会话、来信或附件名称已变化');
+    }
+    const selector = action.dispatchedAt ? '.chat-conversation .panel-resume .btn-sure-v2' :
+      '.chat-conversation .toolbar-btn[d-c="62009"]:not(.unable)';
+    const matches = await page.evaluate(({selector,company,title,label}) => {
+      const chats = [...document.querySelectorAll('.chat-conversation')].filter(el=>el.getClientRects().length);
+      if (chats.length !== 1) return false;
+      const [chat] = chats;
+      const buttons = [...document.querySelectorAll(selector)].filter(el=>el.getClientRects().length);
+      return location.hostname === 'www.zhipin.com' && location.pathname === '/web/geek/chat' &&
+        buttons.length === 1 && chat.contains(buttons[0]) && !buttons[0].disabled &&
+        buttons[0].getAttribute('aria-disabled') !== 'true' &&
+        buttons[0].innerText.trim() === label && (label !== '确定' ||
+          buttons[0].closest('.panel-resume')?.innerText.replace(/\s/g,'') === '确定向Boss发送简历吗？Boss确认后，该附件简历将直接发送至对方邮箱取消确定') &&
+        chat?.querySelector('.base-info')?.innerText.split('\n').includes(company) &&
+        chat.innerText.split('\n').includes(title) && !/已发送.*简历|附件简历|请求发送简历/.test(chat.querySelector('.im-list')?.innerText ?? '');
+    },{selector,company:action.job.company,title:action.job.title,label});
+    if (!matches) throw new Error('无法核对原会话的可用附件按钮');
+    return {selector};
+  }
   const composer = kind === 'contact' && label === '发送';
   const consent = kind === 'apply' && site.spec.selectedApply?.includes(label);
   // Liepin can send a default greeting as soon as the job-page control is clicked.

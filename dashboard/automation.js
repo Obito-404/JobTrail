@@ -322,10 +322,10 @@
           <section class="panel auto-usage">
             <h2>访问限制与今日用量</h2>
             <p>同一平台两轮至少间隔 {{info.limits.intervalMinutes}} 分钟。登录失效、需要验证或平台限流时，自动暂停该平台。</p>
-            <p>手动和自动共用每日额度。自动求职每轮最多 {{info.limits.pagesPerRun}} 次页面操作、{{info.limits.sendsPerRun}} 次发送尝试。</p>
+            <p>页面操作次数默认不限。手动和自动共用每日发送额度，自动求职每轮最多 {{info.limits.sendsPerRun}} 次发送尝试。</p>
             <table v-if="info.sites.length" aria-label="查看访问限制与今日用量">
               <thead><tr><th>平台</th><th>运行轮次</th><th>页面操作</th><th>发送尝试</th></tr></thead>
-              <tbody><tr v-for="site in info.sites" :key="site.platform"><th>{{name(site.platform)}}</th><td>{{site.rounds}} / {{info.limits.roundsPerDay}}</td><td>{{site.pages}} / {{info.limits.pagesPerDay}}</td><td>{{site.sends}} / {{info.limits.sendsPerDay}}</td></tr></tbody>
+              <tbody><tr v-for="site in info.sites" :key="site.platform"><th>{{name(site.platform)}}</th><td>{{site.rounds}} / {{info.limits.roundsPerDay}}</td><td>{{site.pages}} / {{info.limits.pagesPerDay ?? '不限'}}</td><td>{{site.sends}} / {{info.limits.sendsPerDay}}</td></tr></tbody>
             </table>
           </section>
         </div>

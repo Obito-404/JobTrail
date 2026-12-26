@@ -2,7 +2,8 @@ import test from 'node:test';
 import timers from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -16,7 +17,7 @@ import { runDue } from '../.agents/skills/jobtrail/scripts/scheduler/runner.mjs'
 import { recordSync } from '../.agents/skills/jobtrail/scripts/repair.mjs';
 import { saveSearchBatch } from '../.agents/skills/jobtrail/scripts/search-batch.mjs';
 import { searchReport } from '../.agents/skills/jobtrail/scripts/search-report.mjs';
-import { saveRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
+import { dailyRoundReport, saveRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
 import { listOpportunities } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
 import { decideReview, saveReview } from '../.agents/skills/jobtrail/scripts/workflows/review.mjs';
 import { adapter, normalizeCards } from '../.agents/skills/jobtrail/scripts/platforms/index.mjs';
@@ -29,7 +30,7 @@ import { saveChat } from '../.agents/skills/jobtrail/scripts/chats.mjs';
 import { orderDetails } from '../.agents/skills/jobtrail/scripts/workflows/ranking.mjs';
 
 import { transaction, saveSetting } from '../.agents/skills/jobtrail/scripts/core.mjs';
-import { resumePlatform, takeStep } from '../.agents/skills/jobtrail/scripts/scheduler/limits.mjs';
+import { limits, resumePlatform, takeStep } from '../.agents/skills/jobtrail/scripts/scheduler/limits.mjs';
 import { visitPage, accessStep, reserveForExecution, waitForDispatch } from '../.agents/skills/jobtrail/scripts/access/browser.mjs';
 import { intervals, saveIntervals } from '../.agents/skills/jobtrail/scripts/access/intervals.mjs';
 import { syncBossInterviews } from '../.agents/skills/jobtrail/scripts/boss-interviews.mjs';
@@ -320,6 +321,57 @@ function dispatchPage(current, last, label = '发送', visibleChat=null) {
   };
   return page;
 }
+
+test('BOSS 会话附件仅限指定来信和当前原件，两次点击各一次，确认前后均需平台回执', async t => {
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  for (const change of ['none','new-message']) {
+    const {db,dir}=fixture(t);
+    savePreferences(db,{companySize:{mode:'require',minEmployees:100,maxEmployees:9999}});
+    saveJobs(db,[{...listing,companySize:{minEmployees:100,maxEmployees:499}}]);
+    const fileName='resume.pdf';
+    const file=join(dir,fileName);
+    writeFileSync(file,'测试附件');
+    const {id:resumeId}=saveResume(db,dir,{label:'简历',file,content:'工程项目',facts:['工程项目']});
+    saveMatches(db,[{...listing,resumeId,level:'high',role:listing.title,strengths:['项目'],reason:'相符',advice:'推荐'}]);
+    saveMessages(db,[message]);
+    const request={...account,kind:'resume_sent',authorization:'selected',jobId:listing.id,threadId:message.threadId,
+      latestMessageId:message.id,resumeId,resumeMethod:'file',fileName,unsentEvidence:'原会话和岗位页均未发简历'};
+    assert.throws(()=>reserveAction(db,{...request,authorization:'standing'}),/手动指定/);
+    assert.throws(()=>reserveAction(db,{...request,fileName:'other.pdf'}),/附件名称/);
+    const {id}=reserveAction(db,request);
+    const manual={...account,jobId:listing.id,threadId:message.threadId,fileName,evidence:'已核对原会话和唯一附件'};
+    const href='https://www.zhipin.com/web/geek/chat';
+    const page=dispatchPage({href},message);
+    const evaluate=page.evaluate;
+    const panel={innerText:'确定向Boss发送简历吗？Boss确认后，该附件简历将直接发送至对方邮箱取消确定'};
+    const button={innerText:'发简历',getClientRects:()=>[{}],getAttribute:()=>null,closest:()=>panel};
+    const chat={innerText:listing.title,getClientRects:()=>[{}],contains:element=>element===button,
+      querySelector:selector=>({innerText:selector==='.base-info'?listing.company:''})};
+    const document={querySelectorAll:selector=>selector==='.chat-conversation'?[chat]:[button]};
+    page.evaluate=(fn,arg)=>fn.name?evaluate(fn,arg):runInNewContext('('+fn.toString()+')(arg)',{document,location:new URL(href),arg});
+    const click=label=>clickReserved(page,db,{id,label,manual});
+    await assert.rejects(click('确定'),/会话、来信或附件/);
+    await click('发简历');
+    await assert.rejects(click('发简历'),/已尝试/);
+    assert.throws(()=>finishAction(db,{id,status:'verified',evidence:'仅弹窗'}),/附件发送确认/);
+    t.mock.timers.tick(35000);
+    button.innerText='确定';
+    if (change==='new-message') {
+      saveMessages(db,[{...message,id:'new',sentAt:new Date().toISOString()}]);
+      await assert.rejects(click('确定'),/来信/);
+      assert.equal(page.clicks,1);
+      assert.match(db.prepare('SELECT evidence FROM actions WHERE id=?').get(id).evidence,/未点击确定/);
+      continue;
+    }
+    await click('确定');
+    await assert.rejects(click('确定'),/已尝试/);
+    assert.equal(page.clicks,2);
+    assert.equal(dailyRoundReport(db).apply.total.pending,1);
+    assert.equal(reserveAction(db,request).proceed,false);
+    finishAction(db,{id,status:'verified',evidence:'已发附件',eventAt:new Date().toISOString()});
+    assert.equal(dailyRoundReport(db).apply.total.resumeSent,1);
+  }
+});
 
 test('登记后撤销授权、暂停、标记已处理、屏蔽公司均使待发回复失效', async t => {
   for (const change of ['revoke','stop','handled','blocked','none']) {
@@ -640,17 +692,17 @@ test('并发抢占和高频访问按 SQLite 限制，改计划或重开库不会
   for(let i=0;i<3;i++){assert.equal(step('reserve'),0);advance(60);}
   assert.throws(()=>step('reserve'),/发送上限/);
   for(let i=2;i<16;i++){assert.equal(step(),0);advance(10);}
-  assert.throws(()=>step(),/页面访问上限/);
+  assert.equal(step(),0);
   const result=finishRun(db,id);
-  assert.equal(result.usage[0].pages,16);
+  assert.equal(result.usage[0].pages,17);
   assert.equal(result.usage[0].sends,3);
   const fresh=start(new Date());
-  assert.equal(fresh.sites[0].pages,16);
+  assert.equal(fresh.sites[0].pages,17);
   assert.equal(fresh.sites[0].sends,3);
   assert.equal(claimRun(db),null);
 });
 
-test('模拟满日高频排程，单平台 32 轮封顶且次日不回放，页面和发送日额度独立',t=>{
+test('模拟满日高频排程，页面次数不限，单平台 32 轮封顶且次日不回放',t=>{
   const {db,config,start,advance}=automatic(t,['boss','liepin']);
   config.progress.interval=15;
   config.progress.end='22:00';
@@ -661,6 +713,8 @@ test('模拟满日高频排程，单平台 32 轮封顶且次日不回放，页�
     const boundary=Date.now();
     const work=claimRun(db);
     if (work) {
+      assert.match(work.prompt,/页面操作次数不设上限/);
+      assert.doesNotMatch(work.prompt,/null 次/);
       const {run}=runContext(db,work.id);
       starts.push(Date.now());
       if (run.selected.includes('liepin')) {
@@ -684,8 +738,10 @@ test('模拟满日高频排程，单平台 32 轮封顶且次日不回放，页�
   assert.ok(starts.slice(1).every((v,i)=>v-starts[i]>=900000));
   const [boss,liepin]=automationStatus(db).sites;
   assert.equal(boss.rounds,32);
-  assert.equal(liepin.rounds,8);
-  assert.equal(liepin.pages,120);
+  assert.equal(limits.pagesPerDay,null);
+  assert.equal(limits.pagesPerRun,null);
+  assert.equal(liepin.rounds,32);
+  assert.equal(liepin.pages,32 * 15);
   assert.equal(liepin.sends,20);
   assert.equal(claimRun(db),null);
   advance(10*3600);

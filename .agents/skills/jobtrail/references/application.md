@@ -29,6 +29,7 @@
 | 任务 | 登记内容 | 额外核对 |
 | --- | --- | --- |
 | 正式投递 | `kind: "apply"`，岗位和实际简历版本 | 只按有凭据的正式提交记成功 |
+| BOSS 原会话发附件 | `kind:"resume_sent"`，手动 `selected`，传 `jobId, threadId, latestMessageId, resumeId, resumeMethod:"file", fileName, unsentEvidence` | 核对原会话、最新来信、岗位页和唯一附件。用同一动作 ID 先点「发简历」，再核对附件弹窗并点「确定」。仅收到发送请求回执时保留 pending，对方确认且平台显示已发后再核实 |
 | BOSS 首次开聊 | `kind:"contact"`，`jobId, resumeId, historyEmpty:true, control:"立即沟通", text` | 仅在手动明确允许平台默认招呼时，可省略 `text` 改传 `usePlatformGreeting:true`。看板需 `greet` 和招呼原文 |
 | 猎聘首次开聊 | `kind:"contact"`，`jobId, resumeId, historyEmpty:true, control:"聊一聊"` | 仅限手动 `selected`。岗位页「聊一聊」需 `usePlatformGreeting:true`。已有空编辑器可传 `text` 并点「发送」。两种方式只能选一种 |
 | 回复 HR | `kind: "message"`，`operation: "reply:<来信 ID>"` | 仅最新待回复来信，发送内容必须与输入框相同 |

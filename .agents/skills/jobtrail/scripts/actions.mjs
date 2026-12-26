@@ -85,12 +85,13 @@ function directApplyGrant(db, input, action, runId, dispatchId) {
 }
 
 function prepareAction(db, input, runId, dispatchId) {
-  const kind = choice(input.kind, ['apply','message','contact'], 'kind');
+  const kind = choice(input.kind, ['apply','message','contact','resume_sent'], 'kind');
+  const attachment = kind === 'resume_sent';
   const action = {
     kind,
     platform: platformId(input.platform),
     account: requiredString(input.account, '已核对的平台账号标识'),
-    target: requiredString(kind !== 'message' ? input.jobId : input.threadId, '岗位或会话 ID'),
+    target: requiredString(kind === 'message' || attachment ? input.threadId : input.jobId, '岗位或会话 ID'),
     operation: kind !== 'message' ? '' : requiredString(input.operation, '本次发送的稳定操作标识'),
     authorization: choice(input.authorization, ['selected', 'standing'], 'authorization'),
   };
@@ -102,6 +103,12 @@ function prepareAction(db, input, runId, dispatchId) {
     action.manualApplyRevision = manualGrant.revision;
   }
   const manualSelection = action.authorization === 'selected' && runId == null;
+  if (attachment) {
+    if (!manualSelection || action.platform !== 'boss' || input.resumeMethod !== 'file') {
+      throw new Error('会话附件仅支持手动指定的 BOSS 直聘当前简历');
+    }
+    action.jobId = requiredString(input.jobId, '原会话关联的岗位 ID');
+  }
   if (manualSelection && (input.runId != null || input.automationRunId != null)) {
     throw new Error('手动指定的操作不能携带运行 ID');
   }
@@ -131,7 +138,7 @@ function prepareAction(db, input, runId, dispatchId) {
   }
   const newOpportunity = kind !== 'message' || (input.jobId && !/^(?:reply:|follow-up:)/.test(action.operation));
   if (newOpportunity) {
-    const target = kind === 'message' ? input.jobId : action.target;
+    const target = kind === 'message' || attachment ? input.jobId : action.target;
     const unresolved = db.prepare(`SELECT id, status, evidence FROM actions WHERE platform=? AND account=? AND status='pending' AND id<>?
       AND ((kind='apply' AND target=?) OR json_extract(body,'$.jobId')=?) ORDER BY id DESC LIMIT 1`)
       .get(action.platform, action.account, dispatchId ?? 0, target, target);
@@ -141,10 +148,15 @@ function prepareAction(db, input, runId, dispatchId) {
     }
     if (runId || kind !== 'message') {
       const rows = listPipeline(db,action.platform,action.account,[target],{includeUnlinked:true,excludeActionId:dispatchId});
-      if (kind === 'apply' && rows.length === 1 && canApplyAfterChat(rows[0],input.unsentEvidence)) {
+      if ((kind === 'apply' || attachment) && rows.length === 1 && canApplyAfterChat(rows[0],input.unsentEvidence)) {
+        if (attachment && (rows[0].threadId !== action.target || !rows[0].latestMessageId ||
+            rows[0].latestMessageId !== input.latestMessageId || rows[0].needsReply !== true)) {
+          throw new Error('请核对原会话及最新招聘方来信');
+        }
+        if (attachment) action.latestMessageId = input.latestMessageId;
         action.unsentEvidence = input.unsentEvidence.trim();
         action.conversation = [rows[0].threadId, rows[0].latestMessageId, rows[0].currentStage];
-      } else if (input.unsentEvidence != null || rows.some(row=>row.applied || row.contacted || row.resumeSent || row.hasConversation || row.interview || row.stage)) {
+      } else if (attachment || input.unsentEvidence != null || rows.some(row=>row.applied || row.contacted || row.resumeSent || row.hasConversation || row.interview || row.stage)) {
         throw new Error('该岗位已有投递、沟通或进展，请先核对简历发送记录');
       }
     }
@@ -229,7 +241,7 @@ function prepareAction(db, input, runId, dispatchId) {
     if (input.jobId) action.jobId = requiredString(input.jobId, '相关平台岗位 ID');
     if (input.threadUrl != null) action.threadUrl = requiredWebUrl(input.threadUrl, '原会话链接');
   } else {
-    const row = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?').get(action.platform, action.target);
+    const row = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?').get(action.platform, attachment ? action.jobId : action.target);
     if (!row) throw new Error('先保存平台上确认的岗位详情');
     action.job = JSON.parse(row.body);
     const { preferences, context, model, decision, current, already, hasDetail, ready } =
@@ -249,6 +261,11 @@ function prepareAction(db, input, runId, dispatchId) {
     if (!resumeRow) throw new Error('先归档实际使用的简历版本');
     if (resumeRow.id !== action.resumeId) throw new Error('当前简历已变化，请先核对实际投递版本');
     const resume = JSON.parse(resumeRow.body);
+    if (attachment) {
+      if (!ready || current.screen.companySizeFit !== 'match') throw new Error('请先确认岗位匹配和公司规模');
+      action.fileName = requiredString(resume.originalName, '附件简历名称');
+      if (input.fileName !== action.fileName) throw new Error('附件名称与当前简历不符');
+    }
     if (kind === 'contact') {
       const boss = action.platform === 'boss' && input.control === '立即沟通' && (manualSelection || runGrant);
       const liepin = action.platform === 'liepin' && input.control === '聊一聊' && manualSelection;
@@ -373,6 +390,9 @@ export function finishAction(db, input) {
     if (!current) throw new Error('动作记录不存在');
     if (current.status !== 'pending') return { id: input.id, status: current.status };
     const action = JSON.parse(current.body);
+    if (action.kind === 'resume_sent' && status === 'verified' && !action.confirmedAt) {
+      throw new Error('请先完成附件发送确认，已有发送记录请通过 history-save 核实');
+    }
     const verified = status === 'verified' ? { ...action, ...historyMetadata(input, action.kind) } : null;
     const checkedAt = new Date().toISOString();
     if (verified?.kind === 'contact') {
