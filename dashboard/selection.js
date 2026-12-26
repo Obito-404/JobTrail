@@ -17,6 +17,14 @@
   const allowsReview = (categories, allowed) => categories.length > 0 && categories.every(label => label !== '投递状态' && allowed.includes(label));
 
   function currentAssessment(job, lastSearch) {
+    // Current opportunities use the same account and assessment as the CLI.
+    // Dated results below still come from the selected day's search report.
+    if (job.lifecycle?.assessment) {
+      const status = job.lifecycle.assessment === 'eligible' ? 'unassessed' : job.lifecycle.assessment;
+      const matchReason = status === 'review' ? job.lifecycle.reason : null;
+      const reason = job.lifecycle.reason || (status === 'review' ? job.reasons?.join('、') : status === 'matched' ? job.matchReason : null);
+      return { status, reason, matchReason, reviewCategories:job.reviewCategories };
+    }
     if (lastSearch?.status === 'already') return lastSearch;
     if (job.status === 'excluded') return { status: 'excluded', reason: job.reasons?.join('、'), exclusionCategory: job.exclusionCategory };
     const currentMatch = job.match && job.matchAt && (!lastSearch?.observedAt || job.matchAt >= lastSearch.observedAt);
@@ -113,11 +121,13 @@
       const currentMatch = assessment.status !== 'already' && (!limited || !observation || job.matchDate === observation.date);
       const fitReason = assessment.matchReason || (currentMatch ? job.matchReason : null);
       const matchGaps = (currentMatch ? job.matchGaps ?? [] : []).filter(reason => reason !== assessment.reason && reason !== fitReason && !otherReasons.includes(reason));
-      const categories = assessment.status === 'review' ? reviewLabels(assessment) : [];
+      const live = !limited && job.lifecycle?.assessment;
+      const categories = live ? job.reviewCategories : assessment.status === 'review' ? reviewLabels(assessment) : [];
       const currentCategories = current.status === 'review' ? reviewLabels(current) : [];
-      const reviewAllowed = assessment.status === 'review' && !job.activityOnly && current.status !== 'excluded' &&
-        application?.status !== 'pending' && currentApplication(job)?.status !== 'pending' &&
-        allowsReview([...new Set([...categories, ...currentCategories])], allowed);
+      const reviewAllowed = live ? job.reviewAllowed
+        : assessment.status === 'review' && !job.activityOnly && current.status !== 'excluded' &&
+          application?.status !== 'pending' && currentApplication(job)?.status !== 'pending' &&
+          allowsReview([...new Set([...categories, ...currentCategories])], allowed);
       return [{ ...job, tracked: job.tracked || assessment.status === 'already', observation, assessment, application, prior, later, otherReasons, fitReason, matchGaps, currentMatch,
         reviewCategories: categories, reviewAllowed,
         exclusionCategory: assessment.status === 'excluded' ? assessment.exclusionCategory ?? '其他' : null,
@@ -362,7 +372,7 @@
                 <span class="pill" :class="{talking:job.lifecycle.phase==='ready', waiting:job.lifecycle.phase==='chat'}">{{job.lifecycle.label}}</span>
                 <small v-if="job.assessment.status==='review' && pool">{{job.reviewCategories.join('、')}}待核实{{job.reviewAllowed?' · 偏好允许':''}}</small>
                 <small v-if="job.lifecycle.phase==='excluded' || job.lifecycle.phase==='verify'">{{job.lifecycle.reason || job.assessment.reason}}</small>
-                <small v-if="pool && job.fitReason">{{job.fitReason}}</small>
+                <small v-if="pool && job.fitReason && (job.lifecycle.phase!=='verify' || job.lifecycle.reason!==job.fitReason)">{{job.fitReason}}</small>
                 <small v-if="job.application">{{applicationName(job)}} {{job.application.date}}</small>
                 <details v-if="job.reasons?.length || job.application?.reason || job.matchGaps?.length">
                   <summary>查看依据</summary>

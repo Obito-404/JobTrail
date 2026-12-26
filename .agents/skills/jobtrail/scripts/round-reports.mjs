@@ -163,9 +163,43 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
   };
 }
 
+// Daily counts retain successful matches. A live decision must instead see
+// the last observation, including a later "already" or a revised prior day.
+function collectLatestSearch(latest, jobs, groups, report) {
+  for (const group of groups) {
+    for (const row of group.rows) {
+      const key = JSON.stringify([group.platform, row.id]);
+      const job = jobs.get(key);
+      if (!job) continue;
+      const previous = latest.get(key);
+      if (!previous || report.updated_at > previous.observedAt ||
+          (report.updated_at === previous.observedAt && report.rowid > previous.rowid)) {
+        latest.set(key, { ...correctSalaryOutcome(row, job), observedAt:report.updated_at, rowid:report.rowid });
+      }
+    }
+  }
+}
+
+const hasReports = db => db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
+
+// Detail queries need only search results, without the pipeline or daily totals.
+export function latestSearchObservations(db, jobs, accounts) {
+  const latest = new Map();
+  if (!jobs.length || !hasReports(db)) return latest;
+  const active = new Map(accounts.map(a => [a.platform,a.account]));
+  const selected = currentJobs(db, {jobs});
+  const reports = db.prepare("SELECT rowid, updated_at, body FROM round_reports WHERE kind='search' ORDER BY updated_at DESC, rowid DESC");
+  for (const report of reports.iterate()) {
+    const groups = JSON.parse(report.body).filter(g => !g.account || !active.has(g.platform) || active.get(g.platform) === g.account);
+    collectLatestSearch(latest, selected, groups, report);
+    if (latest.size === selected.size) break;
+  }
+  return latest;
+}
+
 // Persisted search outcomes describe the conditions used in their own round.
 // Application targets retain the action IDs so a later confirmation updates the day.
-function mergeReports(reports, jobs, inScope = () => true) {
+function mergeReports(reports, jobs, inScope = () => true, latestSearch) {
   const search = new Map();
   const targets = {};
   let searchRounds = 0;
@@ -174,7 +208,9 @@ function mergeReports(reports, jobs, inScope = () => true) {
     const body = JSON.parse(report.body);
     if (report.kind === 'search') {
       searchRounds++;
-      mergeSearch(search, body.filter(group => inScope(group.platform,group.account)), report.updated_at);
+      const groups = body.filter(group => inScope(group.platform,group.account));
+      if (latestSearch) collectLatestSearch(latestSearch, jobs, groups, report);
+      mergeSearch(search, groups, report.updated_at);
     } else {
       applyRounds++;
       for (const [platform, entries] of Object.entries(body)) {
@@ -193,19 +229,12 @@ function currentJobs(db, sources) {
 }
 
 export function latestSearchObservation(db, job, account) {
-  const row = db.prepare(`
-    SELECT rr.updated_at, item.value AS body
-    FROM round_reports AS rr, json_each(rr.body) AS platform, json_each(platform.value, '$.rows') AS item
-    WHERE rr.kind = 'search' AND json_extract(platform.value, '$.platform') = ? AND json_extract(item.value, '$.id') = ?
-    AND (? IS NULL OR json_extract(platform.value, '$.account') IS NULL OR json_extract(platform.value, '$.account') = ?)
-    ORDER BY rr.updated_at DESC, rr.rowid DESC LIMIT 1
-  `).get(job.platform, job.id, account ?? null, account ?? null);
-  return row ? { ...correctSalaryOutcome(JSON.parse(row.body), job), observedAt: row.updated_at } : null;
+  const accounts = account ? [{platform:job.platform,account}] : [];
+  return latestSearchObservations(db, [job], accounts).get(JSON.stringify([job.platform, job.id])) ?? null;
 }
 
 export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources = {}) {
-  const available = db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
-  const reports = available ? db.prepare(`
+  const reports = hasReports(db) ? db.prepare(`
     SELECT kind, body, updated_at FROM round_reports WHERE local_day = ? ORDER BY updated_at, rowid
   `).all(day) : [];
   const { search, targets, searchRounds, applyRounds } = mergeReports(reports, currentJobs(db, sources));
@@ -222,9 +251,8 @@ export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources
 // Preserve each day's observations, with the obsolete salary judgment corrected
 // in the displayed report using the stored salary range and current preference.
 export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory = false) {
-  const available = db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
-  const reports = available ? db.prepare(`
-    SELECT kind, body, local_day, updated_at FROM round_reports ORDER BY local_day, updated_at, rowid
+  const reports = hasReports(db) ? db.prepare(`
+    SELECT rowid, kind, body, local_day, updated_at FROM round_reports ORDER BY local_day, updated_at, rowid
   `).all() : [];
   const active = new Map(accounts.map(a => [a.platform,a.account]));
   const allActions = sources.actions ?? listActions(db, null, null, []);
@@ -265,8 +293,9 @@ export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory 
   }
   const search = [];
   const apply = [];
+  const latestSearch = new Map();
   for (const [date, rows] of [...days.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const merged = mergeReports(rows, jobs, inScope);
+    const merged = mergeReports(rows, jobs, inScope, latestSearch);
     for (const group of merged.search) {
       for (const row of group.rows) search.push({ date, platform: group.platform, ...row });
     }
@@ -275,5 +304,5 @@ export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory 
   }
   // Only a mixed-account dashboard needs both views.
   if (includeHistory && mixed) return { search, apply, current:dailyJobDetails(db,sources,accounts) };
-  return { search, apply };
+  return { search, apply, latestSearch };
 }

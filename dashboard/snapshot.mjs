@@ -61,7 +61,7 @@ function summarizePlatforms(jobs, records, events, latest) {
   return summary;
 }
 
-export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
+export function jobCard({ job, tracked, inScope, newMatched, newEligible, check }) {
   const matchAssessment = savedMatchAssessment(job);
   const match = matchAssessment?.status === 'review' ? 'review' : job.matchStale ? null : job.match?.level ?? null;
   return {
@@ -77,8 +77,9 @@ export function jobCard({ job, tracked, inScope, newMatched, newEligible }) {
     status: job.screen.status, reasons: job.screen.reasons,
     exclusionCategory: job.screen.status === 'excluded' ? exclusionCategory(job.screen.reasons[0])
       : match === 'low' ? exclusionCategory(job.match.reason, job.match.role) : null,
-    reviewCategories: reviewCategories({ assessment: job.screen, screenReasons: job.screen.reasons }), distanceKm: job.screen.distanceKm,
-    reviewAllowed: Boolean(job.applicationCheck?.reviewAllowed),
+    reviewCategories: check?.decision.reviewCategories ?? reviewCategories({ assessment:job.screen, screenReasons:job.screen.reasons }),
+    reviewAllowed: check?.decision.reviewAllowed ?? Boolean(job.applicationCheck?.reviewAllowed),
+    distanceKm: job.screen.distanceKm,
     firstSeen: job.firstSeen, lastSeen: job.lastSeen,
     matchReason: proof(matchAssessment?.reason),
     matchAt: job.matchStale ? null : job.match?.assessedAt ?? null,
@@ -250,8 +251,8 @@ function buildSnapshot(db) {
   }
   const workplaceJobs = selection.map(row => {
     const id = jobKey(row.job.platform, row.job.id);
-    const { state, row: entry } = lifecycle.get(id);
-    return { ...jobCard(row), places: workplacePlaces(row.job), lifecycle:{...state,reason:proof(state.reason)},
+    const { state, row: entry, check } = lifecycle.get(id);
+    return { ...jobCard({ ...row, check }), places: workplacePlaces(row.job), lifecycle:{...state,reason:proof(state.reason)},
       recordKey:entry ? recordKey(entry) : null,
       applicationState: entry?.applied ? 'applied' : entry?.resumeSent ? 'resumeSent' : entry?.contacted ? 'contactOnly' : null,
       searchHistory: [], applicationHistory: [] };

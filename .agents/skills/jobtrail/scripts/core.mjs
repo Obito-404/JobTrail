@@ -68,6 +68,7 @@ export function openStore(DatabaseSync, directory, write = false) {
           PRIMARY KEY (kind, round_id)
         );
         CREATE INDEX IF NOT EXISTS round_reports_day ON round_reports (local_day, kind, updated_at);
+        CREATE INDEX IF NOT EXISTS round_reports_latest ON round_reports (kind, updated_at);
       `);
     }
     return db;

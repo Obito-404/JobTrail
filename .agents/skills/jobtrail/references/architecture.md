@@ -1,26 +1,29 @@
 # JobTrail 执行架构
 
-看板与 Skill 共用本机数据目录、求职规则和 SQLite。用户配置与定时执行分离。默认不开启计划、外发或系统登录启动。
+看板与 Skill 共用本机 SQLite、偏好和岗位判断规则。机会池的「可投递」表示岗位符合当前条件。实际外发还要看本次指令、账号授权和页面状态。默认不启用计划、外发或系统登录启动。
 
 ```mermaid
 flowchart TD
-    A[Vue 看板] --> B[计划与单条确认]
-    C[Skill 对话] --> B
-    B --> S[(SQLite)]
-    S --> D[独立工作进程]
-    D --> Q[到点任务与补查队列]
-    Q --> P[平台适配器]
-    P --> F{有变化或需深入核对}
-    F -->|无需深入核对| R[保存同步回执]
-    F -->|需要处理| M[Codex 读取 JobTrail]
-    M --> W[岗位筛选、消息和面试处理]
-    W -->|半自动| B
-    W -->|允许外发| V[核对账号、额度和目标]
-    V --> X[登记动作、执行、核实回执]
-    X --> R
-    R --> S
-    S --> A
+    A[用户对话] -->|明确指定目标与动作| B[本轮授权 selected]
+    A -->|主动找岗| C[读取手动搜岗偏好]
+    C -->|只筛选或直投暂停| D[列出候选及原因]
+    C -->|授权账号普通直投| M[严格校验 standing]
+    F[看板计划] -->|到点或单条确认| G[核对运行 ID 与范围]
+    G -->|只看机会| D
+    G -->|半自动采集| H[待用户逐条确认]
+    G -->|本轮允许发送| M
+    K[独立宿主任务] -->|send 与账号持续授权均有效| M
+    B --> N{核对对象、条件、历史和额度}
+    M --> N
+    N -->|不满足| D
+    N -->|允许| O[reserve 登记动作]
+    O -->|本次可执行| P[clickReserved 复查并执行一次]
+    P --> Q[finish 记录回执或待核实]
+    Q --> R[(SQLite)]
+    R --> S[看板与 Skill 查询]
 ```
+
+本轮指令优先于[手动搜岗偏好](application.md#手动搜岗后的投递方式)。[看板计划与独立宿主任务](schedule.md)各自核对授权。单条确认只允许指定动作与原文，也要走严格校验。
 
 ## 代码分工
 
@@ -28,6 +31,8 @@ flowchart TD
 |---|---|
 | `dashboard/` | Vue 视图与受同源限制的本机接口。启用后唤起工作进程，定期检查其状态。 |
 | `scripts/jobs.mjs` | Skill 命令行入口，校验参数及本轮操作范围。 |
+| `scripts/profile.mjs` | 统一读取偏好、已授权账号和手动直投暂停原因，供看板、命令行和执行时使用。 |
+| `scripts/listings.mjs`、`review-reasons.mjs`、`lifecycle.mjs` | `currentApplicationCheck` 为机会池和手动直投判断岗位详情、简历匹配、最新评估及缺项。`buildLifecycle` 为看板和命令行生成相同的机会分组。 |
 | `scripts/scheduler/plan.mjs`、`clock.mjs` | 校验配置、绑定当前账号、按本机时区计算执行时间。 |
 | `scripts/access/intervals.mjs`、`browser.mjs` | 共用的秒数配置、下一次允许操作的时间、浏览器导航、发送前等待与限制识别。 |
 | `scripts/scheduler/limits.mjs` | 在 SQLite 事务中核对并更新访问计数和平台暂停状态。额外检查定时任务的访问窗口与每轮额度。 |
@@ -35,7 +40,7 @@ flowchart TD
 | `scripts/setup.mjs`、`scripts/os/` | Windows 和 macOS 共用的环境初始化、工具定位、数据目录和登录启动设置。 |
 | `scripts/scheduler/worker.mjs`、`launcher.mjs` | 进程互斥、心跳、暂停退出和可选的系统登录恢复。 |
 | `scripts/scheduler/queue.mjs`、`runner.mjs` | 领取、合并、限时、汇总和重试。 |
-| `scripts/scheduler/authorization.mjs`、`actions.mjs` | 本轮授权、每日上限、动作去重和实际结果。 |
+| `scripts/scheduler/authorization.mjs`、`scripts/actions.mjs` | 核对运行授权和每日上限，登记、去重并在点击前复查动作，记录实际结果。 |
 | `scripts/platforms/` | 四个平台的页面特征、统一读取接口和增量检查。 |
 | `scripts/workflows/` | 采集、增量比较、待确认建议和历史效果排序。 |
 | `scripts/store.mjs`、`core.mjs` | 原有 SQLite 表、事务和跨模块公共接口。 |
@@ -50,10 +55,7 @@ flowchart TD
 - 按 `detailIds` 调用 `collectCandidateDetail(page,db,{platform,account,id,runId})`。BOSS 列表若使用特殊字体，薪资以详情页可核实的数值为准。AI 负责条件语义、项目匹配和拟写回复。
 - `compareApplications(page,db,{platform,account,runId})` 只核对当前投递记录页。结果中 `filter` 是当前筛选，`observed` 是页内条数，`total` 是网站提供的累计数。`rows[].local` 依次区分已记录、待核实、未记录。每次翻页都重新读取，不能将累计数与可见行数的差额补成记录。合并前逐条复核 `proposed` 的公司、岗位、日期和成功凭据。遇到未知页面或不完整数据，保留缺口。
 
-手动与自动外发共用 `reserve → clickReserved → finish`，仅在本次 `proceed:true` 后执行一次。发送前在事务中复查账号、授权、条件和发送额度，写入尝试时间再点击。结果不明确时保留待核实，不能自动重发。同步回执与动作回执分别核对。
-
-- 手动一次性 `selected` 且没有运行 ID 时，[现场核对](application.md#手动现场核对)由助手判断页面。`workflows/selected.mjs` 按 `manual` 复核控件、岗位、标题及最新气泡。猎聘岗位页「聊一聊」可能直接发出平台默认招呼，必须先登记开聊，占用发送额度。猎聘和 BOSS 的默认招呼均需用户明确授权，点击后只核实回执。
-- 持续授权及所有调度任务（含半自动单条确认）只能走严格路径。已选原会话须有末条原生编号与方向，BOSS 首次开聊须有唯一可见招呼原文。无法核实时保留草稿。环境运行 ID 与显式 ID 必须一致。
+按[发送前核对](application.md#发送前核对)执行 `reserve → clickReserved → finish`。程序在事务内复查授权、账号、目标、条件和额度，写入尝试时间再点击。仅手动单次明确授权且无运行 ID 时，`workflows/selected.mjs` 接收[现场核对](application.md#手动现场核对)依据。定时任务的环境运行 ID 与显式 ID 必须一致。同步回执与动作回执分别核对，结果不明不重发。
 
 ## 调度与恢复
 

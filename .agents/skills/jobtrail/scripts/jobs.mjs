@@ -13,7 +13,7 @@ import { resolveRunId } from './scheduler/state.mjs';
 import { readActivity, recordActivity, reportStep } from './scheduler/activity.mjs';
 import { pendingReviews, saveReview } from './workflows/review.mjs';
 import {
-  choice, finishAction, historyKinds, listActions, listHistory, listJobs, listMessages, listPipeline, listProgress,
+  choice, finishAction, historyKinds, listActions, listHistory, listMessages, listPipeline, listProgress,
   openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, saveGrant, saveManualApply,
   saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
 } from './store.mjs';
@@ -22,7 +22,7 @@ import { saveFavorite, saveMatches } from './listings.mjs';
 import { saveThreadSettings } from './followups.mjs';
 import { repairPlan, recordSync } from './repair.mjs';
 import { insights, previewSelection } from './insights.mjs';
-import { listOpportunities } from './lifecycle.mjs';
+import { listCurrentJobs, listOpportunities } from './lifecycle.mjs';
 import { searchReport } from './search-report.mjs';
 import { saveSearchBatch } from './search-batch.mjs';
 import { applyReport } from './apply-report.mjs';
@@ -219,8 +219,10 @@ async function main() {
         db?.exec('BEGIN');
         return applyReport(db, input);
       }
-      case 'favorites': return listJobs(db, platform, input, values.job ?? []).filter(job => job.favoriteAt)
-        .sort((a,b) => b.favoriteAt.localeCompare(a.favoriteAt));
+      case 'favorites':
+      case 'jobs':
+        db?.exec('BEGIN');
+        return listCurrentJobs(db, platform, input, values.job ?? [], command === 'favorites');
       case 'favorite-save': return saveFavorite(db, input);
       case 'resume-text': {
         if (input.file !== undefined) {
@@ -283,7 +285,6 @@ async function main() {
       case 'account-save': return saveActiveAccount(db, input);
       case 'jobs-save': return saveJobs(db, input);
       case 'search-batch': return saveSearchBatch(db, input,runId);
-      case 'jobs': return listJobs(db, platform, input, values.job ?? []);
       case 'opportunities': {
         if (context && (context.run.reviewId || !context.scope.tasks.includes('jobs') || !context.scope.platforms.length || input.override ||
             selected.some(id => !context.scope.platforms.includes(id)))) throw new Error('请按本轮找岗范围读取机会池');

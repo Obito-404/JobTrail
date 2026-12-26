@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   openStore, saveActiveAccount, savePreferences, saveResume, saveJobs, saveMatches, saveGrant,
-  reserveAction, listActions, finishAction, setting, transaction, validateDispatch,
+  reserveAction, listActions, finishAction, readProfile, setting, transaction, validateDispatch,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { manualApplyGrant, saveManualApply } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { saveRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
 import { clickReserved } from '../.agents/skills/jobtrail/scripts/workflows/browser.mjs';
+import { readDashboardProfile, saveDashboardProfile } from '../dashboard/profile-service.mjs';
 
 const account = { platform:'zhaopin', account:'demo' };
 const url = 'https://www.zhaopin.com/jobdetail/abc.htm';
@@ -59,6 +60,47 @@ test('手动搜岗直接投递独立于持续代投，未启用时不能回退�
   assert.throws(() => reserveAction(db, ordinary), /持续投递授权/);
   saveActiveAccount(db, { ...account, account:'other', evidence:'换号' });
   assert.throws(() => reserveAction(db, { ...request, account:'other' }), /直接投递授权/);
+});
+
+test('直投缺少基础偏好时看板和档案保留账号授权并说明暂停原因，补齐只恢复原账号', t => {
+  const {db,dir,match,request} = fixture(t);
+  const update = preferences => saveDashboardProfile(dir, { preferences, versions:readDashboardProfile(dir).versions });
+  const grant = () => manualApplyGrant(db, account.platform, account.account);
+  const scope = { roles:['工程师'], locations:['上海'] };
+  const direct = saveManualApply(db, 'direct');
+  const revision = grant().revision;
+  match('high');
+  for (const [changes, pausedReason] of [
+    [{ locations:[] }, '缺少工作地点'],
+    [{ roles:[], locations:[] }, '缺少求职方向和工作地点'],
+    [{ locations:scope.locations }, '缺少求职方向'],
+  ]) {
+    const view = update(changes);
+    assert.equal(view.manualApplyPausedReason, pausedReason);
+    assert.equal(view.manualApplyAccounts[0].authorized, true);
+    assert.deepEqual(readProfile(db, scope, {brief:true}).manualApply, { ...direct, pausedReason });
+    assert.equal(grant(), null);
+    assert.throws(() => reserveAction(db, { ...request, override:scope }), new RegExp('直投暂停，' + pausedReason));
+  }
+  saveActiveAccount(db, { platform:'boss', account:'new', evidence:'新增账号' });
+  const restored = update({ roles:scope.roles, platforms:[account.platform,'boss'] });
+  assert.equal(restored.manualApplyPausedReason, null);
+  assert.equal(restored.manualApplyAccounts.find(a => a.platform === 'boss').authorized, false);
+  assert.deepEqual(readProfile(db).manualApply, direct);
+  assert.equal(grant().revision, revision);
+  assert.equal(manualApplyGrant(db, 'boss', 'new'), null);
+  const hidden = update({platforms:['boss']});
+  assert.equal(hidden.manualApplyAccounts.find(a => a.platform === account.platform).authorized, true);
+  assert.deepEqual(readProfile(db).manualApply.platforms, []);
+  assert.equal(grant(), null);
+  update({platforms:[account.platform]});
+  assert.equal(grant().revision, revision);
+  for (const mode of ['ask','skip']) {
+    const off = update({ manualApply:mode, roles:[] });
+    assert.equal(off.manualApplyPausedReason, null);
+    assert.deepEqual(readProfile(db).manualApply, {mode,platforms:[]});
+    assert.equal(grant(), null);
+  }
 });
 
 test('手动搜岗直接投递禁止混用手动单条确认、运行 ID、伪造版本或其他发送动作', t => {
@@ -187,7 +229,7 @@ test('直接投递使用严格点击入口，额外同意、手动核对、重�
 });
 
 test('临近派发时重新核对授权版本、岗位匹配和偏好，撤销后重新授权不会复活旧登记', async t => {
-  for (const change of ['revoke','renew','job','filter']) {
+  for (const change of ['revoke','renew','job','filter','pause']) {
     const {db,match,request,job,action} = fixture(t);
     saveManualApply(db, 'direct');
     saveGrant(db, { ...account, kind:'apply', enabled:true });
@@ -195,6 +237,7 @@ test('临近派发时重新核对授权版本、岗位匹配和偏好，撤销�
     const {id} = reserveAction(db, request);
     if (change === 'job') saveJobs(db, [{ ...job, description:'职责已变化' }]);
     else if (change === 'filter') savePreferences(db, { monthlyMinCny:18000 });
+    else if (change === 'pause') savePreferences(db, { locations:[] });
     else {
       saveManualApply(db, 'skip');
       if (change === 'renew') saveManualApply(db, 'direct');

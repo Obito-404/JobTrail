@@ -2,9 +2,9 @@
 
 ## 手动搜岗后
 
-看板「求职偏好」与 `profile --brief` 共用本地数据库。回报偏好时同时说明 `manualApply.mode` 和已授权的平台 `manualApply.platforms`。仅在用户明确要求长期改变手动搜岗后的行为时用 `manual-apply-save`。启用直投前说明将覆盖当前已核实账号和已选平台的交集。仅更改筛选条件不授予新账号权限。没有本次授权的账号继续只列候选。
+看板「偏好」与 `profile --brief` 共用本地档案。向用户说明[搜岗后的投递方式](application.md#手动搜岗后的投递方式)、已授权平台 `manualApply.platforms`，以及存在的 `manualApply.pausedReason`。缺少求职方向或工作地点时，直投会暂停，补齐后原授权可恢复。
 
-「条件不明确时投递」决定哪些岗位能纳入范围，「手动搜岗后」决定是否直接提交。前者不能代替后者。用户本轮指定例外时，不写回长期偏好。详见[手动搜岗后的投递方式](application.md#手动搜岗后的投递方式)。
+「条件不明确时投递」控制允许缺少哪些信息，「手动搜岗后」控制是否提交。明确要求长期修改后才用 [manual-apply-save](commands.md)。开启前说明将授权已选平台的当前已核实账号。取消勾选平台后，直投范围随之缩小。重新勾选时，原账号仍有授权即可恢复，新账号需单独授权。
 
 ## 准备简历
 
@@ -35,9 +35,9 @@
 
 以[本地看板](dashboard.md#本地看板)启动后返回的实际网址为准。「我的简历」使用 `#resume`，兼容旧链接 `#profile`。直接在简历上输入，使用工具栏调整段落样式、列表、分页和排版。手机上默认适应屏幕，可在「排版」中切换为 A4 纸张宽度。通过「匹配要点」编辑求职助手使用的事实。支持导入 UTF-8 文本、Markdown 和可提取文字的 PDF，导入后需核对正文。导出 PDF 会按当前草稿生成 A4 文件，不含匹配要点，不会保存版本或替换附件。保存时先确认，正文与段落格式、主题色、字号、行距一起保存在本地版本中。可以从「历史版本」恢复旧版，或从「更多简历操作」下载保留的原件。
 
-「求职偏好」使用 `#preferences`，默认展示整体偏好，点击任一分组的「修改」可直接编辑该组，也可使用 `#preferences-edit`。住址通过「找岗位 → 地图」修改。只有本机服务支持读取和保存，离线 HTML 不包含档案。两页各自保存，临时切换页面保留编辑中的草稿，刷新或关闭后会丢失未保存的内容。网页和聊天修改不同的偏好字段会合并，同时修改同一字段时先提示冲突。
+「求职偏好」使用 `#preferences`，默认展示整体偏好，点分组的「修改」编辑该组，也可使用 `#preferences-edit`。住址通过「机会池 → 地图」修改。只有本机服务支持读取和保存，离线 HTML 不包含档案。两页各自保存，切换页面保留草稿，刷新或关闭后会丢失未保存的内容。网页和聊天修改不同的偏好字段会合并，同时修改同一字段时先提示冲突。
 
-本地改动不会同步改写招聘网站简历或原始附件。档案中 `fileOutdated: true` 表示网页修改过正文，旧原件仅供下载核对。要用附件投递，先让用户提供对应新版文件，按流程核对后再归档。使用招聘平台在线简历时仍要核对实际版本。网页修改偏好不会新增、扩大或撤销授权。
+本地改动不会同步改写招聘网站简历或原始附件。档案中 `fileOutdated: true` 表示网页修改过正文，旧原件仅供下载核对。要用附件投递，先让用户提供对应新版文件，按流程核对后再归档。使用招聘平台在线简历时仍要核对实际版本。
 
 示例偏好为 `{"locations":["东莞"],"roles":["AI 应用实施","运维"],"monthlyMinCny":10000,"monthlyMaxCny":20000,"schedule":{"accepted":["double_weekend","five_and_half"],"preferred":"double_weekend"},"platforms":["51job"],"required":[],"preferred":[]}`。地点写统一城市名，也可以填写「远程」或「不限」。其他必须和优先条件放 `required` 和 `preferred`，由当前模型核对。
 
@@ -49,7 +49,11 @@
 
 `companySize` 支持多选公司规模，例如 `{"mode":"require","bands":["20-99","100-499"]}`。可选值为 `0-20`、`20-99`、`100-499`、`500-999`、`1000-9999` 和 `10000+`。`mode` 取 `prefer`、`require` 或 `any`，对应优先、必须和明确不限。未设置用 `null`。硬筛要求平台标注区间完整落在所选范围的并集内，相邻区间合并。部分重叠或人数未披露时标记待核实。原有的 `minEmployees`、`maxEmployees` 自定义范围仍可读取，例如 `{"mode":"prefer","minEmployees":100,"maxEmployees":500}`。行业、公司性质和是否接受外包等可用现有的 `required` 与 `preferred`。
 
-`allowReviewCategories` 是允许投递的待核实条件列表，例如 `{"allowReviewCategories":["作息","公司条件"]}`。可选作息、公司条件、学历、薪资、地点与距离、岗位匹配、其他，未选用空列表。全部未知分类被选中时 `reviewAllowed` 为真，仍保持待核实状态及原因。`search-batch` 的 `check` 返回列表初筛的分类和允许情况，`jobs` 的 `screen.applicationAllowed` 表示当前硬筛允许，`applicationCheck` 结合已存简历匹配。`search-report` 的 `reviewAllowed` 和各平台 `reviewAllowedIds` 汇报本轮允许待核实投递的实际岗位。`reserve` 核对当前硬条件、已存匹配和本轮记录，确认允许后记 `acceptedReviewCategories`，投递状态待确认需实际核实。旧持续代投授权未记录此字段时采用当前偏好，明确授权范围仍共同检查。`prefs-preview` 的 `reviewAllowed`、`reviewAllowedUntracked` 表示初筛待核实岗位中条件允许的数量和未跟踪子集。可在网页 `#preferences-overview` 预览整体偏好，`#jobs` 的待核实列表可切换允许投递与仍需核实。
+`allowReviewCategories` 记录允许待核实的条件，例如 `{"allowReviewCategories":["作息","公司条件"]}`。可选作息、公司条件、学历、薪资、地点与距离、岗位匹配、其他。空列表表示全部先核实。所有缺项都获准时 `reviewAllowed` 为真，仍保留待核实状态和原因。投递状态不明始终先查回执。
+
+- 初筛看 `search-batch` 的 `check` 和 `jobs` 的 `screen.applicationAllowed`。`applicationCheck` 还结合已存简历匹配。`prefs-preview` 的 `reviewAllowed` 和 `reviewAllowedUntracked` 是允许缺项的数量和其中未跟踪的数量。
+- 本轮 `search-report` 用 `reviewAllowed` 和各平台 `reviewAllowedIds` 汇报允许缺项的岗位。「全部岗位 → 待核实」可按「允许投递」「仍需核实」筛选。
+- [机会池](search.md#本地机会池)和 `reserve` 按当前条件、已存匹配和最新有效评估核对缺项。登记时用 `acceptedReviewCategories` 记录获准类别。旧持续代投授权未记录允许类别时沿用当前偏好，已授权范围仍须一并满足。
 
 简历示例为 `{"label":"AI 应用实施 v1","content":"项目经历\n负责内部知识库的 Linux 部署与上线试用。","facts":["负责内部知识库的 Linux 部署"]}`。`content` 保存用户确认的简历正文，`facts` 保存用于匹配和写文案的已确认事实。上传文件时可同时传 `file`，原件会归档到 `resumes/`。确认正文后再保存。PDF 和在线简历都写入可编辑的正文，名称按求职方向或版本填写。联系方式保留于原件或平台资料，登录凭据留在浏览器。
 

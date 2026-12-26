@@ -14,26 +14,41 @@ export function activeAccounts(db) {
   return setting(db, 'activeAccounts', []);
 }
 
+function selectedAccounts(db, prefs) {
+  return activeAccounts(db).filter(a => prefs.platforms.includes(a.platform))
+    .map(({platform, account}) => ({platform, account}));
+}
+
+export const manualApplyRequiredFields = { roles:'求职方向', locations:'工作地点' };
+
+function manualApplyPauseReason(prefs) {
+  const missing = Object.keys(manualApplyRequiredFields).filter(key => !prefs[key].length).map(key => manualApplyRequiredFields[key]);
+  return missing.length ? '缺少' + missing.join('和') : null;
+}
+
 // This opt-in is for searches the user starts in chat. A plan or a host
 // task has its own grants, and changing search filters never adds accounts.
-export function manualApplyStatus(db, prefs = effectivePrefs(db)) {
+function manualApplyPolicy(db, prefs) {
   const saved = setting(db, 'manualApply', null);
   const mode = saved?.mode ?? 'ask';
-  const accounts = activeAccounts(db).filter(a => prefs.platforms.includes(a.platform));
-  const platforms = mode === 'direct' ? accounts.filter(a => saved.accounts.some(
+  if (mode !== 'direct') return { mode, accounts:[] };
+  const accounts = selectedAccounts(db, prefs).filter(a => saved.accounts.some(
     item => item.platform === a.platform && item.account === a.account
-  )).map(a => a.platform) : [];
-  return { mode, platforms };
+  ));
+  return { mode, accounts, revision:saved.revision, pausedReason:manualApplyPauseReason(prefs) };
+}
+
+export function manualApplyStatus(db, prefs = effectivePrefs(db)) {
+  const { mode, accounts, pausedReason } = manualApplyPolicy(db, prefs);
+  const platforms = accounts.map(a => a.platform);
+  return pausedReason ? { mode, platforms, pausedReason } : { mode, platforms };
 }
 
 export function manualApplyGrant(db, platform, account) {
   const scope = effectivePrefs(db);
-  const saved = setting(db, 'manualApply', null);
-  if (saved?.mode !== 'direct' || !scope.locations.length || !scope.roles.length ||
-      !scope.platforms.includes(platform) ||
-      !activeAccounts(db).some(a => a.platform === platform && a.account === account) ||
-      !saved.accounts.some(a => a.platform === platform && a.account === account)) return null;
-  return { scope, maxPerDay:null, revision:saved.revision };
+  const { accounts, pausedReason, revision } = manualApplyPolicy(db, scope);
+  if (pausedReason || !accounts.some(a => a.platform === platform && a.account === account)) return null;
+  return { scope, maxPerDay:null, revision };
 }
 
 export function saveManualApply(db, mode) {
@@ -44,12 +59,10 @@ export function saveManualApply(db, mode) {
 export function writeManualApply(db, mode) {
   choice(mode, ['ask','skip','direct'], '手动搜岗后的投递方式');
   const prefs = effectivePrefs(db);
-  const accounts = [];
+  const accounts = mode === 'direct' ? selectedAccounts(db, prefs) : [];
   if (mode === 'direct') {
-    if (!prefs.roles.length || !prefs.locations.length) throw new Error('请先设置求职方向和工作地点');
-    for (const {platform, account} of activeAccounts(db)) {
-      if (prefs.platforms.includes(platform)) accounts.push({platform, account});
-    }
+    const pausedReason = manualApplyPauseReason(prefs);
+    if (pausedReason) throw new Error(pausedReason + '，请补全后再开启直接投递');
     if (!accounts.length) throw new Error('请先核实至少一个已选求职平台的账号');
   }
   saveSetting(db, 'manualApply', { mode, accounts, revision:randomUUID() });

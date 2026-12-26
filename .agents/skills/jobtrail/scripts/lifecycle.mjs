@@ -1,9 +1,8 @@
-import { currentAssessment, listJobs, savedMatchAssessment } from './listings.mjs';
+import { currentApplicationCheck, listJobs } from './listings.mjs';
 import { effectivePrefs, activeAccounts, currentResumeRow } from './profile.mjs';
 import { listPipeline } from './progress.mjs';
 import { listActions } from './history.mjs';
-import { dailyJobDetails } from './round-reports.mjs';
-import { applicationDecision } from './review-reasons.mjs';
+import { dailyJobDetails, latestSearchObservations } from './round-reports.mjs';
 import { interviewEnded, interviewLabels } from './interviews.mjs';
 import { publicJobUrl } from './job-links.mjs';
 
@@ -37,10 +36,7 @@ export function recordLifecycle(row, pending = false) {
   return step('records', 'unknown', '进展待查');
 }
 
-function opportunity(job, row, search, application, prefs, resumeId) {
-  const saved = savedMatchAssessment(job);
-  const model = currentAssessment(job, search, prefs, resumeId);
-  const decision = applicationDecision(job.screen, model, prefs);
+function opportunity(job, row, application, prefs, { decision, ready, already }) {
   if (job.availability?.status === 'closed') return step('ended', 'closed', '岗位下架');
   if (job.screen.companyMode === 'blocked') return step('ended', 'blocked', '已跳过公司');
   if (decision.status === 'excluded') return { ...step('ended', 'excluded', '条件不符'), reason:decision.reason };
@@ -50,15 +46,37 @@ function opportunity(job, row, search, application, prefs, resumeId) {
   if (row?.contacted || row?.lastInboundAt || row?.hasConversation || application?.status === 'contactOnly') {
     return step('jobs', 'chat', row?.needsReply ? 'HR 来信待回复' : '已开聊，简历待确认');
   }
-  if (row || application?.status === 'already' || search?.assessment.status === 'already' ||
+  if (row || application?.status === 'already' || already ||
       /继续聊|沟通中|继续沟通/.test(job.availability?.evidence ?? '')) {
     return step('jobs', 'verify', '先核对历史记录');
   }
-  const matched = saved?.status === 'matched' && model?.status === 'matched' && !!job.description;
-  if (matched && decision.allowed && prefs.platforms.includes(job.platform)) {
+  if (ready && prefs.platforms.includes(job.platform)) {
     return step('jobs', 'ready', '可投递');
   }
   return step('jobs', 'assess', job.matchStale ? '重新评估' : '待评估');
+}
+
+// An "already" observation takes precedence in all read views. Only the
+// action workflow can resolve it with fresh proof that a resume was not sent.
+function listingCheck(job, search, prefs, resumeId) {
+  const check = currentApplicationCheck(job, search, prefs, resumeId);
+  if (!check.already || check.decision.status === 'excluded') return check;
+  const decision = { ...check.decision, status:'already', reason:search.assessment.reason, allowed:false, reviewAllowed:false };
+  return { ...check, decision, ready:false };
+}
+
+export function listCurrentJobs(db, platform, override, ids, favorites = false) {
+  let jobs = listJobs(db, platform, override, ids);
+  if (favorites) jobs = jobs.filter(job => job.favoriteAt).sort((a,b) => b.favoriteAt.localeCompare(a.favoriteAt));
+  if (!jobs.length) return jobs;
+  const prefs = effectivePrefs(db, override);
+  const resumeId = currentResumeRow(db)?.id;
+  const latest = latestSearchObservations(db, jobs, activeAccounts(db));
+  return jobs.map(job => {
+    const search = latest.get(jobKey(job.platform, job.id));
+    if (!search) return job;
+    return { ...job, applicationCheck:listingCheck(job, search, prefs, resumeId).decision };
+  });
 }
 
 // Use native job IDs. Company names can be abbreviated or absent in old receipts.
@@ -83,7 +101,6 @@ export function buildLifecycle({ jobs, pipeline, actions, resumeId }, details, p
     const previous = byJob.get(key);
     if (!previous || row.account === current.get(row.platform)) byJob.set(key, row);
   }
-  const searches = new Map(details.search.map(row => [jobKey(row.platform, row.id), row]));
   const applications = new Map(details.apply.map(row => [jobKey(row.platform, row.id), row]));
   const byListing = new Map();
   for (const job of jobs) {
@@ -97,8 +114,15 @@ export function buildLifecycle({ jobs, pipeline, actions, resumeId }, details, p
     if (!state && ['applied', 'resumeSent'].includes(application?.status)) {
       state = step('records', 'unknown', '进展待查');
     }
-    state ??= opportunity(job, row, searches.get(key), application, prefs, resumeId);
-    byListing.set(key, { state, row });
+    const search = details.latestSearch.get(key);
+    const check = state ? null : listingCheck(job, search, prefs, resumeId);
+    state ??= opportunity(job, row, application, prefs, check);
+    if (state.group === 'jobs') {
+      state.assessment = check.decision.status;
+      if (check.already) state.reason = search.assessment.reason;
+      else if (check.model?.status === 'review') state.reason = check.model.reason;
+    }
+    byListing.set(key, { state, row, check });
     if (row) byRecord.set(row, state);
   }
   return { byListing, byRecord };
@@ -122,13 +146,13 @@ export function listOpportunities(db, platforms, input = {}) {
   const rows = [];
   for (const job of jobs) {
     if (!selected.includes(job.platform)) continue;
-    const { state } = byListing.get(jobKey(job.platform, job.id));
+    const { state, check } = byListing.get(jobKey(job.platform, job.id));
     if (state.group !== 'jobs') continue;
     counts[state.phase]++;
     if (phase && state.phase !== phase) continue;
     rows.push({ platform:job.platform, id:job.id, company:job.company, title:job.title,
       url:publicJobUrl(job.url,job.platform,job.id), phase:state.phase, label:state.label,
-      hasDetail:!!job.description, reviewCategories:job.applicationCheck.reviewCategories });
+      hasDetail:check.hasDetail, reviewCategories:check.decision.reviewCategories });
   }
   rows.sort((a,b) => order.indexOf(a.phase) - order.indexOf(b.phase) || Number(!!b.url) - Number(!!a.url));
   return { counts, total:rows.length, rows:rows.slice(offset, offset + limit) };

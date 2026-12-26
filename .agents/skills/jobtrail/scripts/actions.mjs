@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
-import { assertActiveAccount, currentResumeRow, effectivePrefs, manualApplyGrant } from './profile.mjs';
-import { companyRule, currentAssessment, listJobs, screen } from './listings.mjs';
+import { assertActiveAccount, currentResumeRow, effectivePrefs, manualApplyGrant, manualApplyStatus } from './profile.mjs';
+import { companyRule, currentApplicationCheck, listJobs, screen } from './listings.mjs';
 import { locationContext } from './locations.mjs';
 import { threadSettings } from './followups.mjs';
 import { listMessages } from './messages.mjs';
@@ -21,22 +21,22 @@ import { actionType, recordActivity } from './scheduler/activity.mjs';
 function checkTarget(db, job, override, account) {
   const preferences = effectivePrefs(db, override);
   const context = locationContext(db);
-  const fit = screen(job, preferences, undefined, context);
+  const current = listJobs(db, job.platform, override, [job.id])[0];
+  const fit = current.screen;
   if (job.availability?.status === 'closed') throw new Error('岗位已下架');
   if (fit.interviewExcluded) throw new Error('按已登记的面试进展跳过该公司');
   if (companyRule(job, effectivePrefs(db))?.mode === 'blocked' || fit.companyMode === 'blocked') {
     throw new Error('公司已列入黑名单');
   }
-  const current = listJobs(db, job.platform, override, [job.id])[0];
   const observation = latestSearchObservation(db, current, account);
-  const model = currentAssessment(current, observation, preferences, currentResumeRow(db)?.id);
-  const decision = applicationDecision(fit, model, preferences);
+  const check = currentApplicationCheck(current, observation, preferences, currentResumeRow(db)?.id);
+  const { decision } = check;
   if (decision.status === 'excluded') throw new Error('岗位不符合求职条件：' + (decision.reason || fit.reasons.join('、')));
   if (!decision.allowed) {
     const remaining = decision.reviewCategories.filter(label => !preferences.allowReviewCategories.includes(label) || label === '投递状态');
     throw new Error('仍需核实：' + remaining.join('、'));
   }
-  return { preferences, context, model, decision, current, observation };
+  return { preferences, context, current, ...check };
 }
 
 function previousAction(db, action) {
@@ -75,6 +75,10 @@ function directApplyGrant(db, input, action, runId, dispatchId) {
   }
   const grant = manualApplyGrant(db, action.platform, action.account);
   if (!grant?.revision || (dispatchId && grant.revision !== input.manualApplyRevision)) {
+    const status = manualApplyStatus(db);
+    if (status.pausedReason && status.platforms.includes(action.platform)) {
+      throw new Error('该账号的直接投递授权仍有效，直投暂停，' + status.pausedReason);
+    }
     throw new Error('该账号的手动搜岗直接投递授权缺失或已变化');
   }
   return grant;
@@ -228,16 +232,14 @@ function prepareAction(db, input, runId, dispatchId) {
     const row = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?').get(action.platform, action.target);
     if (!row) throw new Error('先保存平台上确认的岗位详情');
     action.job = JSON.parse(row.body);
-    const { preferences, context, model, decision, current, observation } = checkTarget(db, action.job, input.override, action.account);
+    const { preferences, context, model, decision, current, already, hasDetail, ready } =
+      checkTarget(db, action.job, input.override, action.account);
     if (manualGrant) {
-      if (observation?.assessment.status === 'already' && !action.unsentEvidence) {
+      if (already && !action.unsentEvidence) {
         throw new Error('搜索记录显示已处理，请先核对简历发送记录');
       }
-      requiredString(current.description, '岗位正文');
-      if (current.matchStale || !['high', 'medium'].includes(current.match?.level) ||
-          !(model?.status === 'matched' || (model?.status === 'review' && decision.reviewAllowed))) {
-        throw new Error('直接投递前须按当前简历和岗位重新评估，确认中高匹配');
-      }
+      if (!hasDetail) throw new Error('直接投递前须核实岗位正文');
+      if (!ready) throw new Error('直接投递前须按当前简历和岗位重新评估，确认中高匹配');
     }
     if (dispatchId && current.matchStale && !model) throw new Error('简历或岗位已变化，请重新评估');
     if (action.unsentEvidence && model?.status !== 'matched') throw new Error('先核实已开聊岗位与简历匹配');

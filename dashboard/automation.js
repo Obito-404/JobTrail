@@ -263,7 +263,7 @@
             <button v-if="pane!=='runs'" class="profile-link" @click="showHistory">查看日志</button>
           </p>
           <p v-else-if="info">{{ next }}</p>
-          <p v-if="enabled || info?.revision" class="auto-hint">暂停只影响这份计划。要完全停发，请让助手同时撤销单独授予的代投、回复和跟进权限。</p>
+          <p v-if="enabled || info?.revision" class="auto-hint">暂停只影响这份计划。要完全停发，还需在<button type="button" class="profile-link" @click="$emit('navigate','preferences')">求职偏好</button>关闭手动搜岗直投，停用其他求职外发任务，并撤销单独授予的代投、回复和跟进权限。</p>
         </div>
         <div v-if="info" class="auto-nav" role="group" aria-label="自动求职页面">
           <button v-for="item in panes" :key="item.id" type="button" :aria-pressed="pane===item.id" @click="pane=item.id">

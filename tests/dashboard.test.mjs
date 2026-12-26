@@ -88,7 +88,7 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   assert.match(html,/Codex CLI.*重新检查.*仅保存.*保存并开启/s);
   assert.match(await renderView(snapshot,'automation',{connected:false}),/打开本机看板/);
   automation.config.enabled=true;
-  assert.match(await renderView(snapshot,'automation',{automation}),/暂停只影响这份计划.*撤销单独授予/s);
+  assert.match(await renderView(snapshot,'automation',{automation}),/暂停只影响这份计划.*求职偏好.*关闭手动搜岗直投.*停用其他求职外发任务.*撤销单独授予/s);
   automation.issues=['messages','interviews'].map(scope=>({platform:'boss',scope,reason:'请重新登录'}));
   assert.equal((await renderView(snapshot,'progress',{automation})).split('请重新登录').length,2);
 });

@@ -7,7 +7,7 @@ import {
   resumeText, resumeVersion, resumeVersions, restoreResume, saveSetting, setting, transaction,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { previewSelection } from '../.agents/skills/jobtrail/scripts/insights.mjs';
-import { activeAccounts, describeSearch, manualApplyStatus, writeManualApply } from '../.agents/skills/jobtrail/scripts/profile.mjs';
+import { activeAccounts, describeSearch, manualApplyRequiredFields, manualApplyStatus, writeManualApply } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { jobCard } from './snapshot.mjs';
 import { formattedBlocks, validTypography } from './resume-format.mjs';
 import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
@@ -62,15 +62,18 @@ function view(db, directory) {
   const preferences = effectivePrefs(db);
   const versions = Object.fromEntries(Object.entries(preferences)
     .map(([key, value]) => [key, digest(JSON.stringify(value))]));
-  const policy = manualApplyStatus(db, preferences);
   const accounts = activeAccounts(db).map(({platform,account,label}) => ({platform,account,label}))
     .sort((a,b) => a.platform.localeCompare(b.platform));
+  // The editor can reselect a platform. Show its existing account binding
+  // before save, even while it is outside the saved search scope.
+  const policy = manualApplyStatus(db, { ...preferences, platforms:accounts.map(a => a.platform) });
   // Bind a direct-submission choice to the settings and accounts the person saw.
   // Ignore login probe timestamps and avoid exposing internal account IDs.
   versions.manualApply = digest(JSON.stringify([setting(db,'manualApply',null), accounts, preferences]));
   const manualApplyAccounts = accounts.map(({platform,label}) =>
     ({platform,label,authorized:policy.platforms.includes(platform)}));
   return { resume, history: resumeVersions(db), preferences:{ ...preferences, manualApply:policy.mode }, manualApplyAccounts,
+    manualApplyRequiredFields, manualApplyPausedReason:policy.pausedReason ?? null,
     search: describeSearch(preferences), versions, greetingFields, greetingStyles, workScheduleLabels, companySizeBands, allowedReviewCategoryLabels,
     homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
 }

@@ -6,7 +6,9 @@
   const degrees = { any: '不限', middle_school: '初中及以下', high_school: '高中及以下', associate: '大专及以下',
     bachelor: '本科及以下', master: '硕士及以下', doctorate: '博士及以下' };
   const companyModes = { prefer: '优先推荐', avoid: '降低优先级', blocked: '屏蔽（不投递）' };
-  const manualApplyModes = { ask:'按本次指令', skip:'只筛选，不投递', direct:'符合条件直接投' };
+  const manualApplyModes = { skip:'只筛选，不投递', direct:'符合条件直接投' };
+  // Compare the same two choices on load and save. An unrelated edit keeps a stored 'ask' intact.
+  const editorPrefs = prefs => ({ ...prefs, manualApply:prefs.manualApply === 'direct' ? 'direct' : 'skip' });
   const titles = { resume: '简历', locations: '工作地点', roles: '岗位方向', monthlyMinCny: '薪酬下限', monthlyMaxCny: '薪酬上限',
     schedule: '作息偏好', doubleWeekend: '作息偏好', platforms: '求职平台', educationMax: '学历门槛', companySize: '公司人数',
     manualApply: '手动搜岗后', allowReviewCategories: '条件不明确时投递',
@@ -88,7 +90,7 @@
           prefs.monthlyMaxCny = null;
         }
         for (const key of ['maxDistanceKm','preferredDistanceKm']) if (prefs[key] === '') prefs[key] = null;
-        const saved = { manualApply:'ask', ...this.source.preferences };
+        const saved = editorPrefs(this.source.preferences);
         for (const [key, value] of Object.entries(prefs)) {
           if (different(value, saved[key])) changes[key] = value;
         }
@@ -177,10 +179,35 @@
         if (this.edits.manualApply !== 'direct') return '';
         return this.manualAccounts.filter(row => row.verified).map(row => row.display).join('、');
       },
+      manualPauseReason() {
+        if (this.prefs.manualApply !== 'direct') return '';
+        const required = this.source.manualApplyRequiredFields ?? {roles:titles.roles,locations:titles.locations};
+        if ('manualApplyPausedReason' in this.source && !this.edits.manualApply && !Object.keys(required).some(key => key in this.edits)) {
+          return this.source.manualApplyPausedReason || '';
+        }
+        // Preview unsaved edits only. Saved state comes from the same policy as dispatch.
+        const missing = Object.keys(required).filter(key => !this.tagValues(key).length).map(key => required[key]);
+        return missing.length ? '缺少' + missing.join('和') : '';
+      },
+      manualChangeNotice() {
+        if (this.prefs.manualApply !== 'direct' || this.edits.manualApply || !this.manualAccounts.some(a => a.authorized)) return '';
+        if (this.manualPauseReason) {
+          return this.source.manualApplyPausedReason || !this.dirty ? '' : '保存后会暂停手动搜岗直投，' + this.manualPauseReason + '。';
+        }
+        if (this.source.manualApplyPausedReason) return '保存后会恢复已授权账号的手动搜岗直投。';
+        const resumed = this.manualAccounts.filter(a => a.authorized && !this.source.preferences.platforms.includes(a.platform));
+        return resumed.length ? '保存后会恢复手动搜岗直投　' + resumed.map(a => a.display).join('、') : '';
+      },
+      manualApplySummary() {
+        if (this.manualPauseReason) return '直投暂停 · ' + this.manualPauseReason;
+        if (this.prefs.manualApply === 'direct' && !this.manualGrantSummary && !this.manualAccounts.some(a => a.authorized)) {
+          return '直投暂停 · 暂无已授权账号';
+        }
+        return manualApplyModes[this.prefs.manualApply];
+      },
       manualApplyOverview() {
-        const mode = this.manualApplyModes[this.prefs.manualApply];
-        if (this.prefs.manualApply !== 'direct') return mode;
-        return [mode, ...this.manualAccounts.map(row => row.display + '（' + this.manualAccountStatus(row) + '）')].join('\n');
+        if (this.prefs.manualApply !== 'direct') return this.manualApplySummary;
+        return [this.manualApplySummary, ...this.manualAccounts.map(row => row.display + '（' + this.manualAccountStatus(row) + '）')].join('\n');
       },
       overviewSections() {
         if (!this.source) return [];
@@ -257,7 +284,7 @@
         this.schedulePreview();
       },
       fillPreferences(preferences) {
-        this.prefs = { manualApply:'ask', ...clone(preferences) };
+        this.prefs = editorPrefs(clone(preferences));
         this.reauthorizeManualApply = false;
         const { monthlyMinCny: min, monthlyMaxCny: max } = this.prefs;
         this.salaryMode = min > 0 || max > 0 ? 'range' : min === 0 ? 'any' : 'unset';
@@ -399,8 +426,8 @@
         if (!preferencesOnly && this.edits.manualApply === 'direct' && !this.manualGrantSummary) {
           return ['manualApply','请先核实至少一个已选求职平台的账号，再开启直接投递。'];
         }
-        if (!preferencesOnly && this.edits.manualApply === 'direct' && (!this.tagValues('locations').length || !this.tagValues('roles').length)) {
-          return ['basics','开启直接投递前，请先设置求职方向和工作地点。'];
+        if (!preferencesOnly && this.edits.manualApply === 'direct' && this.manualPauseReason) {
+          return ['basics',this.manualPauseReason + '，请补全后再开启直接投递。'];
         }
         if (!preferencesOnly && p.greeting.style==='custom' && !p.greeting.template.trim()) return ['greetings','请填写自定义招呼。'];
         if (!preferencesOnly && /[{}]/.test(this.source.greetingFields.reduce(
@@ -458,7 +485,8 @@
             <template v-if="conflicts.length">发生冲突的项目为{{ conflicts.map(k => titles[k]).join('、') }}。请保留需要的草稿，再重新读取。</template>
           </p>
           <p class="profile-saved" role="status" v-else-if="notice">{{ notice }}</p>
-          <p v-if="manualGrantSummary" class="profile-saved manual-grant" role="status">保存后可直接投递的账号　{{ manualGrantSummary }}</p>
+          <p v-if="manualGrantSummary && !manualPauseReason" class="profile-saved manual-grant" role="status">保存后可直接投递的账号　{{ manualGrantSummary }}</p>
+          <p v-else-if="manualChangeNotice" class="status-line" role="status">{{ manualChangeNotice }}</p>
         </div>
 
         <section v-if="source && overviewMode" class="preference-overview" aria-label="偏好总览">
@@ -563,16 +591,18 @@
               </div>
             </details>
             <details ref="manualApply">
-              <summary>手动搜岗后<span>{{ manualApplyModes[prefs.manualApply] }}</span></summary>
+              <summary>手动搜岗后<span>{{ manualApplySummary }}</span></summary>
               <div class="pref-fields">
                 <fieldset class="platform-picks schedule-picks" aria-label="手动搜岗后的投递方式">
                   <label v-for="(name,id) in manualApplyModes" :key="id">
                     <input type="radio" name="manual-apply" v-model="prefs.manualApply" :value="id" @change="reauthorizeManualApply=false">{{ name }}
                   </label>
                 </fieldset>
-                <p class="profile-help" v-if="prefs.manualApply==='ask'">只说找岗位时先给你候选，明确要求投递时再投。</p>
-                <p class="profile-help" v-else-if="prefs.manualApply==='skip'">找岗时只列出候选，之后可以单独指定岗位投递。</p>
+                <p class="profile-help" v-if="prefs.manualApply==='skip'">找岗时只列候选。你可以在对话中指定本次要投的岗位。</p>
                 <template v-else>
+                  <div v-if="manualPauseReason">
+                    <button type="button" class="profile-link" @click="openPreferenceSection('basics')">补全岗位方向和工作地点</button>
+                  </div>
                   <p class="profile-help">你主动让助手找岗时，只投符合已保存偏好、与简历中高匹配的岗位。未知条件须全部在下方规则中获准。</p>
                   <p class="profile-help">仅授权已核实账号的普通正式投递。首次开聊、额外信息授权需另行确认。定时计划单独设置。</p>
                   <ul v-if="manualAccounts.length" class="manual-accounts" aria-label="直接投递账号">
@@ -588,7 +618,7 @@
             <details ref="allowReview">
               <summary>条件不明确时投递<span>{{ prefs.allowReviewCategories.length ? '允许 ' + prefs.allowReviewCategories.length + ' 类' : '全部先核实' }}</span></summary>
               <div class="pref-fields">
-                <p class="profile-help">勾选允许投递的未知条件。一个岗位的所有未知条件都需选中。</p>
+                <p class="profile-help">一个岗位的所有未知条件都需选中。勾选只调整筛选范围，直投需在「手动搜岗后」开启。</p>
                 <div class="review-picks" role="group" aria-label="允许投递的待核实条件">
                   <label v-for="label in source.allowedReviewCategoryLabels" :key="label" class="review-pick">
                     <input type="checkbox" v-model="prefs.allowReviewCategories" :value="label" @change="changeReviewAllowance">

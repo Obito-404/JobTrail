@@ -7,13 +7,13 @@
 | 命令 | 用途与输入 |
 |---|---|
 | `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘、猎聘和智联招聘。登录检测范围与实际搜岗、投递范围分开。可重复传入 `--platform` 限定范围，`--local` 仅检查本机。读取 `platforms[].login` 的实际结果，按[登录状态核实](browser.md#登录状态核实)处理。 |
-| `profile [--brief] [--input file.json]` | `--brief` 只返回偏好、本轮条件、住址配置标记、当前简历名称和 ID。完整模式读取当前简历、长期偏好、账号和授权。`resumes` 返回当前一份或空列表。`search` 是本轮条件摘要和缺项，可用 `--input` 临时覆盖。 |
+| `profile [--brief] [--input file.json]` | `--brief` 返回偏好、[手动直投状态](profile.md#手动搜岗后) `manualApply`、本轮条件、住址配置标记和当前简历名称与 ID。`search` 是本轮条件摘要和缺项，可用 `--input` 临时覆盖。完整模式另含简历内容、账号和独立授权。`resumes` 返回当前一份或空列表。 |
 | `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
 | `prefs-preview` | 只读试算本地岗位。返回本轮条件、修改前后数量和主要排除原因。输入格式同 `prefs-save`。 |
 | `resume-text` | 读取当前简历正文，或从当前 PDF 原件提取文字。传 `{"file":"PDF 的绝对路径"}` 可先提取新文件。结果供核对和编辑，未读出文字的页码在 `unreadablePages`。 |
 | `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
 | `resume-versions`、`resume-restore` | 列出本地历史版本、预览指定内容，或确认后切换唯一的当前简历。 |
-| `manual-apply-save` | 用户明确要求长期更改手动搜岗行为时，传 `{"mode":"ask"}`（按本次指令）、`{"mode":"skip"}`（只筛选）或 `{"mode":"direct"}`（符合条件直接投）。直投仅绑定当前已选平台的已核实账号。换号后需重新授权。本次指定的操作不用此命令。 |
+| `manual-apply-save` | 长期设置[手动搜岗后的投递方式](application.md#手动搜岗后的投递方式)。传 `{"mode":"skip"}` 只筛选，或 `{"mode":"direct"}` 授权已选平台当前核实的账号直投。兼容 `{"mode":"ask"}`，默认只筛选。仅本次的指令不写入。 |
 | `grant-save` | 按平台和账号分别设置持续代投 `apply`、自动回复 `reply`、主动跟进 `followup`，省略 kind 时为代投。暂停时指定同样的类型和账号，传 `enabled: false`。 |
 | `automation` | 读取看板的[自动求职](schedule.md)计划、可选平台、账号变更、下次时间、异常和最近运行。 |
 | `intervals` | 读取手动和自动共用的 `values`、版本 `revision`、默认值与范围 `fields`。只读本机数据。 |
@@ -30,7 +30,7 @@
 | `jobs-save` | 写入观察到的岗位数组。返回新增或变更的 ID，以及每条成功入库的 `receipts`（含 `wasNew`）。 |
 | `search-batch` | 分批保存搜岗列表并按账号检查此前处理记录和列表硬条件，返回原始入库回执、需要读取详情的 `detailIds`、可复用的 `reused` 和排序依据 `ranking`。 |
 | `opportunities [--platform 51job]` | 可重复指定不同平台。只读本地机会池。按当前生命周期去重，返回分组统计和候选。 |
-| `jobs [--platform 51job]` | 含硬条件结果的岗位记录。可用 `--input` 传本轮偏好覆盖值，适用 `--job <ID>` 只读这轮岗位。 |
+| `jobs [--platform 51job]` | 用 `--job <ID>` 查岗位，`--input` 可传本轮条件。`screen` 为硬条件初筛。`applicationCheck` 合并当前账号的最新有效评估，收藏列表同理。投递前按[机会池](search.md#本地机会池)核对资格和授权。 |
 | `search-report` | 汇总本轮实际观察、去重、入库、初筛和匹配结果。提供 `roundId` 和 `revision` 时保存当日统计，无 ID 时只读。输入见[本轮找岗统计](search.md#本轮找岗统计)。 |
 | `favorites [--platform boss]`、`favorite-save` | 查询岗位收藏或按平台和岗位 ID 设置收藏状态。 |
 | `history-save` | 合并平台确认的投递、主动开聊和发简历，可核实本地待核实投递。`receipts` 返回核实后的动作 ID。 |
