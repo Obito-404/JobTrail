@@ -25,7 +25,9 @@
 
 ## 快速开始
 
-**第一次使用，推荐[下载完整版 JobTrail.zip](https://github.com/Obito-404/JobTrail/releases/latest/download/JobTrail.zip)。** 只需能读取本地文件并执行命令的 AI 助手。首次安装需要联网。Windows 已验证环境安装和本地看板，macOS（Apple 芯片或 Intel）待真机验证。
+**第一次使用，推荐[下载完整版 JobTrail.zip](https://github.com/Obito-404/JobTrail/releases/latest/download/JobTrail.zip)。** 只需能读取本地文件并执行命令的 AI 助手。首次安装需要联网。
+
+[GitHub Actions](https://github.com/Obito-404/JobTrail/actions/runs/51493889573) 已在 Windows 和 macOS（Apple 芯片）上通过 Node.js 22、24 的测试，覆盖本地环境、看板及安装包。macOS 上的 ego lite 安装与首次引导、在线求职流程和 Intel 机型仍待真机验证。
 
 1. **打开文件夹。** 完整解压到可写目录，在助手里打开含 `README.md` 和「打开投递看板」的 `JobTrail` 文件夹。用源码时打开仓库根目录。
 2. **说「打开 JobTrail」。** 助手会先检查本机，缺少组件时征得同意再安装。在线求职会用到浏览器 ego lite，请按提示完成首次引导。环境就绪后，助手默认访问上方四个平台检查登录状态。只需在你要用的平台扫码或验证。只想用一个平台，也可以说「打开 JobTrail，只检查 BOSS 直聘」。
@@ -196,7 +198,7 @@ npm run package
 - `node scripts/check-package.mjs` 验证解压、依赖安装、看板接口和简历编辑器。
 - `node scripts/check-skill.mjs` 在临时用户目录验证独立技能的首次安装和复查。
 
-GitHub Actions 配置覆盖 Windows、macOS 和 Node.js 22、24。
+GitHub Actions 在 Windows 和 macOS 上分别运行 Node.js 22、24 的测试，包含完整版和独立技能包的解压及本地初始化检查。
 
 </details>
 
