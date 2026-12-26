@@ -1,29 +1,10 @@
 import { choice, platformId, requiredString, stringList } from './core.mjs';
-import { listJobs, reusableMatch, roundMatchBasis } from './listings.mjs';
-import { currentResumeRow, effectivePrefs } from './profile.mjs';
+import { listJobs, roundMatchBasis } from './listings.mjs';
+import { cachedAssessments, correctSalaryOutcome } from './search-observations.mjs';
+import { activeAccounts, currentResumeRow, effectivePrefs } from './profile.mjs';
 import { platforms } from './platforms.mjs';
 import { jobKey } from './repair.mjs';
-import { allowsReview, combineAssessment, reviewCategories, reviewCategoryLabels, summarizeReviewCategories, obsoleteSalaryReason, unresolvedExclusion } from './review-reasons.mjs';
-
-// Correct only the obsolete salary judgment. Preserve other recorded screening
-// reasons and independent resume assessments, including in historical reports.
-export function correctSalaryOutcome(row, job) {
-  if (!job?.screen.salaryRangeMatches || row.assessment.status === 'already') return row;
-  const reasons = row.screenReasons ?? [];
-  const screenChanged = reasons.some(obsoleteSalaryReason);
-  const obsoleteResult = ['excluded', 'review'].includes(row.assessment.status) && obsoleteSalaryReason(row.assessment.reason);
-  const obsoleteMatch = ['excluded', 'review'].includes(row.matchAssessment?.status) && obsoleteSalaryReason(row.matchAssessment.reason);
-  if (!screenChanged && !obsoleteResult && !obsoleteMatch) return row;
-  const remaining = reasons.filter(reason => !obsoleteSalaryReason(reason));
-  const hardExcluded = remaining.filter(reason => !/待核实|需核实/.test(reason));
-  const screen = { status: hardExcluded.length ? 'excluded' : remaining.length ? 'review' : 'eligible',
-    reasons: [...hardExcluded, ...remaining.filter(reason => !hardExcluded.includes(reason))] };
-  const matchAssessment = obsoleteMatch ? null : row.matchAssessment;
-  const independentResult = !obsoleteResult && !reasons.includes(row.assessment.reason) && row.assessment;
-  return { ...row, initial: screenChanged ? screen.status : row.initial,
-    screenReasons: screen.reasons, matchAssessment: matchAssessment ?? null,
-    assessment: combineAssessment(screen, matchAssessment ?? (independentResult || null)) };
-}
+import { allowsReview, combineAssessment, reviewCategories, reviewCategoryLabels, summarizeReviewCategories, unresolvedExclusion } from './review-reasons.mjs';
 
 function summarize(found, missingId, rows) {
   const result = {
@@ -129,14 +110,19 @@ export function searchGroups(db, input) {
     const unique = [...new Set(ids)];
     const jobs = unique.length ? listJobs(db, platform, override, unique) : [];
     const stored = new Map(jobs.map(job => [job.id, job]));
+    const candidates = jobs.filter(job => recorded.get(jobKey(platform,job.id))?.check?.status === 'cached');
+    const cache = cachedAssessments(db, candidates, activeAccounts(db), prefs, resumeId);
     const rows = unique.map(id => {
       const key = jobKey(platform, id);
       const job = recorded.has(key) ? stored.get(id) : null;
       const receipt = recorded.get(key);
       const record = job ? (receipt.wasNew ? 'added' : 'existing') : 'unrecorded';
-      const cached = job && receipt?.check?.status==='cached' && !job.matchStale
-        ? reusableMatch(job,prefs,job.match?.resumeId) : null;
-      const outcome = searchOutcome(job, receipt?.check, checked.get(key) ?? cached);
+      const cached = cache.get(id);
+      const assessment = checked.get(key);
+      // Replayed results cannot clear newer evidence of an attempted application.
+      const keepLatest = cached && (assessment?.status === 'matched' || cached.status === 'already'
+        || cached.reviewCategories?.includes('投递状态'));
+      const outcome = searchOutcome(job, receipt?.check, keepLatest ? cached : assessment ?? cached);
       if (outcome.matchAssessment) outcome.matchBasis = roundMatchBasis(job, prefs, resumeId);
       const categories = reviewCategories(outcome);
       return { id, record, ...outcome, reviewAllowed: outcome.assessment.status === 'review' && allowsReview(categories, prefs.allowReviewCategories) };

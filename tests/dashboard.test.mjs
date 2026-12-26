@@ -324,7 +324,13 @@ test('今天用一张平台总览显示找岗和实际投递，合并待处理�
   assert.equal(overview.rows.find(row=>row.platform==='51job').pending,6);
   assert.equal(overview.rows.at(-1).contactOnly,1);
   const rendered = await renderView(snapshot,'progress');
-  assert.match(rendered,/今日求职统计/);
+  assert.match(rendered,/<details[^>]*aria-label="今日求职统计"[^>]* open[^>]*>/);
+  assert.match(rendered,/去重后共 5 个岗位/);
+  const automation = automationRequest(emptyDir);
+  automation.config.enabled = true;
+  const scheduled = await renderView(snapshot,'progress',{automation});
+  assert.match(scheduled,/查看各平台明细/);
+  assert.doesNotMatch(scheduled,/<details[^>]*aria-label="今日求职统计"[^>]* open[^>]*>/);
   assert.equal((rendered.match(/aria-label="各平台今日求职统计"/g)||[]).length,1);
   assert.match(rendered,/— 表示该项今日暂无统计记录/);
   assert.match(rendered,/符合条件/);

@@ -320,12 +320,12 @@
             </div>
           </article>
         </section>
-        <details v-if="dailyOverview" class="panel daily-statistics" aria-label="今日求职统计">
+        <details v-if="dailyOverview" class="panel daily-statistics" aria-label="今日求职统计" :open="!automation?.config.enabled">
           <summary v-if="automation?.config.enabled" class="auto-expand">查看各平台明细</summary>
           <summary v-else hidden>今日求职统计</summary>
           <div class="section-heading">
             <h2>今日求职统计</h2>
-            <small class="daily-report-hint">点击平台或数字查看岗位明细</small>
+            <small class="daily-report-hint"><template v-if="snapshot.dailyReport.search.total.duplicates">去重后共 {{ number(snapshot.dailyReport.search.total.unique) }} 个岗位 · </template>点击平台或数字查看岗位明细</small>
           </div>
           <p v-if="!dailyOverview.hasData" class="daily-report-empty">完成一轮找岗或投递后，这里会显示各平台的今日结果。</p>
           <div class="daily-report-scroll">

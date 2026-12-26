@@ -1,5 +1,6 @@
 import { chinaDate, choice, nonnegativeInteger, now, requiredString, transaction } from './core.mjs';
-import { correctSalaryOutcome, searchGroups, summarizeSearch } from './search-report.mjs';
+import { searchGroups, summarizeSearch } from './search-report.mjs';
+import { correctSalaryOutcome, collectLatestSearch, latestSearchObservations, hasReports } from './search-observations.mjs';
 import { listJobs } from './listings.mjs';
 import { applicationGroups, normalizeTargets, summarizeApplicationGroups, summarizeApplications } from './apply-report.mjs';
 import { listActions, listHistory } from './history.mjs';
@@ -161,40 +162,6 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
     }),
     rows: combined.flatMap(group => [...group.rows.entries()].map(([identity, row]) => ({ ...row, identity }))),
   };
-}
-
-// Daily counts retain successful matches. A live decision must instead see
-// the last observation, including a later "already" or a revised prior day.
-function collectLatestSearch(latest, jobs, groups, report) {
-  for (const group of groups) {
-    for (const row of group.rows) {
-      const key = JSON.stringify([group.platform, row.id]);
-      const job = jobs.get(key);
-      if (!job) continue;
-      const previous = latest.get(key);
-      if (!previous || report.updated_at > previous.observedAt ||
-          (report.updated_at === previous.observedAt && report.rowid > previous.rowid)) {
-        latest.set(key, { ...correctSalaryOutcome(row, job), observedAt:report.updated_at, rowid:report.rowid });
-      }
-    }
-  }
-}
-
-const hasReports = db => db?.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'round_reports'").get();
-
-// Detail queries need only search results, without the pipeline or daily totals.
-export function latestSearchObservations(db, jobs, accounts) {
-  const latest = new Map();
-  if (!jobs.length || !hasReports(db)) return latest;
-  const active = new Map(accounts.map(a => [a.platform,a.account]));
-  const selected = currentJobs(db, {jobs});
-  const reports = db.prepare("SELECT rowid, updated_at, body FROM round_reports WHERE kind='search' ORDER BY updated_at DESC, rowid DESC");
-  for (const report of reports.iterate()) {
-    const groups = JSON.parse(report.body).filter(g => !g.account || !active.has(g.platform) || active.get(g.platform) === g.account);
-    collectLatestSearch(latest, selected, groups, report);
-    if (latest.size === selected.size) break;
-  }
-  return latest;
 }
 
 // Persisted search outcomes describe the conditions used in their own round.

@@ -2,7 +2,8 @@ import { currentApplicationCheck, listJobs } from './listings.mjs';
 import { effectivePrefs, activeAccounts, currentResumeRow } from './profile.mjs';
 import { listPipeline } from './progress.mjs';
 import { listActions } from './history.mjs';
-import { dailyJobDetails, latestSearchObservations } from './round-reports.mjs';
+import { dailyJobDetails } from './round-reports.mjs';
+import { latestSearchObservations } from './search-observations.mjs';
 import { interviewEnded, interviewLabels } from './interviews.mjs';
 import { publicJobUrl } from './job-links.mjs';
 

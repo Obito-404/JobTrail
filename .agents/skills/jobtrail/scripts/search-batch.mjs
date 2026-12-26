@@ -1,6 +1,7 @@
 import { platformId, requiredString, transaction } from './core.mjs';
 import { listActions } from './history.mjs';
-import { reusableMatch, screen, writeJobs } from './listings.mjs';
+import { listJobs, screen, writeJobs } from './listings.mjs';
+import { cachedAssessments } from './search-observations.mjs';
 import { locationContext } from './locations.mjs';
 import { assertActiveAccount, currentResumeRow, effectivePrefs } from './profile.mjs';
 import { listPipeline } from './progress.mjs';
@@ -83,20 +84,19 @@ export function saveSearchBatch(db, input, runId) {
     const result = writeJobs(db, batch);
     const pipeline = ids.length ? listPipeline(db,platform,account,[],{includeUnlinked:true}) : [];
     const checks = ids.length ? previouslyHandled(db, platform, account, ids, pipeline) : new Map();
-    const lookup = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
+    const pending = ids.filter(id => !checks.has(id));
+    const jobs = pending.length ? listJobs(db, platform, override, pending) : [];
     const context = locationContext(db);
-    const resumeId = currentResumeRow(db)?.id;
+    for (const job of jobs) checks.set(job.id, screenListing(job, observed.get(job.id), prefs, context));
+    const candidates = jobs.filter(job => checks.get(job.id).status === 'detail');
+    const cached = cachedAssessments(db, candidates, [{platform,account}], prefs, currentResumeRow(db)?.id);
     const reused = [];
-    for (const id of ids) {
-      if (checks.has(id)) continue;
-      const job = JSON.parse(lookup.get(platform, id).body);
-      const check = screenListing(job, observed.get(id), prefs, context);
-      const assessment = check.status==='detail' && reusableMatch(job,prefs,resumeId);
-      if (assessment) {
-        check.status = 'cached';
+    for (const [id, assessment] of cached) {
+      if (assessment.status === 'already') checks.set(id, assessment);
+      else {
+        checks.get(id).status = 'cached';
         reused.push({ platform,id,...assessment });
       }
-      checks.set(id,check);
     }
     const detailIds = ids.filter(id => checks.get(id).status === 'detail');
     const receipts = result.receipts.map(receipt => {

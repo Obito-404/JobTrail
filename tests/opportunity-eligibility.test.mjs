@@ -14,6 +14,8 @@ import {
 import { listOpportunities } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
 import { saveFavorite } from '../.agents/skills/jobtrail/scripts/listings.mjs';
 import { saveRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
+import { saveSearchBatch } from '../.agents/skills/jobtrail/scripts/search-batch.mjs';
+import { readDashboardProfile, saveDashboardProfile } from '../dashboard/profile-service.mjs';
 import { readSnapshot } from '../dashboard/snapshot.mjs';
 
 const window = {};
@@ -152,4 +154,74 @@ test('仅有本轮匹配或空白岗位正文时，机会池和直投都要求�
   check('assess');
   assert.equal(listOpportunities(db, []).rows[0].hasDetail, false);
   assert.throws(reserve, /岗位正文/);
+});
+
+test('只修改允许缺项时保留简历匹配，立即按新范围放行或拦截', t => {
+  const {db,directory,match,report,check,reserve} = fixture(t, {allowReviewCategories:['作息']});
+  const save = allowReviewCategories => saveDashboardProfile(directory, {
+    preferences:{allowReviewCategories}, versions:readDashboardProfile(directory).versions,
+  });
+  match();
+  const before = check('ready').matchAt;
+  save(['薪资']);
+  assert.equal(check('ready').matchAt, before);
+  report('more', 'review', ['薪资','公司条件']);
+  const categories = ['薪资','公司条件'];
+  check('assess', categories);
+  assert.throws(reserve, /公司条件/);
+  save(categories);
+  assert.equal(check('ready', categories, true).matchAt, before);
+  const {id,proceed} = reserve();
+  assert.equal(proceed, true);
+  const [{body}] = listActions(db,account.platform,account.account,[]);
+  savePreferences(db, {allowReviewCategories:[]});
+  assert.throws(() => transaction(db, () => validateDispatch(db,id,body)), /薪资/);
+});
+
+test('再搜到同一岗位时，列表缓存和批次回执不能覆盖后来的核对结果', t => {
+  const {db,match,report,check,reserve} = fixture(t, {
+    schedule:{accepted:['double_weekend']}, allowReviewCategories:['作息'],
+  });
+  const collect = () => saveSearchBatch(db, {...account, jobs:[{id:job.id,title:job.title,company:job.company}]});
+  function submit(roundId, batch, assessments) {
+    t.mock.timers.tick(10);
+    return saveRoundReport(db, 'search', {roundId,observed:{zhaopin:[job.id]},receipts:batch.receipts,assessments});
+  }
+  match();
+  const earlier = collect();
+  assert.equal(earlier.reused[0].status, 'matched');
+  report('company', 'review', ['公司条件']);
+  submit('late', earlier, earlier.reused);
+  check('assess',['作息','公司条件']);
+  const batch = collect();
+  assert.deepEqual(batch.reused[0].reviewCategories, ['公司条件']);
+  assert.equal(submit('next',batch).total.reviewAllowed, 0);
+  check('assess',['作息','公司条件']);
+  assert.throws(reserve,/公司条件/);
+  report('history', 'review', ['投递状态']);
+  submit('lateReview',batch,batch.reused);
+  check('verify',['作息','投递状态']);
+  const pending = collect();
+  assert.deepEqual(pending.reused[0].reviewCategories, ['投递状态']);
+  submit('again',pending,pending.reused);
+  check('verify',['作息','投递状态']);
+  assert.throws(reserve,/投递状态/);
+  report('handled', 'already');
+  const handled = collect();
+  assert.equal(handled.receipts[0].check.status, 'already');
+  assert.equal(submit('last',handled).total.final.already, 1);
+  check('verify',['作息']);
+  assert.throws(reserve,/已处理/);
+});
+
+test('超过缓存期仅重新采集列表，未完成新评估前仍保留投递状态待核实', t => {
+  const {db,match,report,check,reserve} = fixture(t);
+  match();
+  report('history','review',['投递状态']);
+  t.mock.timers.tick(86400000);
+  const batch = saveSearchBatch(db,{...account,jobs:[{id:job.id,title:job.title,company:job.company}]});
+  assert.deepEqual(batch.detailIds, [job.id]);
+  saveRoundReport(db,'search',{roundId:'listOnly',observed:{zhaopin:[job.id]},receipts:batch.receipts});
+  check('verify',['投递状态']);
+  assert.throws(reserve,/投递状态/);
 });

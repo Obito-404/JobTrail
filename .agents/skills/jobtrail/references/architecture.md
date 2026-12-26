@@ -32,6 +32,7 @@ flowchart TD
 | `dashboard/` | Vue 视图与受同源限制的本机接口。启用后唤起工作进程，定期检查其状态。 |
 | `scripts/jobs.mjs` | Skill 命令行入口，校验参数及本轮操作范围。 |
 | `scripts/profile.mjs` | 统一读取偏好、已授权账号和手动直投暂停原因，供看板、命令行和执行时使用。 |
+| `scripts/search-observations.mjs` | 按账号和岗位读取最新有效结论。重复搜岗时保留仍需核实的条件，按当前偏好判断能否投递。 |
 | `scripts/listings.mjs`、`review-reasons.mjs`、`lifecycle.mjs` | `currentApplicationCheck` 为机会池和手动直投判断岗位详情、简历匹配、最新评估及缺项。`buildLifecycle` 为看板和命令行生成相同的机会分组。 |
 | `scripts/scheduler/plan.mjs`、`clock.mjs` | 校验配置、绑定当前账号、按本机时区计算执行时间。 |
 | `scripts/access/intervals.mjs`、`browser.mjs` | 共用的秒数配置、下一次允许操作的时间、浏览器导航、发送前等待与限制识别。 |

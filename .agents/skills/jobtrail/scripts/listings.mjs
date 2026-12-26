@@ -335,7 +335,7 @@ export function listJobs(db, platform, override, jobIds) {
     const fit = screen(job, prefs, undefined, context);
     const matchStale = Boolean(job.match && (job.match.resumeId !== resumeId ||
       job.match.basis !== matchBasis(job, prefs) ||
-      (job.match.reuseBasis && job.match.reuseBasis !== reuseBasis(job, savedPrefs)) ||
+      (job.match.reuseBasis && !sameMatchInputs(job, savedPrefs)) ||
       (fit.salaryRangeMatches && ['low', 'review'].includes(job.match.level) && obsoleteSalaryReason(job.match.reason))));
     const item = { ...job, firstSeen: row.first_seen, lastSeen: row.last_seen, matchStale, screen: fit };
     return { ...item, applicationCheck: applicationDecision(fit, savedMatchAssessment(item), prefs) };
@@ -391,18 +391,27 @@ export function currentApplicationCheck(job, observation, prefs, resumeId) {
 
 // Exclude timestamps and UI-only fields. Old assessments remain visible but
 // are not reused until their full set of inputs has been recorded.
-function reuseBasis(job, prefs) {
+function reuseBasis(job, prefs, legacy = false) {
   const { greeting, followupDays, maxFollowups, ...criteria } = prefs;
+  // Review permissions affect action eligibility, not the resume/JD comparison.
+  // Keep the key in place for compatibility with existing default profiles.
+  if (!legacy) criteria.allowReviewCategories = [];
   return createHash('sha256').update(JSON.stringify([matchBasis(job,prefs),criteria,
     job.availability?.status,job.district,job.workSchedule,job.workScheduleEvidence,job.monthlyMaxCny,
     job.companyProfile,job.workplaceCoordinates?.map(({lat,lng,crs})=>[lat,lng,crs])])).digest('hex');
+}
+
+function sameMatchInputs(job, prefs) {
+  const saved = job.match.reuseBasis;
+  return saved === reuseBasis(job, prefs)
+    || (prefs.allowReviewCategories?.length > 0 && saved === reuseBasis(job, prefs, true));
 }
 
 export function reusableMatch(job, prefs, resumeId, now=Date.now()) {
   const match = job.match;
   if (!match || match.resumeId!==resumeId || !job.description || job.availability?.status==='closed') return null;
   const age = now - Math.min(Date.parse(match.assessedAt),Date.parse(job.detailCheckedAt));
-  if (!(age>=0 && age<24*60*60_000) || match.reuseBasis!==reuseBasis(job,prefs)) return null;
+  if (!(age>=0 && age<24*60*60_000) || !sameMatchInputs(job,prefs)) return null;
   return savedMatchAssessment(job);
 }
 
