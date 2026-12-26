@@ -93,6 +93,11 @@ function actionDay(eventDate, eventAt) {
   return date && Number.isFinite(date.getTime()) ? chinaDate.format(date) : null;
 }
 
+function attemptedJob({body, status}) {
+  if (!['pending', 'failed'].includes(status) || !['selected', 'standing'].includes(body.authorization)) return null;
+  return body.kind === 'apply' ? body.target : body.kind === 'contact' ? body.jobId : null;
+}
+
 function dailyApplications(db, targets, day, rounds, history, actions, pipeline) {
   const groups = new Map(applicationGroups(db, targets).map(group => [group.platform, {
     platform: group.platform, name: group.name, planned: group.rows.length, planRecorded: true,
@@ -136,13 +141,12 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
       title: event.title, url: event.jobUrl,
     });
   }
-  // A locally reserved formal application has a known attempt day, even if
-  // its platform outcome is still pending or was confirmed to have failed.
+  // Count local attempts even before a round report exists. A first contact
+  // has a temporary target until verification, so always use its stored job ID.
   for (const row of actions) {
-    const action = row.body;
-    if (action.kind !== 'apply' || !['pending', 'failed'].includes(row.status)
-        || !['selected', 'standing'].includes(action.authorization) || actionDay(null, row.created_at) !== day) continue;
-    merge(action.platform, jobIdentity(action.target), action.target, row.status, { reason: row.evidence });
+    const id = attemptedJob(row);
+    if (!id || actionDay(null, row.created_at) !== day) continue;
+    merge(row.body.platform, jobIdentity(id), id, row.status, { reason: row.evidence });
   }
 
   const combined = [...groups.values()];
@@ -255,7 +259,7 @@ export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory 
     if (date && !days.has(date)) days.set(date, []);
   }
   for (const action of actions) {
-    if (action.body.kind !== 'apply' || !['pending', 'failed'].includes(action.status)) continue;
+    if (!attemptedJob(action)) continue;
     const date = actionDay(null, action.created_at);
     if (date && !days.has(date)) days.set(date, []);
   }

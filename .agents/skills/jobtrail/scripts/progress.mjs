@@ -1,7 +1,8 @@
-import { choice, linkedMetadata, platformId, progressStages, requiredString, timestamp, transaction, webUrl } from './core.mjs';
+import { choice, linkedMetadata, platformId, progressStages, requiredString, setting, timestamp, transaction, webUrl } from './core.mjs';
 import { listProgress, threadLinks } from './history.mjs';
 import { conversations, enrichPipeline } from './followups.mjs';
 import { interviewTarget, interviewTargets, readInterviews } from './interviews.mjs';
+import { chatMetadata } from './messages.mjs';
 
 function latestObservation(previous, current) {
   return current && (!previous || current.checkedAt >= previous.checkedAt) ? current : previous ?? null;
@@ -86,7 +87,9 @@ export function saveJobProgress(db, inputs) {
   });
 }
 
-export function listPipeline(db, platform, account, jobIds, { stage, company, thread, override, includeUnlinked, excludeActionId } = {}) {
+export function listPipeline(db, platform, account, jobIds, {
+  stage, company, thread, override, includeUnlinked, excludeActionId, selectedReplyJobId,
+} = {}) {
   if (!db) return [];
   const hasProgress = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'job_progress'").get();
   const saved = hasProgress ? db.prepare(`
@@ -169,6 +172,29 @@ export function listPipeline(db, platform, account, jobIds, { stage, company, th
       const item = entryFor(link);
       if (!item.applied && !item.contacted && !item.resumeSent && !item.stageObservation) item.messageOnly = true;
     }
+  }
+  // Job-level tracking keeps one row even when a second recruiter takes over.
+  // Only a selected reply can request the other thread's own, local evidence.
+  if (selectedReplyJobId && platform && account && thread && ![...entries.values()].some(row => row.threadId === thread)) {
+    const selected = { platform, account, jobId:selectedReplyJobId, threadId:thread };
+    const key = JSON.stringify([platform, account, 'job:' + selectedReplyJobId]);
+    const primary = entries.get(key);
+    const group = threads.get(threadKey(selected));
+    const meta = chatMetadata(db, selected);
+    if (!primary?.threadId || primary.stageObservation?.value === 'rejected' ||
+        jobsByThread.get(threadKey(selected)) !== selectedReplyJobId ||
+        !group?.messages.some(msg => msg.jobId === selectedReplyJobId) || group.jobs.size !== 1 ||
+        (meta.jobId && meta.jobId !== selectedReplyJobId)) return [];
+    // A referral can have both a job archive and an older thread-only archive.
+    // A different message ID alone cannot establish that it arrived later.
+    const latest = group.messages.at(-1);
+    for (const target of [selected, { ...selected, jobId:null }]) {
+      const archive = setting(db, 'archive:' + interviewTarget(target), null);
+      if (archive && (latest.direction !== 'incoming' || latest.id === archive.message ||
+          !(Date.parse(latest.sentAt) > Date.parse(archive.at)))) return [];
+    }
+    entries.set(key, { ...selected, messageOnly:true, applied:false, resumeSent:false, contacted:false,
+      metadata:linkedMetadata({ company:primary.metadata.company, ...meta }) });
   }
   const threadLookup = threadLinks(db);
   const interviews = new Map(readInterviews(db).flatMap(item => interviewTargets(item).map(target => [target, item])));

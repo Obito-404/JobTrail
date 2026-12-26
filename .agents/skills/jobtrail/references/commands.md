@@ -13,6 +13,7 @@
 | `resume-text` | 读取当前简历正文，或从当前 PDF 原件提取文字。传 `{"file":"PDF 的绝对路径"}` 可先提取新文件。结果供核对和编辑，未读出文字的页码在 `unreadablePages`。 |
 | `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
 | `resume-versions`、`resume-restore` | 列出本地历史版本、预览指定内容，或确认后切换唯一的当前简历。 |
+| `manual-apply-save` | 用户明确要求长期更改手动搜岗行为时，传 `{"mode":"ask"}`（按本次指令）、`{"mode":"skip"}`（只筛选）或 `{"mode":"direct"}`（符合条件直接投）。直投仅绑定当前已选平台的已核实账号。换号后需重新授权。本次指定的操作不用此命令。 |
 | `grant-save` | 按平台和账号分别设置持续代投 `apply`、自动回复 `reply`、主动跟进 `followup`，省略 kind 时为代投。暂停时指定同样的类型和账号，传 `enabled: false`。 |
 | `automation` | 读取看板的[自动求职](schedule.md)计划、可选平台、账号变更、下次时间、异常和最近运行。 |
 | `intervals` | 读取手动和自动共用的 `values`、版本 `revision`、默认值与范围 `fields`。只读本机数据。 |

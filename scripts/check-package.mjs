@@ -82,7 +82,9 @@ try {
   }
   execFileSync(process.execPath, ['--input-type=module','-e', `
     import { createDashboardServer } from './${skill}/dashboard/serve.mjs';
+    import { clickReserved } from './${skill}/scripts/workflows/browser.mjs';
     import { once } from 'node:events';
+    if (typeof clickReserved !== 'function') throw new Error('缺少受控发送接口');
     const server = createDashboardServer(process.argv[1], { execute: async () => {} });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');

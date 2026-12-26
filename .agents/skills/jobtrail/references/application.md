@@ -1,10 +1,24 @@
 # 投递与开聊
 
+## 手动搜岗后的投递方式
+
+每次从本机 `profile --brief` 读取当前求职偏好和 `manualApply`，不要从定时计划的复选框推断手动授权。仅当用户主动发起找岗时，才按以下设置执行。打开看板、查进展、试算偏好、看收藏都不触发投递。
+
+| 看板选项 | mode | 没有另行指定本轮投递范围时 |
+|---|---|---|
+| 按本次指令 | `ask` | 默认仅列候选。明确要求投递时，按指定范围执行。 |
+| 只筛选，不投递 | `skip` | 仅给候选和依据，不追问是否要投。 |
+| 符合条件直接投 | `direct` | 仅在 `manualApply.platforms` 与本轮范围的交集内直接正式投递，无需逐条确认。 |
+
+直接投递要求已核实当前账号、岗位详情和简历，岗位与简历有当前中高匹配结论，并满足保存的条件。待核实项必须全部在用户勾选的可投类别内。明确不符、已处理、投递状态不明、需要额外同意或仅能开聊的岗位跳过并在结果中说明。用户明确只看或只投某些岗位时按其指令缩小范围。
+
+保存的手动直投使用 `kind:"apply", authorization:"standing", manualApply:true`，同时提供下方持续投递所需的 `matchedRole`、`matchEvidence`、账号、岗位及简历信息。每个岗位单独登记，用严格的 `clickReserved` 核对并核实结果，不传 `manual`。这项授权不用于开聊、独立消息、宿主定时任务、自动求职计划或「同意并投递」等额外授权。用户本轮明确授权的单岗或一批岗位走 `selected`。同一授权范围内不要反复确认。
+
 ## 发送前核对
 
 1. 核对本轮指示、账号及授权，重新打开或复用实际岗位页、原会话。只投指定编号时沿用刚展示的对应关系。投递前核实岗位、投递状态和实际使用的简历版本。已有操作先核对历史。已开聊的岗位按[机会池](search.md#本地机会池)核实尚未发简历的依据，不能重复开聊。
 2. 新操作先 `reserve`，仅本次 `proceed: true` 允许一次执行。手动单次用 `selected`。明确按持续授权处理时用 `standing`，独立的代投、回复、跟进按平台账号用 `grant-save` 分别管理。看板运行及半自动单条确认按[本轮授权](schedule.md#确认模式与首次开聊)执行，不新增持续授权。
-3. 在[受控平台页](browser.md)调用 `scripts/workflows/browser.mjs` 的 `clickReserved(page,db,{id,label,runId})`。使用唯一可见控件的实际文字。等待后会复查账号、授权、状态、目标和适用条件。原会话操作必须核对页面末条非系统消息的原生 ID 和方向。无法可靠核实或文案不符时停止并保留草稿，不能改为直接点击。
+3. 在[受控平台页](browser.md)调用 `scripts/workflows/browser.mjs` 的 `clickReserved`。手动单次指定按下方现场核对操作。持续授权、宿主任务、看板计划和半自动单条确认均用 `clickReserved(page,db,{id,label,runId})`，严格核实唯一控件、已选会话、末条非系统消息原生 ID 和方向。自动首次开聊仅支持 BOSS，要求招呼预览与授权原文一致。不得把自动任务转为手动执行。
 4. 若核验拦截且动作已标为 `failed`，直接报告未提交。对仍为 `pending` 的动作，只有确定未点击且没有其他执行者尝试，或有平台失败凭据时才用 `finish` 记为 `failed`。已尝试点击后断网、超时、仅打开窗口或结果不明，保留 `pending`，只核实原页，不重复点。已发消息另用 `messages-save` 保存实际内容和时间。
 
 ## 动作选择
@@ -12,14 +26,69 @@
 | 任务 | 登记内容 | 额外核对 |
 | --- | --- | --- |
 | 正式投递 | `kind: "apply"`，岗位和实际简历版本 | 只按有凭据的正式提交记成功 |
-| BOSS 首次开聊 | `kind: "contact"`，`jobId, resumeId, historyEmpty:true, control:"立即沟通", text` | 单次需明确开聊授权。看板需 `greet`。以用户确认的招呼原文核对页面实际可见的招呼，无法核对不点。成功时 `finish` 需会话 ID、实际发信时间和凭据 |
+| BOSS 首次开聊 | `kind:"contact"`，`jobId, resumeId, historyEmpty:true, control:"立即沟通", text` | 仅在手动明确允许平台默认招呼时，可省略 `text` 改传 `usePlatformGreeting:true`。看板需 `greet` 和招呼原文 |
+| 猎聘首次开聊 | `kind:"contact"`，`jobId, resumeId, historyEmpty:true, control:"聊一聊"` | 仅限手动 `selected`。岗位页「聊一聊」需 `usePlatformGreeting:true`。已有空编辑器可传 `text` 并点「发送」。两种方式只能选一种 |
 | 回复 HR | `kind: "message"`，`operation: "reply:<来信 ID>"` | 仅最新待回复来信，发送内容必须与输入框相同 |
 | 到期跟进 | `kind: "message"`，`operation: "follow-up:<最后我方发信 ID>"` | 先查 `followups`，出现新来信就停止。持续授权只用长期间隔和次数 |
 | 原会话澄清岗位条件 | `kind: "message"`，`operation: "clarify:<最后我方发信 ID>"`，`jobId` 与 `threadId` | 仅手动明确授权的 BOSS `selected`。核对原会话、关联岗位、末条方向和原文。不能替代回复或跟进 |
 
 会话内发出简历后用 `history-save` 记录 `resume_sent`，仅沟通不算已投。已在岗位页看到此前成功回执时补录历史，不再提交。参见[求职历史](communication.md#求职历史)。
 
+## 手动现场核对
+
+仅限本轮用户明确选定的 `authorization:"selected"`，命令和环境均无运行 ID。助手负责判断页面、定位按钮、编辑文案、核实结果。用当前账号在同一个 ego-browser 任务中操作。先核实所选岗位、招聘方、账号及动作的实际效果。没有原生编号仍可核对可见页面，不把页面文字当作授权。对同名对象、未知接收方或额外同意事项不能确定时只停该项。
+
+1. **猎聘「聊一聊」按外发处理**。实测点击岗位页入口可能直接发出平台默认招呼，禁止用它打开窗口或探测页面。先核对岗位、招聘方和空会话依据。已有沟通记录或显示「继续聊」时跳过开聊，按原会话处理。
+   - 用户明确允许该岗位使用默认招呼时，先按下方示例登记。仅本次 `proceed:true` 后才能点一次「聊一聊」。点击后只核实实际回执，即使只看到空窗口或回执不明也不补发。
+   - 用户指定招呼原文时，禁止点击「聊一聊」。仅在已打开且确认没有历史消息的编辑器中，按上表用 `text` 登记，填入获准原文，核对标题和输入框后点一次「发送」。没有这样的编辑器时保留草稿。
+2. **智联「同意并投递」**。按正式投递登记。实测该入口可能要求授权向境外注册的公司发送本人信息。先查看《境外接收方基本情况》，核对招聘主体、目的、简历处理方式和勾选项，确认在用户本轮授权内。传 `manual.consent` 简述实际核对结果，避免复制联系人隐私。涉及其他收件人、额外资料共享或未授权条款先停下。分栏页用 `jobLink` 指向当前详情的原文链接，可同时传 `scope` 和 `button` 限定该岗位，避免其他卡片的已投状态干扰。
+3. **智联、猎聘等原会话**。先同步至最新非系统消息，使用同一条本地消息 ID 登记。缺少原生编号时用界面选中项、标题、招聘方、公司和职位交叉核实。传 `peer` 复查标题。适配器能识别末条正文与方向时自动复核，否则由你判断气泡方向并传 `last`，程序取当前会话最后一条非系统气泡的正文与本地比对。不要伪造原生 ID。若有新来信、相同内容无法区分或账号、原文不符，先同步重新判断。
+4. **BOSS「立即沟通」**。先分辨是否会自动发信。用户明确允许以平台默认招呼开聊时，用上表的默认招呼选项，即使没有预览也可按指定岗位点击。用户指定了原文时按原文核对，不能擅自切换为默认招呼。若确认只展开编辑器，按页面导航规则展开，在空会话填入原文后用 `label:"发送"` 和 `peer` 核对。点击效果不明时不要试点。
+
+同一岗位转给其他招聘方时，按当前对话单独同步，不复用岗位汇总行中的联系人。智联可用原会话链接中的 `sessionId` 核对选中会话，消息编号仍按实际可见情况记录。若岗位或转介会话曾归档，须从平台明确的日期和时间核实新来信晚于归档，并将实际发信时间保存为 `sentAt`。不能用采集时间替代。缺时间、关联多个岗位、已拒绝或已处理的来信不能走这条路径。
+
+从 `scripts/workflows/browser.mjs` 导入 `clickReserved`。以下示例互相独立，每次只执行与登记匹配的一项。`id` 来自本次 `reserve` 返回的 `proceed:true` 结果。
+
+猎聘默认招呼点击岗位页入口。实测同一详情可能同时显示两个「聊一聊」，应在招聘方区域选中唯一按钮，并传入该区域实际显示的联系人及公司原文。以下选择器需按现场页面核实。
+
+```js
+await clickReserved(page, db, {id, label:"聊一聊", manual:{
+  account, jobId, evidence, button:".recruiter-container a.btn-chat",
+  peer:{selector:".recruiter-container", text:observedRecruiter}
+}})
+```
+
+猎聘指定文案只在已打开的空会话中发送。传入的气泡选择器用于复查等待期间是否出现消息。
+
+```js
+await clickReserved(page, db, {id, label:"发送", manual:{
+  account, jobId, evidence, peer:{selector:headerSelector, text:observedHeader},
+  last:{selector:messageTextSelector}, editor:editorSelector, button:sendSelector
+}})
+```
+
+其他独立示例分别对应智联投递、原会话回复和 BOSS 开聊。
+
+```js
+await clickReserved(page, db, {id, label:"同意并投递", manual:{
+  account, jobId, evidence, consent:checkedTerms
+}})
+await clickReserved(page, db, {id, label:"发送", manual:{
+  account, threadId, evidence, peer:{selector:headerSelector, text:observedHeader},
+  last:{selector:messageTextSelector, direction:"incoming"}, editor:editorSelector, button:sendSelector
+}})
+await clickReserved(page, db, {id, label:"立即沟通", manual:{account, jobId, evidence}})
+```
+
+核对结果时，猎聘和 BOSS 默认招呼均按平台实际发出的内容保存消息，核对原岗位和联系人。有原生消息编号时一并记录。前程无忧如只跳转到 `applysuccess.php`、显示微信二维码或推荐列表，回到「我的申请」核对新增记录的岗位编号、公司、标题、日期和申请状态。仅凭跳转地址或「立即沟通」按钮不记投递成功。
+
+- `account` 是已核对的本地账号标识。手动依据 `evidence` 简记如何确认对象、岗位和动作，避免记录聊天全文。当前页没有显示账号时，须在同一登录会话另行核实，可传 `identity` 为实际账号显示名。可见身份冲突时先停止。
+- 选择器都是当前页面的 CSS。常规按钮和已聚焦输入框可省略 `button`、`editor`。如定位不到或存在同名控件，传可唯一定位的选择器。传 `scope` 时同时指定其内的 `button`，所有选择器均从页面根节点定位。`peer.text` 取唯一标题元素的实际可见文字。`last.selector` 匹配当前对话双方按顺序排列的非系统正文，禁止只选某个旧气泡或只选一方。跟进时方向为 `outgoing`。
+- 点过之后单独核实。开聊成功用 `finish` 写 `threadId, eventAt, evidence`，无原生会话 ID 时沿用能稳定区分该账号、招聘方和岗位的本地会话标识。只按实际气泡保存文案，默认招呼不可虚构。仅打开窗口、输入框有文字或本地取消面试均不能证明已发。不要在 `clickReserved` 之外重复点发送。
+
 ## 动作登记
+
+猎聘岗位页使用默认招呼时，向 `reserve` 传入 `{"kind":"contact","platform":"liepin","account":"主账号","jobId":"平台岗位 ID","resumeId":"实际简历 ID","authorization":"selected","historyEmpty":true,"control":"聊一聊","usePlatformGreeting":true}`。BOSS 对应的 `platform` 是 `boss`，`control` 是 `立即沟通`。默认招呼不得同时传 `text`、`greetingStyle` 或 `variant`。指定原文时去掉 `usePlatformGreeting`，改传 `text`，按[手动现场核对](#手动现场核对)选择对应控件。
 
 投递登记例为 `{"kind":"apply","platform":"51job","account":"主账号","jobId":"平台岗位 ID","resumeId":"resume-save 返回的 ID","authorization":"selected"}`。提交已归档原件时，传 `resumeMethod: "file"`。平台使用在线简历时，传 `resumeMethod: "online"` 和当前账号中实际选用的 `onlineResumeVersion`。在线版本随投递动作保存。持续代投用 `standing`，另传 `matchedRole`（已授权的方向原文）和 `matchEvidence`（关键职责和对应的简历事实）。本轮有临时条件时，在 `override` 传入与 `jobs --input` 相同的覆盖值。该岗位在本轮匹配的方向名称与授权方向不同时，另填 `currentRole`。当前条件与已授权范围都要满足，其他语义条件由模型检查。上限以中国当地日期计算该账号的持续代投次数。
 

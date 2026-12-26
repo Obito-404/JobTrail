@@ -5,6 +5,7 @@ import { saveSearchBatch } from '../search-batch.mjs';
 import { transaction } from '../core.mjs';
 import { validateDispatch } from '../actions.mjs';
 import { runContext } from '../scheduler/authorization.mjs';
+import { resolveRunId } from '../scheduler/state.mjs';
 import { listJobs, saveJobs } from '../listings.mjs';
 import { listMessages } from '../messages.mjs';
 import { listActions, listHistory } from '../history.mjs';
@@ -12,6 +13,7 @@ import { requireStep } from '../scheduler/limits.mjs';
 import { accessStep, guardedPage, readBarrier, stopAccess, waitForDispatch } from '../access/browser.mjs';
 import { assertActiveAccount, readProfile } from '../profile.mjs';
 import { actionType, recordActivity } from '../scheduler/activity.mjs';
+import { inspectSelected, verifySelectedMessage } from './selected.mjs';
 
 // A view or a missing local record cannot promote a pending action.
 export async function compareApplications(page,db,{platform,account,runId}) {
@@ -93,58 +95,83 @@ function currentPage(spec) {
     .filter(n=>n.getClientRects().length).map(n=>n.innerText?.trim()).filter(Boolean));
   return { href:location.href, threadId:selected?.getAttribute('data-thread-id'),
     text:(editor?.value ?? editor?.innerText ?? '').trim(),
-    identity:identities.size===1 ? [...identities][0] : null,
+    identity:identities.size===1 ? [...identities][0] : null, ambiguousIdentity:identities.size>1,
     blocked:/安全验证|滑动验证|登录后查看|请先登录|人机验证|访问受限/.test(document.title+' '+document.body.innerText.slice(0,1000)),
     limited:/访问过于频繁|操作过于频繁|Too Many Requests/i.test(document.title+' '+document.body.innerText.slice(0,300)) };
 }
 
-// Manual and automatic actions must match the reservation's execution mode.
-// A timeout or navigation error leaves it pending for subsequent verification.
-export async function clickReserved(page, db, {id,runId,label}) {
-  const lookup = db.prepare("SELECT body FROM actions WHERE id=? AND status='pending'");
-  const row = lookup.get(id);
-  if (!row) throw new Error('没有待执行动作');
-  const action = JSON.parse(row.body);
-  const {platform,account,kind}=action;
-  if ((action.automationRunId ?? null)!==(runId ?? null) || action.dispatchedAt) throw new Error('动作已尝试或不在本轮');
-  await waitForDispatch(db,runId,platform);
-  const site = adapter(platform);
-  const controls = await site.controls(page);
-  const current = await page.evaluate(currentPage,{...site.spec,contact:kind==='contact'});
-  if (current.limited || current.blocked) stopAccess(db,runId,platform,current.limited?'limited':'blocked');
-  const anchored=kind==='message' && (runId!=null || /^(reply|follow-up|clarify):/.test(action.operation));
-  const live = kind==='message' ? await site.latestMessage(page,action.operation.startsWith('clarify:')) : null;
-  const url = new URL(current.href);
+// Standing grants and worker runs may only use the adapter's native evidence.
+// A selected action without a manual inspection keeps this stricter path.
+function inspectStrict({site,action,label,current,controls,live,anchored}) {
+  const {kind,platform} = action;
   const allowed = kind==='apply' ? site.spec.apply : kind==='contact' ? site.spec.greet : ['发送'];
-  if (current.blocked || url.protocol!=='https:' || !url.hostname.endsWith('.'+site.spec.domain) ||
-    !allowed?.includes(label) || controls.filter(x=>x===label).length!==1) throw new Error('无法唯一核对可用操作');
+  if (!allowed?.includes(label) || controls.filter(x=>x===label).length!==1) throw new Error('无法唯一核对可用操作');
+  if (kind==='apply' && controls.some(c=>site.spec.selectedApply?.includes(c))) {
+    throw new Error('页面同时存在额外同意事项，请先核实当前岗位的投递范围');
+  }
   if (kind==='message') {
     if (live?.readOnly) throw new Error('页面仅可核对消息内容，缺少原生会话或消息编号');
-    // A manual first message has no previous bubble. Require a native thread ID.
-    const identified = anchored && platform === 'boss' ? Boolean(live?.id) : current.threadId===action.target;
     if (anchored && (!live?.id || !live.direction || (platform !== 'boss' && live.threadId !== action.target))) {
       throw new Error('无法核对页面最新消息，请保留草稿并核对原会话');
     }
-    if (action.operation.startsWith('clarify:') && (runId || platform!=='boss' || !action.jobId || live?.direction!=='outgoing')) {
-      throw new Error('只允许在指定的原会话中核实岗位条件');
-    }
+    const identified = anchored && platform === 'boss' ? Boolean(live?.id) : current.threadId===action.target;
     if (!identified || current.text!==action.text) throw new Error('当前会话或文案与登记不符');
   } else {
     const jobId=action.jobId ?? action.target;
     if (!publicJobUrl(current.href,platform,jobId) || controls.some(c=>['已申请','已投递','继续沟通','继续聊','沟通中'].includes(c))) {
       throw new Error('岗位不一致或已处理');
     }
+    if (kind==='contact' && current.text!==action.text) throw new Error('无法核对首次招呼原文，停止开聊');
   }
+  return {selector:'text='+JSON.stringify(label)};
+}
+
+// Manual and automatic actions must match the reservation's execution mode.
+// A timeout or navigation error leaves it pending for subsequent verification.
+export async function clickReserved(page, db, {id,runId,label,manual}) {
+  runId = resolveRunId(runId);
+  const lookup = db.prepare("SELECT body FROM actions WHERE id=? AND status='pending'");
+  const row = lookup.get(id);
+  if (!row) throw new Error('没有待执行动作');
+  const action = JSON.parse(row.body);
+  const {platform,account,kind}=action;
+  if ((action.automationRunId ?? null)!==(runId ?? null) || action.dispatchedAt) throw new Error('动作已尝试或不在本轮');
+  const selected = manual !== undefined;
+  if (selected && (runId != null || action.authorization !== 'selected')) {
+    throw new Error('仅手动单次授权可使用现场页面核对');
+  }
+  if (!selected && kind==='contact' && (platform!=='boss' || action.usePlatformGreeting)) {
+    throw new Error('此开聊方式需手动核对页面');
+  }
+  await waitForDispatch(db,runId,platform);
+  const site = adapter(platform);
+  const controls = await site.controls(page);
+  const composer = selected && kind==='contact' && label==='发送';
+  const current = await page.evaluate(currentPage,{...site.spec,contact:kind==='contact' && !composer});
+  if (current.limited || current.blocked) stopAccess(db,runId,platform,current.limited?'limited':'blocked');
+  const anchored=kind==='message' && (runId!=null || /^(reply|follow-up|clarify):/.test(action.operation));
+  const live = kind==='message' || composer ? await site.latestMessage(page,action.operation.startsWith('clarify:')) : null;
+  const url = new URL(current.href);
+  if (url.protocol!=='https:' || url.port || url.username || url.password || !url.hostname.endsWith('.'+site.spec.domain)) {
+    throw new Error('当前操作不在指定平台');
+  }
+  const context = {site,action,label,current,controls,live,anchored};
+  const selection = selected ? await inspectSelected(page,manual,context) : inspectStrict(context);
   const invalid = transaction(db,()=>{
     const {profile,plan}=checkAccount(db,runId,platform,account);
     const identity=profile.activeAccounts.find(a=>a.platform===platform)?.label;
-    if (!current.identity || identity!==current.identity || lookup.get(id)?.body!==row.body) throw new Error('页面账号或动作已变化');
-    if (kind==='contact' && current.text!==action.text) throw new Error('无法核对首次招呼原文，停止开聊');
+    const observedIdentity = current.identity || (selected && !current.ambiguousIdentity && manual.identity);
+    if (!observedIdentity || identity!==observedIdentity || lookup.get(id)?.body!==row.body) throw new Error('页面账号或动作已变化');
     if (kind==='message') {
       const latest=listMessages(db,platform,account,action.target).at(-1);
       if (anchored && (!latest || action.operation.split(':').slice(1).join(':')!==latest.id)) throw new Error('会话有新消息');
-      if (!anchored && (latest || live)) throw new Error('已有聊天记录，请先核实最新消息再回复');
-      if (live && (live.id!==(latest.sourceId ?? latest.id) || live.direction!==latest.direction)) {
+      if (action.operation.startsWith('clarify:') && (runId || platform!=='boss' || !action.jobId || latest?.direction !== 'outgoing')) {
+        throw new Error('只允许在末条为我方发信的指定原会话中核实岗位条件');
+      }
+      if (!anchored && (latest || live || selection.chat?.latest || selection.observed?.last)) throw new Error('已有聊天记录，请先核实最新消息再回复');
+      if (!anchored && current.threadId !== action.target) throw new Error('首次开聊请按岗位登记 contact 或核对原生会话编号');
+      if (selected) verifySelectedMessage(manual,selection,live,latest);
+      if (live?.id && (live.id!==(latest.sourceId ?? latest.id) || live.direction!==latest.direction)) {
         throw new Error('页面最新消息与本地会话不一致，请先同步');
       }
     }
@@ -159,11 +186,12 @@ export async function clickReserved(page, db, {id,runId,label}) {
       return error;
     }
     requireStep(db,plan?.config,runId,platform,'click');
+    if (selected) action.manualCheck = {label, evidence:manual.evidence, ...(manual.consent ? {consent:manual.consent} : {})};
     action.dispatchedAt=new Date().toISOString();
     recordActivity(db,runId,'dispatch',platform,{action:actionType(action)});
     db.prepare('UPDATE actions SET body=?,updated_at=? WHERE id=?').run(JSON.stringify(action),action.dispatchedAt,id);
   });
   if (invalid) throw invalid;
-  await page.click('text='+JSON.stringify(label));
+  await page.click(selection.selector);
   return { id,status:'pending', verify:true };
 }

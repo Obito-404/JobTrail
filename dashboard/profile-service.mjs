@@ -7,7 +7,7 @@ import {
   resumeText, resumeVersion, resumeVersions, restoreResume, saveSetting, setting, transaction,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { previewSelection } from '../.agents/skills/jobtrail/scripts/insights.mjs';
-import { describeSearch } from '../.agents/skills/jobtrail/scripts/profile.mjs';
+import { activeAccounts, describeSearch, manualApplyStatus, writeManualApply } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { jobCard } from './snapshot.mjs';
 import { formattedBlocks, validTypography } from './resume-format.mjs';
 import { extractPdfText, ResumePdfError } from './resume-pdf.mjs';
@@ -24,6 +24,7 @@ export class ProfileError extends Error {
 }
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const preferenceFields = [...Object.keys(defaultPrefs), 'manualApply'];
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 function onlyKeys(input, fields) {
   if (!isObject(input) || Object.keys(input).some(k => !fields.includes(k))) {
@@ -61,7 +62,16 @@ function view(db, directory) {
   const preferences = effectivePrefs(db);
   const versions = Object.fromEntries(Object.entries(preferences)
     .map(([key, value]) => [key, digest(JSON.stringify(value))]));
-  return { resume, history: resumeVersions(db), preferences, search: describeSearch(preferences), versions, greetingFields, greetingStyles, workScheduleLabels, companySizeBands, allowedReviewCategoryLabels,
+  const policy = manualApplyStatus(db, preferences);
+  const accounts = activeAccounts(db).map(({platform,account,label}) => ({platform,account,label}))
+    .sort((a,b) => a.platform.localeCompare(b.platform));
+  // Bind a direct-submission choice to the settings and accounts the person saw.
+  // Ignore login probe timestamps and avoid exposing internal account IDs.
+  versions.manualApply = digest(JSON.stringify([setting(db,'manualApply',null), accounts, preferences]));
+  const manualApplyAccounts = accounts.map(({platform,label}) =>
+    ({platform,label,authorized:policy.platforms.includes(platform)}));
+  return { resume, history: resumeVersions(db), preferences:{ ...preferences, manualApply:policy.mode }, manualApplyAccounts,
+    search: describeSearch(preferences), versions, greetingFields, greetingStyles, workScheduleLabels, companySizeBands, allowedReviewCategoryLabels,
     homeLabel: setting(db, 'dashboardHome', null)?.address ?? null };
 }
 
@@ -96,16 +106,17 @@ export function restoreVersion(directory, input) {
 
 export function previewPreferences(directory, input) {
   onlyKeys(input, ['preferences']);
-  onlyKeys(input.preferences, Object.keys(defaultPrefs));
+  onlyKeys(input.preferences, preferenceFields);
+  const { manualApply, ...filters } = input.preferences;
   const db = openStore(DatabaseSync, directory);
   try {
     db?.exec('BEGIN');
     try {
-      validatedPreferences(db, input.preferences);
+      validatedPreferences(db, filters);
     } catch (error) {
       throw new ProfileError(error.code || error instanceof TypeError ? '请检查偏好格式。' : error.message);
     }
-    const { before, after, rows, search, exclusions } = previewSelection(db, input.preferences);
+    const { before, after, rows, search, exclusions } = previewSelection(db, filters);
     return { before, after, search, exclusions, jobs: rows.map(jobCard) };
   } finally { db?.close(); }
 }
@@ -174,9 +185,10 @@ function revisedResume(db, input, fromPdf) {
 
 export function saveDashboardProfile(directory, input, fromPdf = null) {
   onlyKeys(input, ['resume','preferences','versions']);
-  const fields = Object.keys(defaultPrefs);
+  const fields = preferenceFields;
   const changes = input.preferences === undefined ? {} : input.preferences;
   onlyKeys(changes, fields);
+  const { manualApply, ...filters } = changes;
   const keys = Object.keys(changes);
   if (!keys.length && !input.resume) throw new ProfileError('没有待保存的修改。');
   if (keys.length) onlyKeys(input.versions, fields);
@@ -190,13 +202,14 @@ export function saveDashboardProfile(directory, input, fromPdf = null) {
       if (conflicts.length) throw new ProfileError('其他窗口或聊天已修改同一项，本次没有覆盖。', 409, conflicts);
       let prefs, resume;
       try {
-        if (keys.length) prefs = validatedPreferences(db, changes);
+        if (Object.keys(filters).length) prefs = validatedPreferences(db, filters);
         if (input.resume) resume = revisedResume(db, input.resume, fromPdf);
+        if (prefs) saveSetting(db, 'preferences', prefs);
+        if (Object.hasOwn(changes, 'manualApply')) writeManualApply(db, manualApply);
       } catch (error) {
         if (error.code || error instanceof TypeError) throw new ProfileError('请检查档案内容和选项格式。');
         throw new ProfileError(error.message);
       }
-      if (prefs) saveSetting(db, 'preferences', prefs);
       if (resume) activateResume(db, resume);
       return view(db, directory);
     });

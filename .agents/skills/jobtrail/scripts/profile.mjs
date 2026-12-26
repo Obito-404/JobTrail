@@ -14,6 +14,48 @@ export function activeAccounts(db) {
   return setting(db, 'activeAccounts', []);
 }
 
+// This opt-in is for searches the user starts in chat. A plan or a host
+// task has its own grants, and changing search filters never adds accounts.
+export function manualApplyStatus(db, prefs = effectivePrefs(db)) {
+  const saved = setting(db, 'manualApply', null);
+  const mode = saved?.mode ?? 'ask';
+  const accounts = activeAccounts(db).filter(a => prefs.platforms.includes(a.platform));
+  const platforms = mode === 'direct' ? accounts.filter(a => saved.accounts.some(
+    item => item.platform === a.platform && item.account === a.account
+  )).map(a => a.platform) : [];
+  return { mode, platforms };
+}
+
+export function manualApplyGrant(db, platform, account) {
+  const scope = effectivePrefs(db);
+  const saved = setting(db, 'manualApply', null);
+  if (saved?.mode !== 'direct' || !scope.locations.length || !scope.roles.length ||
+      !scope.platforms.includes(platform) ||
+      !activeAccounts(db).some(a => a.platform === platform && a.account === account) ||
+      !saved.accounts.some(a => a.platform === platform && a.account === account)) return null;
+  return { scope, maxPerDay:null, revision:saved.revision };
+}
+
+export function saveManualApply(db, mode) {
+  return transaction(db, () => writeManualApply(db, mode));
+}
+
+// The preferences editor calls this inside the same write as its filter edits.
+export function writeManualApply(db, mode) {
+  choice(mode, ['ask','skip','direct'], '手动搜岗后的投递方式');
+  const prefs = effectivePrefs(db);
+  const accounts = [];
+  if (mode === 'direct') {
+    if (!prefs.roles.length || !prefs.locations.length) throw new Error('请先设置求职方向和工作地点');
+    for (const {platform, account} of activeAccounts(db)) {
+      if (prefs.platforms.includes(platform)) accounts.push({platform, account});
+    }
+    if (!accounts.length) throw new Error('请先核实至少一个已选求职平台的账号');
+  }
+  saveSetting(db, 'manualApply', { mode, accounts, revision:randomUUID() });
+  return manualApplyStatus(db, prefs);
+}
+
 export function saveActiveAccount(db, input) {
   const platform = platformId(input.platform);
   const account = requiredString(input.account, '当前平台账号标识');
@@ -65,6 +107,7 @@ export function readProfile(db, override, { brief = false } = {}) {
   const preferences = effectivePrefs(db);
   const summary = {
     preferences,
+    manualApply: manualApplyStatus(db, preferences),
     search: describeSearch(override ? effectivePrefs(db, override) : preferences),
     homeConfigured: Boolean(setting(db, 'dashboardHome', null)),
   };

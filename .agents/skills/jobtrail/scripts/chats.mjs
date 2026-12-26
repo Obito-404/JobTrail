@@ -104,14 +104,14 @@ export function chatTranscript(db, key) {
   const identities = db.prepare(`
     SELECT platform, account, thread AS threadId FROM messages
     UNION SELECT platform, account, target FROM actions
-      WHERE kind='message' AND status='verified' AND json_extract(body,'$.text') IS NOT NULL
+      WHERE kind IN ('message','contact') AND status='verified' AND json_extract(body,'$.text') IS NOT NULL
   `);
   for (const identity of identities.iterate()) {
     if (chatKey(identity) !== key) continue;
     const {platform,account,threadId}=identity;
     const messages=listMessages(db,platform,account,threadId,true);
     const actions=db.prepare(`SELECT id,body FROM actions
-      WHERE kind='message' AND status='verified' AND platform=? AND account=? AND target=? ORDER BY id`)
+      WHERE kind IN ('message','contact') AND status='verified' AND platform=? AND account=? AND target=? ORDER BY id`)
       .all(platform,account,threadId).map(row=>({id:row.id,body:JSON.parse(row.body)})).filter(row=>row.body.text);
     includeVerified({messages},actions);
     return messages;
@@ -161,7 +161,7 @@ export function chats(db, platform, account, threadId) {
   for (const msg of listMessages(db,platform,account,threadId,true)) group(msg).messages.push(msg);
   for (const row of listActions(db,platform,account,[]).reverse()) {
     const a=row.body;
-    if (row.status !== 'verified' || a.kind !== 'message' || !a.text || (threadId && threadId!==a.target)) continue;
+    if (row.status !== 'verified' || !['message','contact'].includes(a.kind) || !a.text || (threadId && threadId!==a.target)) continue;
     group({...a,threadId:a.target}).actions.push(row);
   }
   const pipeline = listPipeline(db,platform,account,[],{includeUnlinked:true,thread:threadId});

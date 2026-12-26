@@ -6,9 +6,10 @@
   const degrees = { any: '不限', middle_school: '初中及以下', high_school: '高中及以下', associate: '大专及以下',
     bachelor: '本科及以下', master: '硕士及以下', doctorate: '博士及以下' };
   const companyModes = { prefer: '优先推荐', avoid: '降低优先级', blocked: '屏蔽（不投递）' };
+  const manualApplyModes = { ask:'按本次指令', skip:'只筛选，不投递', direct:'符合条件直接投' };
   const titles = { resume: '简历', locations: '工作地点', roles: '岗位方向', monthlyMinCny: '薪酬下限', monthlyMaxCny: '薪酬上限',
     schedule: '作息偏好', doubleWeekend: '作息偏好', platforms: '求职平台', educationMax: '学历门槛', companySize: '公司人数',
-    allowReviewCategories: '条件不明确时投递',
+    manualApply: '手动搜岗后', allowReviewCategories: '条件不明确时投递',
     required: '必须条件', preferred: '优先条件', maxDistanceKm: '最大距离', preferredDistanceKm: '优先距离',
     unknownDistance: '未知距离', preferredAreas: '优先区域', excludedAreas: '排除区域', companies: '公司推荐偏好',
     followupDays: '跟进间隔', maxFollowups: '跟进次数', greeting:'招呼文案' };
@@ -70,7 +71,7 @@
         source: null, prefs: {}, pending: {}, salaryMode: 'unset', overviewMode: true,
         loading: false, saving: false, error: '', notice: '', conflicts: [],
         preview: null, previewError: '', previewTimer: null, previewSeq: 0, previewing: false,
-        degrees, companyModes, titles, reviewHints,
+        degrees, companyModes, titles, reviewHints, manualApplyModes, reauthorizeManualApply:false,
       };
     },
     computed: {
@@ -87,9 +88,12 @@
           prefs.monthlyMaxCny = null;
         }
         for (const key of ['maxDistanceKm','preferredDistanceKm']) if (prefs[key] === '') prefs[key] = null;
+        const saved = { manualApply:'ask', ...this.source.preferences };
         for (const [key, value] of Object.entries(prefs)) {
-          if (different(value, this.source.preferences[key])) changes[key] = value;
+          if (different(value, saved[key])) changes[key] = value;
         }
+        // Reconfirming a changed account deliberately resubmits the same mode.
+        if (this.reauthorizeManualApply && prefs.manualApply === 'direct') changes.manualApply = 'direct';
         return changes;
       },
       dirty() { return Object.keys(this.edits).length > 0; },
@@ -99,6 +103,7 @@
         delete changes.followupDays;
         delete changes.maxFollowups;
         delete changes.greeting;
+        delete changes.manualApply;
         return JSON.stringify(changes);
       },
       greetingStyle() {
@@ -157,6 +162,26 @@
         const allowed = this.prefs.allowReviewCategories ?? [];
         return allowed.length ? allowed.join('、') : '全部先核实';
       },
+      manualAccounts() {
+        return (this.prefs.platforms ?? []).map(platform => {
+          const account = this.source.manualApplyAccounts?.find(row => row.platform === platform);
+          const name = this.platforms[platform] || platform;
+          return { platform, display:account?.label ? name + ' · ' + account.label : name,
+            verified:!!account?.label, authorized:!!account?.authorized };
+        });
+      },
+      pendingAccounts() {
+        return this.manualAccounts.filter(row => row.verified && !row.authorized);
+      },
+      manualGrantSummary() {
+        if (this.edits.manualApply !== 'direct') return '';
+        return this.manualAccounts.filter(row => row.verified).map(row => row.display).join('、');
+      },
+      manualApplyOverview() {
+        const mode = this.manualApplyModes[this.prefs.manualApply];
+        if (this.prefs.manualApply !== 'direct') return mode;
+        return [mode, ...this.manualAccounts.map(row => row.display + '（' + this.manualAccountStatus(row) + '）')].join('\n');
+      },
       overviewSections() {
         if (!this.source) return [];
         const p = this.prefs;
@@ -180,7 +205,7 @@
             ['作息',schedules],['求职平台',list(p.platforms.map(id=>this.platforms[id] || id))]] },
           { title:'公司与筛选', key:'companies', fields:[['公司规模',companySize],['公司名单',companyList],
             ['必须条件',p.required.filter(s=>s.trim()).join('\n') || '无'],['优先条件',p.preferred.filter(s=>s.trim()).join('\n') || '无'],
-            ['条件不明确',reviewRule,'allowReview']] },
+            ['手动搜岗后',this.manualApplyOverview,'manualApply'],['条件不明确',reviewRule,'allowReview']] },
           { title:'距离与区域', key:'distance', fields:[['住址',this.source.homeLabel || '未设置'],['通勤距离',this.distanceSummary],
             ['距离未知时',({review:'有上限时待核实',keep:'保留候选',exclude:'排除岗位'})[p.unknownDistance]],
             ['优先区域',list(this.tagValues('preferredAreas'),'无')],['排除区域',list(this.tagValues('excludedAreas'),'无')]] },
@@ -232,7 +257,8 @@
         this.schedulePreview();
       },
       fillPreferences(preferences) {
-        this.prefs = clone(preferences);
+        this.prefs = { manualApply:'ask', ...clone(preferences) };
+        this.reauthorizeManualApply = false;
         const { monthlyMinCny: min, monthlyMaxCny: max } = this.prefs;
         this.salaryMode = min > 0 || max > 0 ? 'range' : min === 0 ? 'any' : 'unset';
         this.prefs.monthlyMinCny = min > 0 ? min : '';
@@ -278,8 +304,8 @@
       },
       finishTrial() {
         this.$refs.trial.close();
-        const { followupDays, maxFollowups, greeting } = this.prefs;
-        this.fillPreferences({ ...this.source.preferences, followupDays, maxFollowups, greeting });
+        const { followupDays, maxFollowups, greeting, manualApply } = this.prefs;
+        this.fillPreferences({ ...this.source.preferences, followupDays, maxFollowups, greeting, manualApply });
         this.notice = '已退出本次试算，正在显示已保存的条件。';
       },
       async load() {
@@ -341,6 +367,11 @@
       changeReviewAllowance() {
         this.prefs.allowReviewCategories = this.source.allowedReviewCategoryLabels.filter(label => this.prefs.allowReviewCategories.includes(label));
       },
+      manualAccountStatus(row) {
+        if (!row.verified) return '账号未核实，暂不投递';
+        if (row.authorized) return '已授权';
+        return this.manualGrantSummary ? '保存后授权' : '未授权，暂不投递';
+      },
       insertGreeting(field) {
         const box=this.$refs.greetingText;
         const token='{'+field+'}';
@@ -365,6 +396,12 @@
         }
         if (p.maxDistanceKm && p.preferredDistanceKm > p.maxDistanceKm) return ['distance','优先距离不能大于最大距离。'];
         if (p.companies.some(row => !row.name.trim())) return ['companies','请填写公司名，或移除空白行。'];
+        if (!preferencesOnly && this.edits.manualApply === 'direct' && !this.manualGrantSummary) {
+          return ['manualApply','请先核实至少一个已选求职平台的账号，再开启直接投递。'];
+        }
+        if (!preferencesOnly && this.edits.manualApply === 'direct' && (!this.tagValues('locations').length || !this.tagValues('roles').length)) {
+          return ['basics','开启直接投递前，请先设置求职方向和工作地点。'];
+        }
         if (!preferencesOnly && p.greeting.style==='custom' && !p.greeting.template.trim()) return ['greetings','请填写自定义招呼。'];
         if (!preferencesOnly && /[{}]/.test(this.source.greetingFields.reduce(
           (text,key)=>text.replaceAll('{'+key+'}',''),p.greeting.template))) {
@@ -412,7 +449,7 @@
               <button type="button" class="button" v-if="dirty" :disabled="saving || loading" @click="reset">撤销修改</button>
               <button type="button" class="button" v-if="(!loading && !source) || (overviewMode && !dirty && source) || conflicts.length" :disabled="saving || loading" @click="load">重新读取</button>
               <button v-if="source" type="button" class="button" :class="{primary:overviewMode && !dirty}" :disabled="saving || loading" @click="setOverview(!overviewMode)">{{ overviewMode ? '修改偏好' : '查看总览' }}</button>
-              <button type="button" class="button primary" v-if="source && (!overviewMode || dirty)" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : '保存偏好' }}</button>
+              <button type="button" class="button primary" v-if="source && (!overviewMode || dirty)" :disabled="saving || loading || !dirty" @click="review">{{ saving ? '正在保存…' : manualGrantSummary ? '保存并授权投递' : '保存偏好' }}</button>
             </div>
           </div>
           <p class="status-line" v-if="!connected">请运行「打开投递看板」后再查看或编辑档案。离线快照不包含偏好。</p>
@@ -421,13 +458,14 @@
             <template v-if="conflicts.length">发生冲突的项目为{{ conflicts.map(k => titles[k]).join('、') }}。请保留需要的草稿，再重新读取。</template>
           </p>
           <p class="profile-saved" role="status" v-else-if="notice">{{ notice }}</p>
+          <p v-if="manualGrantSummary" class="profile-saved manual-grant" role="status">保存后可直接投递的账号　{{ manualGrantSummary }}</p>
         </div>
 
         <section v-if="source && overviewMode" class="preference-overview" aria-label="偏好总览">
           <div class="preference-overview-grid">
             <section v-for="group in overviewSections" :key="group.title" class="panel preference-overview-card">
               <header><h2>{{ group.title }}</h2><button type="button" class="profile-link" :aria-label="'修改'+group.title" @click="openPreferenceSection(group.key)">修改</button></header>
-              <dl><div v-for="[label,value,editKey] in group.fields" :key="label"><dt>{{ label }}</dt><dd :class="{'pref-value-empty':value==='无'||value==='未设置','pref-value-emphasis':label==='薪酬范围'}">{{ value }} <button v-if="editKey" type="button" class="profile-link pref-inline-edit" :aria-label="'修改'+label+'时的投递规则'" @click="openPreferenceSection(editKey)">修改规则</button></dd></div></dl>
+              <dl><div v-for="[label,value,editKey] in group.fields" :key="label"><dt>{{ label }}</dt><dd :class="{'pref-value-empty':value==='无'||value==='未设置','pref-value-emphasis':label==='薪酬范围'}">{{ value }} <button v-if="editKey" type="button" class="profile-link pref-inline-edit" :aria-label="editKey==='manualApply' ? '修改手动搜岗后的投递规则' : '修改'+label+'时的投递规则'" @click="openPreferenceSection(editKey)">修改规则</button></dd></div></dl>
             </section>
           </div>
         </section>
@@ -450,7 +488,7 @@
                     </select></label>
                     <fieldset class="platform-picks">
                       <legend>求职平台</legend>
-                      <label v-for="(name,id) in platforms" :key="id"><input type="checkbox" :value="id" v-model="prefs.platforms">{{ name }}</label>
+                      <label v-for="(name,id) in platforms" :key="id"><input type="checkbox" :value="id" v-model="prefs.platforms" @change="reauthorizeManualApply=false">{{ name }}</label>
                     </fieldset>
                   </div>
                 </section>
@@ -522,6 +560,29 @@
                     <button type="button" class="icon-action remove" :aria-label="'移除' + titles[key] + (i + 1)" @click="prefs[key].splice(i,1)">×</button>
                   </div>
                 </section>
+              </div>
+            </details>
+            <details ref="manualApply">
+              <summary>手动搜岗后<span>{{ manualApplyModes[prefs.manualApply] }}</span></summary>
+              <div class="pref-fields">
+                <fieldset class="platform-picks schedule-picks" aria-label="手动搜岗后的投递方式">
+                  <label v-for="(name,id) in manualApplyModes" :key="id">
+                    <input type="radio" name="manual-apply" v-model="prefs.manualApply" :value="id" @change="reauthorizeManualApply=false">{{ name }}
+                  </label>
+                </fieldset>
+                <p class="profile-help" v-if="prefs.manualApply==='ask'">只说找岗位时先给你候选，明确要求投递时再投。</p>
+                <p class="profile-help" v-else-if="prefs.manualApply==='skip'">找岗时只列出候选，之后可以单独指定岗位投递。</p>
+                <template v-else>
+                  <p class="profile-help">你主动让助手找岗时，只投符合已保存偏好、与简历中高匹配的岗位。未知条件须全部在下方规则中获准。</p>
+                  <p class="profile-help">仅授权已核实账号的普通正式投递。首次开聊、额外信息授权需另行确认。定时计划单独设置。</p>
+                  <ul v-if="manualAccounts.length" class="manual-accounts" aria-label="直接投递账号">
+                    <li v-for="row in manualAccounts" :key="row.platform"><span>{{row.display}}</span><small>{{manualAccountStatus(row)}}</small></li>
+                  </ul>
+                  <p class="profile-help" v-if="!manualAccounts.some(row=>row.verified)">请先核实至少一个已选求职平台的账号，再开启直接投递。</p>
+                  <div class="platform-picks" v-else-if="source.preferences.manualApply==='direct' && pendingAccounts.length">
+                    <label><input type="checkbox" v-model="reauthorizeManualApply">保存时授权以上已核实的新账号直接投递</label>
+                  </div>
+                </template>
               </div>
             </details>
             <details ref="allowReview">

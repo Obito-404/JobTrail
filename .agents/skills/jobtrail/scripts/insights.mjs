@@ -211,7 +211,7 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
   const variants = new Map();
   for (const row of actions) {
     const msg = row.body;
-    if (row.status !== 'verified' || msg.kind !== 'message' || !msg.variant) continue;
+    if (row.status !== 'verified' || !['message','contact'].includes(msg.kind) || !msg.text || !msg.variant) continue;
     const key = threadKey({ ...msg, threadId: msg.target });
     if (!variants.has(key) || row.id < variants.get(key).id) variants.set(key, row);
   }

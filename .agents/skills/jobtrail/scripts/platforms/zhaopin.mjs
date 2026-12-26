@@ -8,6 +8,7 @@ export default {
   "identity": ".c-login__top__name, .zp-welcome__username, .user-info .name, .user-name, .userName",
   "threads": ".im-session-item, .chat-list .chat-item, .conversation-list .conversation-item",
   "chat": "https://i.zhaopin.com/im",
+  "selectedApply": ["同意并投递"],
   "apply": [
     "申请职位",
     "立即投递"

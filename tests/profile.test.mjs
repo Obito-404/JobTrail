@@ -14,6 +14,7 @@ import { extractPdfText } from '../dashboard/resume-pdf.mjs';
 import {
   openStore, saveResume, readProfile, savePreferences, saveSetting, saveJobs, reserveAction,
   finishAction, listJobs, saveMatches, saveCompany, syncHistory, saveChat, greetingDraft,
+  saveActiveAccount, setting, manualApplyGrant,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 
 const draft = { id: null, label: '测试简历', content: '工作经历\n负责知识库试点', facts: ['支持内部检索'] };
@@ -59,6 +60,48 @@ test('独立偏好页不返回简历或版本，提交偏好不保存简历草�
   const after=readDashboardProfile(directory);
   assert.equal(after.resume.content,draft.content);
   assert.equal(after.history.length,1);
+});
+
+test('手动搜岗直投只授权保存时选中的账号，预览、换号和其他字段保存都不扩大范围',async t=>{
+  const {db,directory}=fixture(t);
+  const {get,send}=await http(t,directory);
+  const path='/api/profile/preferences';
+  const load=async()=> (await get(path)).json();
+  const save=(view,preferences)=>send(path,{versions:view.versions,preferences});
+  const account=(platform,id)=>saveActiveAccount(db,{platform,account:id,label:'测试账号',evidence:'已核实'});
+  const filters={roles:['开发'],locations:['深圳'],platforms:['boss']};
+  savePreferences(db,filters);
+  const initial=await load();
+  assert.equal(initial.preferences.manualApply,'ask');
+  assert.equal((await save(initial,{manualApply:'direct',locations:['广州']})).status,400);
+  assert.deepEqual(readProfile(db).preferences.locations,['深圳']);
+  account('boss','test-internal-a');
+  account('liepin','test-internal-b');
+  assert.equal((await save(initial,{manualApply:'direct'})).status,409);
+  const ready=await load();
+  assert.equal(JSON.stringify(ready.manualApplyAccounts).includes('test-internal'),false);
+  assert.equal((await send('/api/profile/preview',{preferences:{manualApply:'direct'}})).status,200);
+  assert.equal(setting(db,'manualApply',null),null);
+  const direct=await (await save(ready,{manualApply:'direct'})).json();
+  assert.equal(direct.preferences.manualApply,'direct');
+  assert.deepEqual(direct.manualApplyAccounts.filter(a=>a.authorized).map(a=>a.platform),['boss']);
+  assert.deepEqual(readProfile(db,undefined,{brief:true}).manualApply,{mode:'direct',platforms:['boss']});
+  assert.ok(manualApplyGrant(db,'boss','test-internal-a'));
+  assert.equal(setting(db,'applyGrants',null),null);
+  assert.equal(setting(db,'automationPlan',null),null);
+  const more=await (await save(direct,{platforms:['boss','liepin']})).json();
+  assert.equal(manualApplyGrant(db,'liepin','test-internal-b'),null);
+  account('boss','test-internal-c');
+  assert.equal(manualApplyGrant(db,'boss','test-internal-a'),null);
+  assert.equal(manualApplyGrant(db,'boss','test-internal-c'),null);
+  assert.equal((await save(more,{manualApply:'direct'})).status,409);
+  const renewed=await (await save(await load(),{manualApply:'direct'})).json();
+  assert.ok(manualApplyGrant(db,'boss','test-internal-c'));
+  assert.ok(manualApplyGrant(db,'liepin','test-internal-b'));
+  assert.equal((await save(renewed,{manualApply:'skip'})).status,200);
+  assert.equal(manualApplyGrant(db,'liepin','test-internal-b'),null);
+  assert.deepEqual(readProfile(db).manualApply,{mode:'skip',platforms:[]});
+  assert.equal((await save(await load(),{manualApply:'invalid'})).status,400);
 });
 
 test('网页待核实偏好试算即时反映勾选，保存后跨会话读取相同条件',async t=>{

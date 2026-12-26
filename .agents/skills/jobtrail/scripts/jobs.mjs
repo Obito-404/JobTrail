@@ -9,11 +9,12 @@ import { automationStatus, runContext, saveAutomation } from './automation.mjs';
 import { accessStep, reserveForExecution } from './access/browser.mjs';
 import { intervals, saveIntervals } from './access/intervals.mjs';
 import { resumePlatform } from './scheduler/limits.mjs';
+import { resolveRunId } from './scheduler/state.mjs';
 import { readActivity, recordActivity, reportStep } from './scheduler/activity.mjs';
 import { pendingReviews, saveReview } from './workflows/review.mjs';
 import {
   choice, finishAction, historyKinds, listActions, listHistory, listJobs, listMessages, listPipeline, listProgress,
-  openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, saveGrant,
+  openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, saveGrant, saveManualApply,
   saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
 } from './store.mjs';
 import { activeAccounts, resumeVersion, resumeVersions, restoreResume, saveActiveAccount, saveCompany } from './profile.mjs';
@@ -33,7 +34,7 @@ import { syncBossInterviews } from './boss-interviews.mjs';
 
 const writers = new Set([
   'automation-save', 'intervals-save', 'access-resume', 'interview-save', 'review-save','activity-save',
-  'prefs-save', 'resume-save', 'grant-save', 'account-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
+  'prefs-save', 'manual-apply-save', 'resume-save', 'grant-save', 'account-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
 const readers = new Set(['profile', 'automation', 'intervals','run-log', 'review-item', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
@@ -99,9 +100,9 @@ async function main() {
   if (values.brief && command !== 'profile') throw new Error('--brief 只用于读取精简档案');
 
   const selected = [...new Set((values.platform ?? []).map(platformId))];
-  const runId = process.env.JOBTRAIL_RUN_ID || values['run-id'];
+  const runId = resolveRunId(values['run-id']);
   const directory = dataDirectory((runId ? process.env.JOBTRAIL_DATA_DIR : null) ?? values['data-dir']);
-  if (runId && ['backup','restore','grant-save','account-save','prefs-save','automation-save','intervals-save','access-resume','company-save','resume-save','resume-restore','thread-save'].includes(command)) {
+  if (runId && ['backup','restore','grant-save','account-save','prefs-save','manual-apply-save','automation-save','intervals-save','access-resume','company-save','resume-save','resume-restore','thread-save'].includes(command)) {
     throw new Error('定时执行期间不能修改计划、账号、授权或档案');
   }
   if (command === 'doctor') {
@@ -268,6 +269,12 @@ async function main() {
           .filter(t => command === 'inbox' ? t.needsReply : t.followupReady);
       }
       case 'prefs-save': return savePreferences(db, input);
+      case 'manual-apply-save': {
+        if (!input || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'mode')) {
+          throw new Error('请只传入投递方式 mode，按当前求职平台和已核实账号保存');
+        }
+        return saveManualApply(db, input.mode);
+      }
       case 'resume-save': {
         requiredString(input.content, '已确认的简历正文');
         return saveResume(db, directory, input);

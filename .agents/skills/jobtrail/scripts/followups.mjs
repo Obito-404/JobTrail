@@ -106,8 +106,11 @@ export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = pre
   const manualArchive = Boolean(archivedAt && !entry.interview && !['interview','rejected'].includes(entry.stage)
     && !(latest?.direction === 'incoming' && latest.id !== archivedAt.message)
     && !(lastInboundAt > archivedAt.at) && !(entry.stage === 'talking' && entry.stageCheckedAt > archivedAt.at));
-  const needsReply = Boolean(!manualArchive && waitingOnUser && !interviewEnded(entry.interview?.status) && entry.stage !== 'rejected' &&
+  const unanswered = Boolean(!manualArchive && waitingOnUser && entry.stage !== 'rejected' &&
     !(flags.observedId === latest.id && flags.needsReply === false));
+  const needsReply = unanswered && !interviewEnded(entry.interview?.status);
+  // A cancelled interview stays out of the inbox and all automated replies.
+  const replyAfterCancellation = unanswered && !archivedAt && entry.interview?.status === 'cancelled';
   const readChanged = (lastInboundAt && lastInboundAt > (entry.readCheckedAt ?? ''))
     || (lastOutboundAt && lastOutboundAt > (entry.readCheckedAt ?? ''));
   const readWithoutReply = needsReply ? false : readChanged ? null : entry.readWithoutReply;
@@ -139,7 +142,7 @@ export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = pre
     : days < prefs.followupDays ? '未到跟进时间'
     : !latest ? '会话待核实' : null;
   return {
-    currentStage, clarifying, lastInboundAt, lastOutboundAt, lastSyncAt, followupCount: followups.length, stopped, needsReply,
+    currentStage, clarifying, lastInboundAt, lastOutboundAt, lastSyncAt, followupCount: followups.length, stopped, needsReply, replyAfterCancellation,
     latestMessageId: latest?.id ?? null, readWithoutReply, daysSinceOutbound: days,
     followupReady: !reason, followupReason: reason, pendingMessage, blocked, companyMode: mode, interviewExcluded,
   };

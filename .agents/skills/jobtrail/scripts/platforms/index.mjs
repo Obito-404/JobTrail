@@ -73,7 +73,7 @@ export function readConversations(spec) {
 }
 
 export function readControls(spec) {
-  const allowed = new Set([...spec.apply,...(spec.greet ?? []),...(spec.conversationControls ?? []),'继续沟通','沟通中','已投递','已申请','发送']);
+  const allowed = new Set([...spec.apply,...(spec.selectedApply ?? []),...(spec.greet ?? []),...(spec.conversationControls ?? []),'继续沟通','沟通中','已投递','已申请','发送']);
   if (!location.hostname.endsWith('.'+spec.domain) && location.hostname!==spec.domain) return [];
   const selector='a,button,[role=button],.apply-btn-new,.btn-startchat,.btn-send,.im-ui-basic-send-btn,.im-send__button';
   return [...document.querySelectorAll(selector)]

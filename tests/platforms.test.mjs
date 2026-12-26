@@ -121,6 +121,78 @@ test('猎聘没有原生标识时，已选会话只允许核对内容和方向�
   assert.equal(await site.latestMessage(page),null);
 });
 
+test('猎聘正文不含已读回执，时间提示和营销卡片不会覆盖末条聊天消息',async()=>{
+  const item=({direction,text,receipt,wrapper,tip,time,card})=>{
+    const body=direction && {matches:s=>s.includes('.im-ui-message-item-'+direction)};
+    const nodes=[
+      ['.im-ui-message-item-body',body],
+      ['.im-ui-system-tip.format-time',time && {innerText:time}],
+      ['.im-ui-common-message-card.im-ui-common-message-card-center',card && {innerText:card}],
+      ['.im-ui-system-tip:not(.format-time)',tip && {innerText:tip}],
+      ['.im-ui-message-item-normal-message-wrapper',wrapper && {innerText:wrapper}],
+      ['.im-ui-txt',text && {innerText:text}],
+      ['.im-ui-message-read-status',receipt && {innerText:receipt}],
+    ];
+    return {...visible,parentElement:{closest:()=>null},querySelector:s=>{
+      if(s==='.im-ui-system-tip') return tip || time ? {innerText:tip||time} : null;
+      if(s==='.format-time') return time ? {innerText:time} : null;
+      return nodes.find(([selector,node])=>node && s.split(', ').includes(selector))?.[1] ?? null;
+    }};
+  };
+  const rows=[
+    item({direction:'recv',wrapper:'旧版正文'}),
+    item({direction:'send',text:'上一条',wrapper:'上一条\n已读',receipt:'已读'}),
+    item({direction:'receive',text:'您好',time:'10:30'}),
+    item({direction:'send',text:'谢谢邀请',wrapper:'谢谢邀请\n未读',receipt:'未读'}),
+    item({tip:'系统提醒'}),
+    item({time:'11:00',card:'平台推荐'}),
+  ];
+  const pane={...visible,innerText:'联系人\n沟通',querySelectorAll:()=>rows};
+  const contact={...visible,querySelector:()=>({innerText:'联系人'})};
+  const page=pageAt('liepin',{querySelectorAll:s=>s==='.im-ui-contact-list-item.active'?[contact]:s==='.im-ui-chat-container'?[pane]:[]});
+  const site=adapter('liepin'),chat=await site.visibleChat(page);
+  assert.deepEqual(Array.from(chat.messages,m=>m.direction),['incoming','outgoing','incoming','outgoing','system','system']);
+  assert.deepEqual(Array.from(chat.messages,m=>m.text),['旧版正文','上一条','您好','谢谢邀请','系统提醒',null]);
+  assert.equal(chat.messages[1].read,true);
+  assert.equal(chat.messages[2].dateLabel,'10:30');
+  assert.equal(chat.latest.text,'谢谢邀请');
+  assert.equal(chat.latest.read,false);
+  assert.equal((await site.latestMessage(page)).direction,'outgoing');
+});
+
+test('智联未标方向时须核实左侧头像和气泡排列，只读正文且不重复内层消息',async()=>{
+  const box=(left,width)=>({...visible,getBoundingClientRect:()=>({left,right:left+width,width})});
+  const item=({mark,flexDirection='row',avatar=box(10,30),body=box(40,120),system=false,nested=false}={})=>{
+    const bubble={flexDirection,classList:{contains:s=>s==='im-message__bubble--'+mark},
+      querySelector:s=>s==='.im-message__bubble-avatar-wrap'?avatar:s==='.im-message__bubble-inner-wrap'?body:null};
+    return {...visible,parentElement:{closest:()=>nested?{}:null},classList:{contains:s=>system && s==='im-message--tip'},
+      querySelector:s=>s==='.im-message__bubble'?bubble:s==='.im-msg-text'?{innerText:'正文'}:null};
+  };
+  const rows=[item({mark:'me',flexDirection:'row-reverse'}),item({mark:'other'}),item(),item({nested:true}),item({system:true})];
+  const pane={...visible,innerText:'联系人\n工程师',querySelectorAll:()=>rows};
+  const contact={...visible,querySelector:s=>({innerText:s.includes('name')?'联系人':'工程师'})};
+  const document={querySelectorAll:s=>s.startsWith('.im-session-item')?[contact]:s==='.im-page__main'?[pane]:[]};
+  const page={evaluate:async(fn,spec)=>runInNewContext('('+fn.toString()+')(spec)',{
+    spec,document,location:{hostname:'i.zhaopin.com'},getComputedStyle:el=>({flexDirection:el.flexDirection}),
+  })};
+  const site=adapter('zhaopin');
+  const chat=await site.visibleChat(page);
+  assert.deepEqual(Array.from(chat.messages,m=>m.direction),['outgoing','incoming','incoming','system']);
+  assert.equal(chat.latest.text,'正文');
+  assert.equal(chat.readOnly,true);
+  const last=await site.latestMessage(page);
+  assert.equal(last.direction,'incoming');
+  assert.equal(last.readOnly,true);
+  assert.equal(last.id,null);
+  assert.equal(last.threadId,null);
+  for(const layout of [{flexDirection:'row-reverse'},{avatar:null},{avatar:box(30,30)},{avatar:box(10,0)},
+    {body:box(40,0)},{body:{getClientRects:()=>[]}}]){
+    rows[2]=item(layout);
+    assert.equal((await site.visibleChat(page)).latest.direction,null);
+    assert.equal(await site.latestMessage(page),null);
+  }
+});
+
 test('BOSS 历史卡与当前场次分开，只有明确的零计数才确认空列表',()=>{
   const document={body:{innerText:'面试 0感兴趣 2\n以下是历史数据'},querySelectorAll:s=>s.includes('noninterview')?[visible]:[]};
   const read=()=>render(readBossInterviewPage,{},document,{href:'https://www.zhipin.com/web/geek/recommend?tab=3&page=1'});

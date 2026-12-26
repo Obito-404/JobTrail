@@ -21,6 +21,8 @@
 2. `handledId` 标记最新来信已处理，`null` 撤销。下一条来信单独判断。
 3. `needsReply` 为布尔值或 `null`，同时提供本次核对的 `checkedAt` 和 `evidence`。仅对当时末条消息生效。
 
+取消本地面试和通知 HR 分别记录。未发送时应保留通知待办，不能因为取消面试就把来信标为已处理。对于已取消的面试，若 `pipeline` 对应行的 `replyAfterCancellation` 为真，用户手动指定时可带原 `jobId` 和 `threadId` 回复唯一关联的最新 HR 来信。自动任务仍查 `needsReply`。先核实用户是否已自行发送，收到可靠回执才报告已通知。
+
 `pipeline` 保留平台核实的 `stage`，展示与筛选使用 `currentStage`。平台进展有 `waiting`、`talking`、`interview`、`rejected`，待核实为 `unknown`。登记面试后停止常规跟进，按面试进展筛选可用 `scheduled`、`interviewing`、`awaiting_result`、`passed`、`offer`、`accepted`、`onboarded`、`interview_failed`、`declined`、`cancelled`、`expired` 和 `needs_review`。同步平台状态时仍只写平台核实的进展。
 
 `interviews [--platform boss]` 读取本地面试和平台场次。`boss-interviews-save --input file.json` 保存已核实的面试列表，输入为 `{"account":"已核对账号","checkedAt":"带时区的 ISO 时间","sourceUrl":"https://www.zhipin.com/web/geek/recommend?tab=3&page=1","rows":[...]}`，其中 `rows` 来自 `readBossInterviewPage`，保存岗位 ID、原链接、公司、岗位、日期时间、地点、方式、招聘联系人、平台 `status`（`arranged`、`cancelled`、`expired`）及 `evidence`。可选 `chatAssessments` 使用相同岗位和场次的已存消息 ID 作为核对依据。旧面试的手动状态和不同日期保留，平台证据在 `platformAppointments` 中显示。仅有面试安排不会生成投递或发简历历史。详见[同步 BOSS 面试安排](browser.md#同步-boss-面试安排)。

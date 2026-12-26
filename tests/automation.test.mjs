@@ -372,6 +372,8 @@ test('半自动开聊在点击前核实原文，单条确认和最后一个名�
     assert.throws(()=>reserveAction(db,{...request,text:'替换'},task.id),/确认/);
     const {id}=reserveAction(db,request,task.id);
     const page=dispatchPage({href:'https://www.zhipin.com/job_detail/job.html',text:actual},null,'立即沟通');
+    await assert.rejects(clickReserved(page,db,{id,runId:task.id,label:'立即沟通',
+      manual:{account:'demo',jobId:'job',evidence:'不能将看板确认转为手动点击'}}),/仅手动/);
     const click=()=>clickReserved(page,db,{id,runId:task.id,label:'立即沟通'});
     if (actual==='原文') {
       await click();
