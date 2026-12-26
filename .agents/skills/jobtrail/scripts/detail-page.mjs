@@ -18,7 +18,7 @@ export function readDetail(expectedUrl) {
   const url = new URL(expectedUrl);
   const text = selector => document.querySelector(selector)?.innerText?.trim();
   const link = selector => document.querySelector(selector)?.href?.split(/[?#]/)[0];
-  const sizeLine = value => /^\d+(?:[-–—~至]\d+)?人(?:以上|以下)?$/.test(value?.normalize('NFKC').replace(/\s/g,''));
+  const sizeLine = value => /^\d+(?:人?[-–—~至]\d+)?人(?:以上|以下)?$/.test(value?.normalize('NFKC').replace(/\s/g,''));
   const scheduleLabels = value => value?.split('\n').map(line => line.trim()).filter(line =>
     /^(?:(?:作息|工作时间|上班时间|工作制度|工作制|休息安排)\s*[:：].{1,120}|(?:周末)?双休|周末休息|单休|大小周|轮休|五天半|5\.5\s*天|五天工作制|[五5]\s*天\s*[八8]\s*小时(?:工作制)?)$/.test(line)).join('\n');
   const scheduleTags = values => scheduleLabels(values.filter(value => typeof value === 'string').join('\n').replace(/[、，,；;]/g,'\n'));
@@ -118,7 +118,7 @@ export function detailPatch(row, result, points = []) {
     patch.education = { label: degree, minimum: levels[match] ?? null };
   }
   const sizeText = clean(data.size).normalize('NFKC').replace(/\s/g,'');
-  const size = /^(\d+)[-–—~至](\d+)人/.exec(sizeText);
+  const size = /^(\d+)人?[-–—~至](\d+)人/.exec(sizeText);
   if (size && +size[2] >= +size[1]) patch.companySize = { minEmployees: +size[1], maxEmployees: +size[2] };
   const openSize = /^(\d+)人(以上|以下)$/.exec(sizeText);
   if (openSize) patch.companySize = openSize[2]==='以上'

@@ -6,7 +6,7 @@ import { cityFit, locationContext, locationFit, workplaceAddressKey } from './lo
 import { jobScheduleInfo, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules } from './interviews.mjs';
 import { allowsReview, applicationDecision, observationAssessment, obsoleteSalaryReason, reviewCategories, reviewCategoryLabels, unresolvedExclusion } from './review-reasons.mjs';
-import { monthlyFloor } from './salary.mjs';
+import { monthlyFloor, startingSalary } from './salary.mjs';
 import { recordActivity } from './scheduler/activity.mjs';
 export { workplaceAddressKey } from './locations.mjs';
 
@@ -121,10 +121,14 @@ export function writeJobs(db, inputs) {
     job.title = requiredString(job.title, '岗位名称');
     job.company = requiredString(job.company, '公司名称');
     if (input.url != null) job.url = requiredWebUrl(input.url, '岗位原文链接');
-    if (input.salaryLabel !== undefined && input.salaryLabel !== previous.salaryLabel && input.monthlyMinCny === undefined) {
-      job.monthlyMinCny = monthlyFloor(input.salaryLabel);
-    }
     job.monthlyMinCny = nonnegativeInteger(job.monthlyMinCny ?? null, 'monthlyMinCny');
+    if (input.salaryLabel !== undefined) {
+      if (input.salaryLabel !== previous.salaryLabel && input.monthlyMinCny === undefined) job.monthlyMinCny = null;
+      job.monthlyMinCny = startingSalary(job);
+    } else if (input.monthlyMinCny > 0 && monthlyFloor(previous.salaryLabel) !== job.monthlyMinCny) {
+      // A newer numeric-only correction supersedes the previous label.
+      delete job.salaryLabel;
+    }
     job.doubleWeekend = choice(job.doubleWeekend ?? 'unknown', ['yes', 'no', 'unknown'], '岗位双休状态');
     if (Object.hasOwn(input, 'workScheduleEvidence')) {
       job.workScheduleEvidence = input.workScheduleEvidence == null ? null : requiredString(input.workScheduleEvidence, '岗位作息原文');
@@ -250,7 +254,7 @@ export function screen(job, prefs, matchedRole, context) {
   const city = cityFit(job.location, prefs.locations);
   if (city === 'unknown') review.push('工作地点待核实');
   else if (city === 'outside') excluded.push('工作地点不符');
-  const floor = job.monthlyMinCny > 0 ? job.monthlyMinCny : monthlyFloor(job.salaryLabel);
+  const floor = startingSalary(job);
   // Both preference bounds apply to the advertised starting salary.
   const knownFloor = Number.isSafeInteger(floor) && floor > 0;
   const belowMinimum = knownFloor && prefs.monthlyMinCny > 0 && floor < prefs.monthlyMinCny;

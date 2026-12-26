@@ -46,8 +46,14 @@ export async function supplement(page, options, collect = collectDetail) {
         } else if (old && !placeholderCompany(old.company) && row.reason !== 'refresh') {
           // Never replace a more detailed address, description or employer on a partial repair.
           const fields = { platform, id: row.id };
-          for (const key of ['location','salaryLabel','monthlyMinCny','description','education','industry','companyType','companySize']) {
+          for (const key of ['location','description','education','industry','companyType']) {
             if ((old[key] == null || key === 'description' && !old.description) && patch[key] != null) fields[key] = patch[key];
+          }
+          // A confirmed change in pay or employer size matters even on a partial repair.
+          if (!old.detailCheckedAt || patch.detailCheckedAt >= old.detailCheckedAt) {
+            if (patch.companySize) fields.companySize = patch.companySize;
+            if (patch.salaryLabel) fields.salaryLabel = patch.salaryLabel;
+            if (patch.monthlyMinCny != null) fields.monthlyMinCny = patch.monthlyMinCny;
           }
           if (jobWorkSchedule(old) === 'unknown' && patch.workScheduleEvidence && patch.workSchedule) {
             fields.workSchedule = patch.workSchedule;

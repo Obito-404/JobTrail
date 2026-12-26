@@ -2,6 +2,7 @@ import { chinaDate, employerKey, setting } from './core.mjs';
 import { listActions } from './history.mjs';
 import { activeAccounts, describeSearch, effectivePrefs } from './profile.mjs';
 import { listJobs } from './listings.mjs';
+import { startingSalary } from './salary.mjs';
 import { listPipeline } from './progress.mjs';
 import { jobKey, repairQueue } from './repair.mjs';
 import { threadKey } from './followups.mjs';
@@ -201,7 +202,7 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
   const sent = pipeline.filter(row => row.applied || row.resumeSent).map(row => {
     const job = byId.get(jobKey(row.platform, row.jobId));
     return {
-      platform: platforms[row.platform].name, salary: salaryBand(job?.monthlyMinCny),
+      platform: platforms[row.platform].name, salary: salaryBand(startingSalary(job)),
       area: area(job), role: (!job?.matchStale && job?.match?.role) || row.title || job?.title || '未标明',
       outcome: row.resumeReply, interview: hasInvitation(row),
     };

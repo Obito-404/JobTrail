@@ -1171,7 +1171,7 @@ test('BOSS 人数区间支持不同连接符，跨界时即使允许公司条件
   const {db,cv}=automationFixture(t);
   savePreferences(db,{companySize:{mode:'require',minEmployees:100,maxEmployees:9999},allowReviewCategories:['公司条件']});
   const url=listing.url;
-  for (const size of ['50-150人','50 ～ 150 人','50–150人','50 至 150人']) {
+  for (const size of ['50-150人','50 ～ 150 人','50–150人','50 至 150人','50人至150人']) {
     const fields={'.sider-company':'制造业\n'+size, '.job-detail .job-sec-text':'知识库开发'};
     const document={title:'职位详情',body:{innerText:'招聘中'},
       querySelector:selector=>fields[selector]?{innerText:fields[selector]}:null};
@@ -1911,6 +1911,40 @@ test('同公司历史记录和招聘主体缺失保留待核实，专项队列�
   const recheck=readSnapshot(directory).workplaceJobs.find(j=>j.id==='company').searchHistory[0].recheck;
   assert.equal(recheck.category,'公司条件');
   assert.deepEqual(repairPlan(db,'boss','A',{reason:'schedule'}).items.map(row=>row.id).sort(),['company','history']);
+});
+
+test('月薪原文优先于同批或历史导入的起薪数字，只有新起薪时不沿用旧原文', t => {
+  const {db}=fixture(t);
+  savePreferences(db,{monthlyMinCny:10000,allowReviewCategories:['薪资']});
+  assert.equal(monthlyFloor('6千-1万元/月'),6000);
+  assert.equal(monthlyFloor('12-18万元/年'),null);
+  const row={...listing,salaryLabel:'6千-1万元/月',monthlyMinCny:10000};
+  saveJobs(db,[row]);
+  assert.equal(jobs(db)[0].monthlyMinCny,6000);
+  assert.equal(jobs(db)[0].screen.status,'excluded');
+  db.prepare("UPDATE jobs SET body=json_set(body,'$.monthlyMinCny',10000)").run();
+  assert.equal(jobs(db)[0].applicationCheck.allowed,false);
+  saveJobs(db,[{platform:'boss',id:listing.id,monthlyMinCny:11000}]);
+  assert.equal(jobs(db)[0].salaryLabel,undefined);
+  assert.equal(jobs(db)[0].screen.status,'eligible');
+  saveJobs(db,[{platform:'boss',id:listing.id,salaryLabel:'面议'}]);
+  assert.equal(jobs(db)[0].screen.status,'review');
+});
+
+test('补采作息时新核实的低起薪和跨界人数覆盖旧条件，原岗位正文保留', async t => {
+  const {db,directory}=fixture(t);
+  savePreferences(db,{monthlyMinCny:10000,companySize:{mode:'require',minEmployees:100},
+    allowReviewCategories:['公司条件','薪资'],schedule:{accepted:['double_weekend']}});
+  saveJobs(db,[{...listing,salaryLabel:'12-18K',companySize:{minEmployees:100,maxEmployees:499}}]);
+  const result=await supplement(null,{...base,directory,reason:'schedule'},async (_,row)=>({
+    status:'found',patch:detailPatch(row,{status:'found',detail:{...listing,description:'周末双休',salaryLabel:'8-12K',size:'50人至150人'}})
+  }));
+  assert.equal(result.saved,1);
+  const [j]=jobs(db);
+  assert.equal(j.description,listing.description);
+  assert.equal(j.monthlyMinCny,8000);
+  assert.equal(j.screen.companySizeFit,'partial');
+  assert.equal(j.applicationCheck.allowed,false);
 });
 
 test('招聘月薪下限须落在期望范围内，搜索、持久化报告和看板不再按上限放行', t => {
