@@ -63,7 +63,10 @@ function opportunity(job, row, application, prefs, { decision, ready, already })
   if (ready && prefs.platforms.includes(job.platform)) {
     return step('jobs', 'ready', '可投递');
   }
-  return step('jobs', 'assess', job.matchStale ? '重新评估' : '待评估');
+  if (!job.description?.trim()) return step('jobs','assess','缺岗位详情');
+  if (job.matchStale) return step('jobs','assess','重新评估');
+  if (job.match?.level === 'review' || !decision.allowed) return step('jobs','assess','待核实');
+  return step('jobs','assess','待评估');
 }
 
 // An "already" observation takes precedence in all read views. Only the
@@ -139,7 +142,8 @@ export function buildLifecycle({ jobs, pipeline, actions, resumeId }, details, p
 }
 
 export function listOpportunities(db, platforms, input = {}) {
-  const { limit = 20, offset = 0, phase, override = {} } = input;
+  const { limit = 20, offset = 0, phase, override = {}, all = false } = input;
+  if (typeof all !== 'boolean') throw new Error('all 须为布尔值');
   if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(offset) || offset < 0) {
     throw new Error('limit 应为正整数，offset 应为非负整数');
   }
@@ -162,8 +166,10 @@ export function listOpportunities(db, platforms, input = {}) {
     if (phase && state.phase !== phase) continue;
     rows.push({ platform:job.platform, id:job.id, company:job.company, title:job.title,
       url:publicJobUrl(job.url,job.platform,job.id), phase:state.phase, label:state.label,
-      hasDetail:check.hasDetail, reviewCategories:check.decision.reviewCategories });
+      hasDetail:check.hasDetail, reviewCategories:check.decision.reviewCategories,
+      reasons:[...new Set([...job.screen.reasons, state.reason, check.decision.reason].filter(Boolean))],
+      needsMatch:state.phase==='assess' && (!check.hasDetail || job.matchStale || !job.match || job.match.level==='review') });
   }
   rows.sort((a,b) => order.indexOf(a.phase) - order.indexOf(b.phase) || Number(!!b.url) - Number(!!a.url));
-  return { counts, total:rows.length, rows:rows.slice(offset, offset + limit) };
+  return { counts, total:rows.length, rows:all ? rows : rows.slice(offset, offset + limit) };
 }

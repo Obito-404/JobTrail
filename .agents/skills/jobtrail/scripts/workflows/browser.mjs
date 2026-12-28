@@ -3,14 +3,15 @@ import { missingApplications } from '../platforms/applications.mjs';
 import { publicJobUrl } from '../job-links.mjs';
 import { saveSearchBatch } from '../search-batch.mjs';
 import { transaction } from '../core.mjs';
-import { validateDispatch } from '../actions.mjs';
+import { finishAction, validateDispatch } from '../actions.mjs';
+import { saveDraft } from '../drafts.mjs';
 import { runContext } from '../scheduler/authorization.mjs';
 import { resolveRunId } from '../scheduler/state.mjs';
 import { listJobs, saveJobs } from '../listings.mjs';
 import { listMessages } from '../messages.mjs';
 import { listActions, listHistory } from '../history.mjs';
 import { requireStep } from '../scheduler/limits.mjs';
-import { accessStep, guardedPage, readBarrier, stopAccess, waitForDispatch } from '../access/browser.mjs';
+import { accessStep, guardedPage, readBarrier, reserveForExecution, stopAccess, waitForDispatch } from '../access/browser.mjs';
 import { assertActiveAccount, readProfile } from '../profile.mjs';
 import { actionType, recordActivity } from '../scheduler/activity.mjs';
 import { inspectSelected, verifySelectedMessage } from './selected.mjs';
@@ -126,6 +127,48 @@ function inspectStrict({site,action,label,current,controls,live,anchored}) {
   return {selector:'text='+JSON.stringify(label)};
 }
 
+// Use the editor of the already selected conversation. Preserve the local copy
+// before any page interaction, including a failed fill or interrupted run.
+export async function sendReply(page,db,input,{editor,manual,runId}={}) {
+  runId = resolveRunId(runId);
+  const {platform,account,threadId,operation,text} = input;
+  if (!operation?.startsWith('reply:')) throw new Error('回复需要最新来信标识');
+  if (typeof editor!=='string' || !editor.trim()) throw new Error('请指定原会话的编辑器');
+  checkAccount(db,runId,platform,account);
+  saveDraft(db,{...input,reason:'待核对当前会话及发送授权'});
+  const result = await reserveForExecution(db,{...input,kind:'message'},runId);
+  if (!result.proceed) return result;
+  const {id} = result;
+  try {
+    const site = adapter(platform);
+    const latest = listMessages(db,platform,account,threadId).at(-1);
+    const live = await site.latestMessage(page);
+    if (!latest || latest.direction!=='incoming' || operation!=='reply:'+latest.id ||
+        live?.direction!=='incoming' || live.id!==(latest.sourceId ?? latest.id) ||
+        (platform!=='boss' && live.threadId!==threadId)) throw new Error('页面最新来信与登记不符');
+    const {profile} = checkAccount(db,runId,platform,account);
+    const label = profile.activeAccounts.find(a=>a.platform===platform && a.account===account)?.label;
+    if (!label || await site.identity(page)!==label) {
+      throw new Error('页面账号未核实');
+    }
+    const target = await page.evaluate(selector=>{
+      const nodes = [...document.querySelectorAll(selector)].filter(n=>n.getClientRects().length);
+      const node = nodes[0];
+      if (nodes.length!==1 || !node.matches('textarea,[contenteditable=true]')) return null;
+      return (node.value ?? node.innerText).trim();
+    },editor);
+    if (target===null || (target && target!==text)) throw new Error('无法唯一核对输入框或已有其他文案');
+    if (!target) await page.fill(editor,text);
+    return await clickReserved(page,db,{id,runId,label:'发送',manual});
+  } catch (error) {
+    const row = db.prepare('SELECT body,status FROM actions WHERE id=?').get(id);
+    if (row.status==='pending' && !JSON.parse(row.body).dispatchedAt) {
+      finishAction(db,{id,status:'failed',evidence:'未点击：'+error.message});
+    }
+    throw error;
+  }
+}
+
 // Manual and automatic actions must match the reservation's execution mode.
 // A timeout or navigation error leaves it pending for subsequent verification.
 export async function clickReserved(page, db, {id,runId,label,manual}) {
@@ -145,6 +188,21 @@ export async function clickReserved(page, db, {id,runId,label,manual}) {
   if (!selected && kind==='contact' && (platform!=='boss' || action.usePlatformGreeting)) {
     throw new Error('此开聊方式需手动核对页面');
   }
+  try {
+    await dispatchReserved(page, db, {id,runId,label,manual,lookup,row,action,selected,confirmAttachment});
+  } catch (error) {
+    if (kind==='message') {
+      const reason = action.dispatchedAt ? '点击后结果待核实：' : '点击前核对未通过：';
+      db.prepare("UPDATE actions SET evidence=?,updated_at=? WHERE id=? AND status='pending' AND body=?")
+        .run(reason+error.message,new Date().toISOString(),id,action.dispatchedAt ? JSON.stringify(action) : row.body);
+    }
+    throw error;
+  }
+  return { id,status:'pending', verify:true };
+}
+
+async function dispatchReserved(page, db, {id,runId,label,manual,lookup,row,action,selected,confirmAttachment}) {
+  const {platform,account,kind}=action;
   await waitForDispatch(db,runId,platform);
   const site = adapter(platform);
   const controls = await site.controls(page);
@@ -196,5 +254,4 @@ export async function clickReserved(page, db, {id,runId,label,manual}) {
   });
   if (invalid) throw invalid;
   await page.click(selection.selector);
-  return { id,status:'pending', verify:true };
 }

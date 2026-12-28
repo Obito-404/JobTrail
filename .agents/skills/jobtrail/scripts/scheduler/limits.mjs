@@ -7,7 +7,7 @@ import { recordActivity } from './activity.mjs';
 // meters outside the plan so a restart, edit or account change cannot reset them.
 export const limits = Object.freeze({
   intervalMinutes:15, roundsPerDay:32, pagesPerRun:null, pagesPerDay:null,
-  sendsPerRun:3, sendsPerDay:20,
+  sendsPerRun:30, sendsPerDay:200,
 });
 export const defaultHours = { start:'08:00', end:'22:00' };
 export const holds = { login:'请重新登录', blocked:'请先完成人工验证', limited:'平台限制访问，请稍后手动核对' };

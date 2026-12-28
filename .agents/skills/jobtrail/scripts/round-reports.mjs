@@ -1,7 +1,7 @@
 import { chinaDate, choice, nonnegativeInteger, now, requiredString, transaction } from './core.mjs';
 import { searchGroups, summarizeSearch } from './search-report.mjs';
 import { correctSalaryOutcome, collectLatestSearch, latestSearchObservations, hasReports } from './search-observations.mjs';
-import { listJobs } from './listings.mjs';
+import { listJobs, writeMatches } from './listings.mjs';
 import { applicationGroups, normalizeTargets, summarizeApplicationGroups, summarizeApplications } from './apply-report.mjs';
 import { listActions, listHistory } from './history.mjs';
 import { platforms } from './platforms.mjs';
@@ -35,7 +35,7 @@ function bindAccounts(db, kind, data, input) {
 
 // A round is a replaceable snapshot of the same search or application batch.
 // Retries of an older revision must leave the newer snapshot and its day intact.
-export function saveRoundReport(db, kind, input) {
+export function saveRoundReport(db, kind, input, runId) {
   choice(kind, ['search', 'apply'], '统计类型');
   const id = requiredString(input.roundId, '本轮统计 ID');
   const revision = nonnegativeInteger(input.revision ?? 1, '统计版本');
@@ -45,6 +45,26 @@ export function saveRoundReport(db, kind, input) {
     const previous = db.prepare('SELECT * FROM round_reports WHERE kind = ? AND round_id = ?').get(kind, id);
     let row = previous;
     if (!previous || revision > previous.revision) {
+      if (kind === 'search' && input.matches != null) {
+        if (!Array.isArray(input.matches) || input.override && Object.keys(input.override).length) {
+          throw new Error('本轮临时条件只写 assessments，长期匹配使用 matches 数组');
+        }
+        const assessments = [...(input.assessments ?? [])];
+        const seen = new Set(assessments.map(a=>JSON.stringify([a.platform,a.id])));
+        for (const match of input.matches) {
+          const {platform,id,level,reason,reviewCategories} = match;
+          const key = JSON.stringify([platform,id]);
+          if (seen.has(key) || !input.observed?.[platform]?.includes(id) ||
+              !input.receipts?.some(r=>r.platform===platform && r.id===id && r.check?.status==='detail')) {
+            throw new Error('匹配须对应本轮需核对的唯一候选及其入库回执');
+          }
+          seen.add(key);
+          const status = level==='low' ? 'excluded' : level==='review' ? 'review' : 'matched';
+          assessments.push({platform,id,status,reason,reviewCategories});
+        }
+        writeMatches(db,input.matches,runId);
+        input = {...input,assessments};
+      }
       const data = kind === 'search' ? searchGroups(db, input) : normalizeTargets(input);
       bindAccounts(db, kind, data, input);
       const time = now();

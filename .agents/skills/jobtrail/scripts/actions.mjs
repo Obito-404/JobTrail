@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
-import { assertActiveAccount, currentResumeRow, effectivePrefs, manualApplyGrant, manualApplyStatus } from './profile.mjs';
+import { saveDraft } from './drafts.mjs';
+import { activeAccounts, assertActiveAccount, currentResumeRow, effectivePrefs, manualApplyGrant, manualApplyStatus } from './profile.mjs';
 import { companyRule, currentApplicationCheck, listJobs, screen } from './listings.mjs';
 import { locationContext } from './locations.mjs';
 import { threadSettings } from './followups.mjs';
@@ -328,6 +329,23 @@ function prepareAction(db, input, runId, dispatchId) {
 
 export function reserveAction(db, input, runId) {
   runId = resolveRunId(runId);
+  const keep = input?.kind === 'message' && /^(reply|follow-up|clarify):.+/.test(input.operation)
+    && [input.text,input.account,input.threadId].every(value => typeof value === 'string' && value.trim())
+    && activeAccounts(db).some(a => a.platform===input.platform && a.account===input.account);
+  let result;
+  try {
+    result = reserveOnce(db,input,runId);
+  } catch (error) {
+    if (keep) saveDraft(db,{...input,reason:error.message});
+    throw error;
+  }
+  if (keep && !result.proceed) {
+    saveDraft(db,{...input,reason:result.status==='pending' ? '已有待核实发送，先核对原会话' : '已有发送回执，请核对原会话'});
+  }
+  return result;
+}
+
+function reserveOnce(db,input,runId) {
   return transaction(db, () => {
     const prepared = prepareAction(db, input, runId);
     if (prepared.proceed === false) return prepared;

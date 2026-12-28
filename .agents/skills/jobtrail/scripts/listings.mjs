@@ -418,34 +418,36 @@ export function reusableMatch(job, prefs, resumeId, now=Date.now()) {
 }
 
 export function saveMatches(db, inputs, runId) {
+  return transaction(db, () => writeMatches(db,inputs,runId));
+}
+
+export function writeMatches(db, inputs, runId) {
   if (!Array.isArray(inputs)) throw new Error('匹配分析应为列表');
-  return transaction(db, () => {
-    const current = currentResumeRow(db)?.id;
-    const prefs = effectivePrefs(db);
-    const lookup = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
-    const update = db.prepare('UPDATE jobs SET body=? WHERE platform=? AND job_id=?');
-    for (const input of inputs) {
-      const platform = platformId(input.platform);
-      const id = requiredString(input.id, '岗位 ID');
-      const row = lookup.get(platform, id);
-      if (!row) throw new Error('先保存岗位');
-      if (!current || current !== input.resumeId) throw new Error('请使用当前简历重新分析');
-      const job = JSON.parse(row.body);
-      job.match = {
-        resumeId: current, level: choice(input.level, ['high', 'medium', 'low', 'review'], '匹配程度'),
-        strengths: stringList(input.strengths, '匹配优势'), gaps: stringList(input.gaps ?? [], '潜在不足'),
-        reason: requiredString(input.reason, '匹配依据'), advice: requiredString(input.advice, '建议'),
-        role: requiredString(input.role, '岗位方向'), basis: matchBasis(job, prefs), reuseBasis:reuseBasis(job,prefs), assessedAt: new Date().toISOString(),
-      };
-      if (job.match.level === 'review') {
-        const categories = stringList(input.reviewCategories ?? ['岗位匹配'], '匹配待核实分类');
-        job.match.reviewCategories = [...new Set(categories.map(label=>choice(label, reviewCategoryLabels, '待核实原因分类')))];
-      }
-      update.run(JSON.stringify(job), platform, id);
-    }
-      if (runId) for (const platform of new Set(inputs.map(row=>row.platform))) {
-        recordActivity(db,runId,'match',platform,{rows:inputs.filter(row=>row.platform===platform)});
-      }
-    return { saved: inputs.length };
-  });
+  const current = currentResumeRow(db)?.id;
+  const prefs = effectivePrefs(db);
+  const lookup = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?');
+   const update = db.prepare('UPDATE jobs SET body=? WHERE platform=? AND job_id=?');
+   for (const input of inputs) {
+     const platform = platformId(input.platform);
+     const id = requiredString(input.id, '岗位 ID');
+     const row = lookup.get(platform, id);
+     if (!row) throw new Error('先保存岗位');
+     if (!current || current !== input.resumeId) throw new Error('请使用当前简历重新分析');
+     const job = JSON.parse(row.body);
+     job.match = {
+       resumeId: current, level: choice(input.level, ['high', 'medium', 'low', 'review'], '匹配程度'),
+       strengths: stringList(input.strengths, '匹配优势'), gaps: stringList(input.gaps ?? [], '潜在不足'),
+       reason: requiredString(input.reason, '匹配依据'), advice: requiredString(input.advice, '建议'),
+       role: requiredString(input.role, '岗位方向'), basis: matchBasis(job, prefs), reuseBasis:reuseBasis(job,prefs), assessedAt: new Date().toISOString(),
+     };
+     if (job.match.level === 'review') {
+       const categories = stringList(input.reviewCategories ?? ['岗位匹配'], '匹配待核实分类');
+       job.match.reviewCategories = [...new Set(categories.map(label=>choice(label, reviewCategoryLabels, '待核实原因分类')))];
+     }
+     update.run(JSON.stringify(job), platform, id);
+   }
+   if (runId) for (const platform of new Set(inputs.map(row=>row.platform))) {
+     recordActivity(db,runId,'match',platform,{rows:inputs.filter(row=>row.platform===platform)});
+   }
+   return { saved: inputs.length };
 }

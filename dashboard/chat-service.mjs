@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { employerKey, openStore, transaction } from '../.agents/skills/jobtrail/scripts/core.mjs';
+import { listDrafts } from '../.agents/skills/jobtrail/scripts/drafts.mjs';
 import { chats, chatTranscript } from '../.agents/skills/jobtrail/scripts/chats.mjs';
 import { chatKey, chatMetadata } from '../.agents/skills/jobtrail/scripts/messages.mjs';
 import { listPipeline, upsertJobProgress } from '../.agents/skills/jobtrail/scripts/progress.mjs';
@@ -17,9 +18,11 @@ export function readChatDirectory(directory, key) {
       return chats(db).map(({messages,account,threadId,jobId,...meta})=>meta);
     }
     const messages = chatTranscript(db,key);
-    if (!messages) throw new ProfileError('本地没有这段聊天记录。请让求职助手同步该会话。',404);
-    return messages.map(({text,direction,sentAt,dateLabel,read,source,variant})=>
+    const drafts = listDrafts(db).filter(draft=>draft.key===key);
+    if (!messages && !drafts.length) throw new ProfileError('本地没有这段聊天记录。请让求职助手同步该会话。',404);
+    const transcript = (messages ?? []).map(({text,direction,sentAt,dateLabel,read,source,variant})=>
       ({ text,direction,sentAt,dateLabel,read,source,variant }));
+    return [...transcript, ...drafts.map(({text,reason,status})=>({text,reason,status,direction:'draft'}))];
   } finally { db?.close(); }
 }
 

@@ -10,7 +10,7 @@ import { pendingReviews } from '../workflows/review.mjs';
 
 const defaultPlan = preferences => ({
   enabled: false, mode: 'observe', activeHours:{...defaultHours}, startAtLogin: false, platforms: preferences.platforms,
-  jobs: { enabled: true, days: 'weekdays', times: ['09:00', '14:00'], apply: false, greet: false, limit: 50 },
+  jobs: { enabled: true, days: 'weekdays', times: ['09:00', '14:00'], apply: false, greet: false, limit: 200 },
   progress: { enabled: true, days: 'daily', start: '09:00', end: '21:00', interval: 60,
     reply: false, followup: false, interviews: true },
 });

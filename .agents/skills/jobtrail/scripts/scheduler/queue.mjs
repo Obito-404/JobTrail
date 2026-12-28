@@ -151,6 +151,9 @@ export function runPrompt(profile, plan, run, selected = run.selected) {
     '每个平台分别用 sync-save 记录以下范围（无变化和失败也记录）' + JSON.stringify(run.scopes) + '。遇阻跳过继续其他平台。',
     run.scopes.includes('interviews') ? '同步并登记已确认的面试，不代替用户接受邀约。' : '本轮跳过面试同步和登记。',
     scope.send.includes('apply') ? '所有平台每日自动投递和主动开聊合计上限 ' + config.jobs.limit + '。' : '',
+    scope.tasks.includes('jobs') && !run.reviewId ? '按平台读取 opportunities 的 assess 全量清单，先核对已有详情，再处理缺项。每批新岗位逐条处理 detailIds 并用 search-report 的 matches 保存匹配，汇报剩余原因。' : '',
+    scope.tasks.includes('messages') ? '拟好回复立即用 draft-save 保存原文及原因。获准且有原生编号的用 sendReply 直接登记、填入和点击，核验失败保留草稿，结果不明只核实。' : '',
+    scope.send.length ? '本轮已授权的动作在核对通过后直接登记、执行并核实，无需再次确认。遇阻说明具体原因，继续处理其他获准事项。' : '',
     scope.send.includes('greet') ? '只对符合投递条件且没有历史的 BOSS 岗位按首次开聊流程处理。' : '不得主动新开聊。',
     run.reviewId ? '只执行用户已确认的一条操作。用 review-item 读取目标与原文，先核实页面，内容或对象变化立即跳过。禁止扩大范围。' :
       config.mode === 'review' ? '只准备候选及回复、跟进草稿，使用 review-save 保存给用户确认，严禁自动发送。' : '',

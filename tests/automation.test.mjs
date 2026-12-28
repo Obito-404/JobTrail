@@ -23,10 +23,12 @@ import { decideReview, saveReview } from '../.agents/skills/jobtrail/scripts/wor
 import { adapter, normalizeCards } from '../.agents/skills/jobtrail/scripts/platforms/index.mjs';
 import { probeLogins } from '../.agents/skills/jobtrail/scripts/platforms.mjs';
 import { syncBossChats } from '../.agents/skills/jobtrail/scripts/boss-archive.mjs';
-import { collectCandidates, collectCandidateDetail, clickReserved } from '../.agents/skills/jobtrail/scripts/workflows/browser.mjs';
+import { collectCandidates, collectCandidateDetail, clickReserved, sendReply } from '../.agents/skills/jobtrail/scripts/workflows/browser.mjs';
 import { saveThreadSettings } from '../.agents/skills/jobtrail/scripts/followups.mjs';
 import { needsAttention } from '../.agents/skills/jobtrail/scripts/workflows/incremental.mjs';
 import { saveChat } from '../.agents/skills/jobtrail/scripts/chats.mjs';
+import { listDrafts, saveDraft } from '../.agents/skills/jobtrail/scripts/drafts.mjs';
+import { readChatDirectory } from '../dashboard/chat-service.mjs';
 import { orderDetails } from '../.agents/skills/jobtrail/scripts/workflows/ranking.mjs';
 
 import { transaction, saveSetting } from '../.agents/skills/jobtrail/scripts/core.mjs';
@@ -98,6 +100,61 @@ test('仅复用近期且条件未变化的岗位，复用结果参与本轮统�
   savePreferences(db,{monthlyMinCny:10000});
   saveJobs(db,[{...listing,description:'岗位职责改变'}]);
   assert.deepEqual(saveSearchBatch(db,input).detailIds,['job']);
+});
+
+test('本批匹配与搜岗报告一并保存，失败回滚，重复提交不改写匹配',t=>{
+  const {db,cv}=fixture(t);
+  const batch=saveSearchBatch(db,{...account,jobs:[{...listing,id:'new'}]});
+  const match={...account,id:'new',resumeId:cv.id,role:'工程师',level:'medium',strengths:['项目经验'],reason:'工程项目吻合',advice:'推荐'};
+  const report={roundId:'match',observed:{boss:['new']},receipts:batch.receipts,matches:[match]};
+  assert.throws(()=>saveRoundReport(db,'search',{...report,observed:{boss:['new',null,42]}}));
+  assert.equal(listOpportunities(db,['boss'],{phase:'assess',all:true}).total,1);
+  assert.equal(saveRoundReport(db,'search',report).total.final.matched,1);
+  saveRoundReport(db,'search',{...report,matches:[{...match,level:'low'}]});
+  assert.equal(listOpportunities(db,['boss']).counts.ready,2);
+});
+
+test('草稿独立于发信记录，预占失败、点击超时与最终回执分别显示',async t=>{
+  const {db,dir}=fixture(t);
+  saveMessages(db,[message]);
+  const input={...account,kind:'message',threadId:'thread',operation:'reply:q',text:'项目介绍',authorization:'standing'};
+  saveDraft(db,{...input,reason:'待核对'});
+  assert.throws(()=>reserveAction(db,input),/授权/);
+  const [draft]=listDrafts(db);
+  assert.match(draft.reason,/授权/);
+  assert.equal(readChatDirectory(dir,null)[0].draftCount,1);
+  assert.equal(readChatDirectory(dir,draft.key).at(-1).direction,'draft');
+  saveGrant(db,{...account,kind:'reply',enabled:true});
+  const {id}=reserveAction(db,input);
+  const page=dispatchPage({href:'https://www.zhipin.com/web/geek/chat',text:input.text},{id:'q',direction:'incoming'});
+  page.click=async()=>{throw new Error('timeout');};
+  await assert.rejects(clickReserved(page,db,{id,label:'发送'}),/timeout/);
+  assert.equal(listDrafts(db)[0].status,'pending');
+  assert.match(listDrafts(db)[0].reason,/timeout/);
+  assert.equal(reserveAction(db,input).proceed,false);
+  finishAction(db,{id,status:'verified',evidence:'已发出'});
+  assert.equal(listDrafts(db).length,0);
+  assert.equal(readChatDirectory(dir,draft.key).at(-1).direction,'outgoing');
+});
+
+test('直接回复仅在授权与原会话一致时填入，失败保留原因，成功等待回执',async t=>{
+  const {db}=fixture(t);
+  saveMessages(db,[message]);
+  saveGrant(db,{...account,kind:'reply',enabled:true});
+  const input={...account,threadId:'thread',operation:'reply:q',text:'项目介绍',authorization:'standing'};
+  const current={href:'https://www.zhipin.com/web/geek/chat',text:''};
+  const page=dispatchPage(current,{id:'q',direction:'incoming'});
+  const read=page.evaluate;
+  page.evaluate=async(fn,arg)=>fn.name==='readIdentity'?'demo':fn.name===''?'':read(fn,arg);
+  page.fill=async(editor,text)=>{current.text=text;};
+  const result=await sendReply(page,db,input,{editor:'.chat-input textarea'});
+  assert.equal(page.clicks,1);
+  assert.equal(result.status,'pending');
+  assert.equal(listDrafts(db)[0].status,'pending');
+  finishAction(db,{id:result.id,status:'verified',evidence:'原会话显示已发送'});
+  assert.equal(listDrafts(db).length,0);
+  assert.equal((await sendReply(page,db,input,{editor:'.chat-input textarea'})).proceed,false);
+  assert.equal(page.clicks,1);
 });
 
 test('手动开聊仅限指定岗位，核实用工条件须关联原会话最后一条消息',async t=>{
@@ -689,16 +746,16 @@ test('并发抢占和高频访问按 SQLite 限制，改计划或重开库不会
   } finally {db2.close();}
   advance(1);
   assert.equal(step(),0);
-  for(let i=0;i<3;i++){assert.equal(step('reserve'),0);advance(60);}
+  for(let i=0;i<30;i++){assert.equal(step('reserve'),0);advance(40);}
   assert.throws(()=>step('reserve'),/发送上限/);
   for(let i=2;i<16;i++){assert.equal(step(),0);advance(10);}
   assert.equal(step(),0);
   const result=finishRun(db,id);
   assert.equal(result.usage[0].pages,17);
-  assert.equal(result.usage[0].sends,3);
+  assert.equal(result.usage[0].sends,30);
   const fresh=start(new Date());
   assert.equal(fresh.sites[0].pages,17);
-  assert.equal(fresh.sites[0].sends,3);
+  assert.equal(fresh.sites[0].sends,30);
   assert.equal(claimRun(db),null);
 });
 
@@ -721,12 +778,12 @@ test('模拟满日高频排程，页面次数不限，单平台 32 轮封顶且�
         const step=kind=>transaction(db,()=>takeStep(db,config,work.id,'liepin',kind));
         for(let i=0;i<15;i++) {
           assert.equal(step('page'),0);
-          if(i%6===0){
+          if(i%2===0){
             const site=automationStatus(db).sites.find(s=>s.platform==='liepin');
-            if(site.sends===20) assert.throws(()=>step('reserve'),/发送上限/);
+            if(site.sends===200) assert.throws(()=>step('reserve'),/发送上限/);
             else assert.equal(step('reserve'),0);
           }
-          advance(10);
+          advance(20);
         }
       }
       for (const p of run.selected) for(const scope of run.scopes) complete(db,work.id,new Date(),p,scope);
@@ -742,7 +799,7 @@ test('模拟满日高频排程，页面次数不限，单平台 32 轮封顶且�
   assert.equal(limits.pagesPerRun,null);
   assert.equal(liepin.rounds,32);
   assert.equal(liepin.pages,32 * 15);
-  assert.equal(liepin.sends,20);
+  assert.equal(liepin.sends,200);
   assert.equal(claimRun(db),null);
   advance(10*3600);
   assert.equal(claimRun(db),null);

@@ -25,12 +25,13 @@
         const text=this.query.trim().toLowerCase();
         const show={
           sent:t=>t.outgoing, hr:t=>t.incoming, pending:t=>t.needsReply, unlinked:t=>t.unlinkedReview,
-          partial:t=>t.coverage==='partial',
+          partial:t=>t.coverage==='partial', drafts:t=>t.draftCount,
         }[this.scope];
         return this.threads.filter(t=>(!this.platform || this.platform===t.platform) && (!show || show(t)) &&
           (!text || [t.title,t.company,t.chatCompany,t.recruiter].join(' ').toLowerCase().includes(text)));
       },
-      bubbles() { return this.messages.filter(m=>!this.own || m.direction==='outgoing'); },
+      bubbles() { return this.messages.filter(m=>m.direction!=='draft' && (!this.own || m.direction==='outgoing')); },
+      drafts() { return this.messages.filter(m=>m.direction==='draft'); },
       total() { return this.visible.reduce((n,t)=>n+t.outgoing+t.incoming,0); },
     },
     watch: {
@@ -116,6 +117,7 @@
               <select aria-label="会话筛选" v-model="scope">
                 <option value="">全部会话</option><option value="sent">我发过消息</option>
                 <option value="hr">有 HR 来信</option><option value="pending">本地待查看</option>
+                <option value="drafts">未发送及待核实草稿</option>
                 <option value="unlinked">待查看 · 未关联</option><option value="partial">部分记录</option>
               </select>
             </div>
@@ -128,6 +130,7 @@
                 </span>
                 <span>{{ t.title || '岗位待核实' }}<template v-if="t.recruiter"> · {{ t.recruiter }}</template></span>
                 <small>{{ platforms[t.platform] }} · 我发出 {{ t.outgoing }} · HR {{ t.incoming }}<b v-if="t.needsReply"> · 待查看</b></small>
+                <small v-if="t.draftCount">草稿 {{ t.draftCount }} 条</small>
               </button>
               <button v-if="visible.length>limit" type="button" class="button more" @click="limit+=40">加载更多会话</button>
               <p class="empty" v-if="!visible.length">{{ fetching?'正在读取…':threads.length?'没有符合条件的会话。':'暂无本地消息。可让求职助手同步聊天记录。' }}</p>
@@ -154,7 +157,7 @@
               </div>
             </div>
             <div class="chat-bubbles" ref="bubbles" aria-label="双方聊天">
-              <p class="empty" role="status" v-if="loading || error || !bubbles.length">{{ error || (loading?'正在读取…':'还没有我发出的消息。') }}</p>
+              <p class="empty" role="status" v-if="loading || error || (!bubbles.length && (!drafts.length || own))">{{ error || (loading?'正在读取…':'还没有我发出的消息。') }}</p>
               <article v-for="(m,i) in bubbles" :key="i" :class="m.direction">
                 <small>{{ m.direction==='system'?'系统':m.direction==='incoming'?'HR':'我' }}
                   {{ time(m.sentAt) || (m.dateLabel ? '原文 '+m.dateLabel : '') }}
@@ -163,6 +166,10 @@
                   <template v-if="m.direction==='outgoing' && m.read!=null">{{ m.read?' · 已读':' · 未读' }}</template>
                 </small>
                 <p>{{ m.text }}</p>
+              </article>
+              <article v-for="(draft,i) in drafts" :key="'draft-'+i" class="draft" v-show="!own">
+                <small>{{ draft.status==='pending' ? '发送待核实' : '未发送' }} · {{ draft.reason }}</small>
+                <p>{{ draft.text }}</p>
               </article>
             </div>
           </div>

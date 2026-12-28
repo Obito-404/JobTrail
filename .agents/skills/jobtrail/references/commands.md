@@ -43,6 +43,7 @@
 | `actions [--platform 51job] [--account 主账号] [--job <ID>]` | 读取动作、确认状态与凭据。 |
 | `messages-save`、`messages [--platform 51job] [--account 主账号] [--thread <会话ID>]` | 按平台、账号、会话和消息 ID 保存并读取可见消息。 |
 | `chat-save`、`chats [--platform boss] [--account 主账号] [--company 公司名] [--thread <会话ID>]` | 归档单个会话，查目录。带会话 ID 时返回双方消息、系统提示与已核实的发送记录。 |
+| `draft-save`、`drafts [--platform boss] [--account 主账号] [--thread 会话ID]` | 保存或查询未发和待核实的消息。输入 `platform, account, threadId, operation, text, reason`。详见[沟通与进展](communication.md)。 |
 | `greeting-draft` | 按已存岗位、招呼偏好和本次提供的简历事实试写一句。只读，未填齐时返回缺项。 |
 | `summary`、`analytics` | 本地摘要和效果分析。汇总全部平台，无需登录。 |
 | `company-save`、`match-save` | 修改单家公司偏好、保存长期方向下的匹配依据。临时方向的判断留在 `search-report`。 |

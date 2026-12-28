@@ -1,5 +1,6 @@
 import { chinaDate, choice, linkedMetadata, platformId, requiredString, saveSetting, timestamp, transaction } from './core.mjs';
 import { archiveKey, chatKey, chatMetadata, listMessages, writeMessages } from './messages.mjs';
+import { listDrafts } from './drafts.mjs';
 import { listActions } from './history.mjs';
 import { listPipeline } from './progress.mjs';
 import { recordActivity } from './scheduler/activity.mjs';
@@ -159,7 +160,12 @@ export function chats(db, platform, account, threadId) {
     return groups.get(key);
   }
   for (const msg of listMessages(db,platform,account,threadId,true)) group(msg).messages.push(msg);
-  for (const row of listActions(db,platform,account,[]).reverse()) {
+  const actions = listActions(db,platform,account,[]);
+  for (const draft of listDrafts(db,platform,account,threadId,actions)) {
+    const thread = group(draft);
+    thread.draftCount = (thread.draftCount ?? 0) + 1;
+  }
+  for (const row of actions.reverse()) {
     const a=row.body;
     if (row.status !== 'verified' || !['message','contact'].includes(a.kind) || !a.text || (threadId && threadId!==a.target)) continue;
     group({...a,threadId:a.target}).actions.push(row);
@@ -177,7 +183,7 @@ export function chats(db, platform, account, threadId) {
     delete thread.actions;
     const outgoing=thread.messages.filter(m=>m.direction==='outgoing').length;
     const system=thread.messages.filter(m=>m.direction==='system').length;
-    const last=thread.messages.at(-1);
+    const last=thread.messages.at(-1) ?? {};
     const company=row?.company ?? listing?.company ?? meta.company;
     return { ...thread, jobId, company, chatCompany:meta.company!==company ? meta.company : undefined,
       title:row?.title ?? listing?.title ?? meta.title, recruiter:meta.recruiter ?? row?.recruiter,

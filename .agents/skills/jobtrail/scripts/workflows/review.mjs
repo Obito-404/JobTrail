@@ -1,3 +1,4 @@
+import { writeDraft } from '../drafts.mjs';
 import { randomUUID } from 'node:crypto';
 import { choice, requiredString, saveSetting, setting, transaction } from '../core.mjs';
 import { readProfile } from '../profile.mjs';
@@ -68,6 +69,7 @@ export function saveReview(db, input, runId) {
     if (item.text.length>1500 || item.reason.length>500) throw new Error('请精简文案和建议理由');
     if (kind==='apply' && input.unsentEvidence != null) item.unsentEvidence=requiredString(input.unsentEvidence,'尚未投递的依据');
     Object.assign(item,target(db,plan,item));
+    if (!jobDecision(kind)) writeDraft(db,{...item,account:input.account},'半自动待确认，发送前须重新核对');
     const items = pendingReviews(db,plan);
     const old = items.find(r=>key(r)===key(item));
     if (old?.approved || old?.dismissed) return {id:old.id,ignored:true};
@@ -92,7 +94,10 @@ export function decideReview(db, input) {
       validateReview(db,plan,item);
       item.approved = true;
       item.expires = new Date(Date.now()+15*60_000).toISOString();
-    } else item.dismissed = true;
+    } else {
+      item.dismissed = true;
+      if (!jobDecision(item.kind)) writeDraft(db,{...item,account:plan.accounts[item.platform]},'用户已跳过此建议');
+    }
     saveSetting(db,reviewKey,items);
   });
 }

@@ -32,14 +32,17 @@ import { greetingDraft } from './greetings.mjs';
 import { interviewStatuses, interviewTarget, interviewTargets, readInterviews, saveInterview } from './interviews.mjs';
 import { syncBossInterviews } from './boss-interviews.mjs';
 
+import { listDrafts, saveDraft } from './drafts.mjs';
+
 const writers = new Set([
+  'draft-save',
   'automation-save', 'intervals-save', 'access-resume', 'interview-save', 'review-save','activity-save',
   'prefs-save', 'manual-apply-save', 'resume-save', 'grant-save', 'account-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
 const readers = new Set(['profile', 'automation', 'intervals','run-log', 'review-item', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
   'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'opportunities', 'prefs-preview', 'resume-versions',
-  'chats', 'greeting-draft', 'resume-text', 'search-report', 'apply-report', 'interviews']);
+  'chats', 'drafts', 'greeting-draft', 'resume-text', 'search-report', 'apply-report', 'interviews']);
 
 function jsonInput(file) {
   const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -198,6 +201,17 @@ async function main() {
         return readProfile(db, values.input ? input : undefined, { brief:values.brief });
       }
       case 'greeting-draft': return greetingDraft(db,input);
+      case 'draft-save': {
+        if (context && (!context.run.scopes.includes('messages') || !context.scope.platforms.includes(input.platform)
+            || input.account !== context.plan.accounts[input.platform])) throw new Error('草稿不在本轮范围内');
+        return saveDraft(db,input);
+      }
+      case 'drafts': {
+        db?.exec('BEGIN');
+        const platforms = context ? context.scope.platforms : [platform];
+        return platforms.filter(id=>!platform || id===platform).flatMap(id=>
+          listDrafts(db,id,context?.plan.accounts[id] ?? values.account,values.thread));
+      }
       case 'chat-save': return saveChat(db,input,runId);
       case 'chats': {
         const all = chats(db,platform,values.account,values.thread);
@@ -210,7 +224,7 @@ async function main() {
         return { before, after, search, exclusions };
       }
       case 'search-report': {
-        if (savingReport) return saveRoundReport(db, 'search', input);
+        if (savingReport) return saveRoundReport(db, 'search', input, runId);
         db?.exec('BEGIN');
         return searchReport(db, input);
       }

@@ -56,6 +56,8 @@ flowchart TD
 - 按 `detailIds` 调用 `collectCandidateDetail(page,db,{platform,account,id,runId})`。BOSS 列表若使用特殊字体，薪资以详情页可核实的数值为准。AI 负责条件语义、项目匹配和拟写回复。
 - `compareApplications(page,db,{platform,account,runId})` 只核对当前投递记录页。结果中 `filter` 是当前筛选，`observed` 是页内条数，`total` 是网站提供的累计数。`rows[].local` 依次区分已记录、待核实、未记录。每次翻页都重新读取，不能将累计数与可见行数的差额补成记录。合并前逐条复核 `proposed` 的公司、岗位、日期和成功凭据。遇到未知页面或不完整数据，保留缺口。
 
+- 原生消息编号可核对的已授权回复优先用 `sendReply(page,db,input,{editor,runId,manual})`。传入原会话已核实的唯一编辑器 CSS 选择器和原 `reserve` 参数，自动保存、预占、填入并点击一次。已有不同文案时停止。返回 pending 后核对原会话并用 `finish` 保存回执。缺原生编号的手动现场核对按下方分步流程执行。
+
 按[发送前核对](application.md#发送前核对)执行 `reserve → clickReserved → finish`。程序在事务内复查授权、账号、目标、条件和额度，写入尝试时间再点击。仅手动单次明确授权且无运行 ID 时，`workflows/selected.mjs` 接收[现场核对](application.md#手动现场核对)依据。定时任务的环境运行 ID 与显式 ID 必须一致。同步回执与动作回执分别核对，结果不明不重发。
 
 ## 调度与恢复

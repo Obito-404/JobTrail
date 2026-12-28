@@ -39,6 +39,9 @@
   background: var(--paper); padding: 9px 13px; border: 1px solid var(--line); border-radius: 2px 10px 10px 10px; max-width: 85%;
 }
 .chat-bubbles .outgoing { justify-items: end; }
+.chat-bubbles .draft { justify-items: end; }
+.chat-bubbles .draft p { border-style: dashed; background: var(--paper); }
+.chat-bubbles .draft small { overflow-wrap: anywhere; }
 .chat-bubbles .outgoing p { background: var(--tint); border-color: var(--line); border-radius: 10px 2px 10px 10px; }
 .chat-bubbles .system { justify-items: center; gap: 0; }
 .chat-bubbles .system p { color: var(--muted); font-size: 12px; background: transparent; border: 0; padding: 3px; }
