@@ -129,7 +129,7 @@ async function main() {
     const result = await restoreStore(directory, jsonInput(values.input));
     const { configureLogin } = await import('./scheduler/launcher.mjs');
     try { configureLogin(directory); }
-    catch { result.warning = '已恢复且计划已暂停，请在系统中检查旧的登录启动项。'; }
+    catch { result.warning = (result.warning ?? '')+'已恢复且计划已暂停，请在系统中检查旧的登录启动项。'; }
     return result;
   }
   if (!writers.has(command) && !readers.has(command)) throw new Error(`未知命令 ${command}`);

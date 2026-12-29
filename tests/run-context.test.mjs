@@ -73,12 +73,12 @@ test('直接调用登记和点击同样继承运行 ID，不能借手动授权�
   assert.throws(() => reserveAction(db, input), /自动求职|本轮/);
   assert.throws(() => reserveAction(db, input, 'other'), /运行 ID.*不一致/);
   delete process.env.JOBTRAIL_RUN_ID;
-  const { id, proceed } = reserveAction(db, input);
+  const { id, actionUid, proceed } = reserveAction(db, input);
   assert.equal(proceed, true);
   const page = { evaluate:async () => assert.fail('不应访问浏览器') };
   process.env.JOBTRAIL_RUN_ID = 'expired';
-  await assert.rejects(clickReserved(page, db, { id, label:'发送' }), /不在本轮/);
-  await assert.rejects(clickReserved(page, db, { id, runId:'other', label:'发送' }), /运行 ID.*不一致/);
+  await assert.rejects(clickReserved(page, db, { id, actionUid, label:'发送' }), /不在本轮/);
+  await assert.rejects(clickReserved(page, db, { id, actionUid, runId:'other', label:'发送' }), /运行 ID.*不一致/);
   const row = db.prepare('SELECT status, body FROM actions WHERE id=?').get(id);
   assert.equal(row.status, 'pending');
   assert.equal(JSON.parse(row.body).dispatchedAt, undefined);

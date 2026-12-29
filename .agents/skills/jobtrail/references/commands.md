@@ -29,7 +29,7 @@
 | `account-save` | 保存用户已核实的当前平台账号标识，供后续搜岗、投递、查进展和跟进复用。 |
 | `jobs-save` | 写入观察到的岗位数组。返回新增或变更的 ID，以及每条成功入库的 `receipts`（含 `wasNew`）。 |
 | `outbound`、`outbound-save` | 查询、[暂停所有外发或恢复](schedule.md#暂停计划与完全停发)。恢复须带最新外发版本，独立于计划版本。 |
-| `search-start` | 创建[增量搜索](search.md#分批搜岗与本地检查)，绑定平台、账号、偏好和当前简历，返回 `round.id` 与 `nextBatchId`。 |
+| `search-start` | 创建[增量搜索](search.md#分批搜岗与本地检查)，用 `requestId` 防止重复创建。绑定平台、账号、偏好和当前简历，返回 `round.id` 与 `nextBatchId`。 |
 | `search-batch` | 传 `roundId,batchId,platform,account,jobs` 保存本批和进度，返回 `detailIds`、下一批编号和简要统计。无批次编号的旧调用仍返回原始回执。 |
 | `search-assess` | 在原轮次和批次提交 `matches`、`assessments` 或 `blocked`，匹配写入和进度更新一起提交。 |
 | `search-status`、`search-finish` | 前者不传输入列未完成轮次，传 `roundId` 读取断点和统计。后者以 `roundId` 结束已逐项处理的轮次并汇总。 |
@@ -42,8 +42,8 @@
 | `progress [--reply waiting\|replied\|unchecked] [--kind apply\|contact\|resume_sent] [--platform 51job] [--company 公司名]` | 按动作和回复状态查询本地进度。支持 `--account` 和 `--job`。 |
 | `progress-save` | 写入新核实的岗位或会话主状态和已读未回标记。返回本轮有变化的记录。 |
 | `pipeline [--stage 进展]` | 按当前进展 `currentStage` 查岗位和已读标记。支持 `--platform`、`--account`、`--job`、`--thread` 和 `--company`。 |
-| `reserve`、`finish` | 登记一次外部动作，再用原 ID 写回结果。已尝试点击后，只有平台明确拒绝才传 `platformRejected:true` 记失败。 |
-| `pending [--platform 51job] [--account 主账号] [--job <ID>] [--thread <ID>]` | 只读待核实动作，列出原编号、目标、时间、阶段和[核对方法](application.md#动作登记)。不含消息正文、简历和操作凭据。 |
+| `reserve`、`finish` | 用唯一 `requestId` 登记一次外部动作，按原 `id` 和 `actionUid` 写回结果。已尝试点击后，只有平台明确拒绝才传 `platformRejected:true` 记失败。 |
+| `pending [--platform 51job] [--account 主账号] [--job <ID>] [--thread <ID>]` | 只读待核实动作，列出原 `id`、`actionUid`、目标、时间、阶段和[核对方法](application.md#动作登记)。不含消息正文、简历和操作凭据。 |
 | `apply-report` | 按本轮目标和实际动作 ID 汇总各平台投递结果。提供 `roundId` 和 `revision` 时保存当日统计，无 ID 时只读。输入见[本轮投递统计](application.md#本轮投递统计)。 |
 | `actions [--platform 51job] [--account 主账号] [--job <ID>]` | 读取动作、确认状态与凭据。 |
 | `messages-save`、`messages [--platform 51job] [--account 主账号] [--thread <会话ID>]` | 按平台、账号、会话和消息 ID 保存并读取可见消息。 |
@@ -64,3 +64,5 @@
 ## 备份与恢复
 
 运行 `node scripts/jobs.mjs backup`。数据库快照和引用的简历原件保存在本机数据目录的 `backups/<id>/`，包含个人信息和已保存的授权。用 `backups` 列出备份，不把备份放进 Git。用户确认要恢复指定时间点后，用 `restore --input` 传 `{"id":"备份ID","confirm":true}`。恢复会替换该数据目录的现有记录、偏好和授权。先校验数据库和附件，自动备份现有数据后在事务里恢复。恢复后重新读档案并说明恢复的授权范围。
+
+恢复后自动计划保持停用。`pending` 中从备份恢复的动作只核实回执，不得续点。若 `restore` 返回 `missingReceipts`，说明本机有已尝试或已核实的外发记录未被备份覆盖，所有外发自动暂停。结合平台历史和 `previousBackup` 指向的恢复前备份核对缺失记录，补齐后再按用户授权[恢复外发](schedule.md#暂停计划与完全停发)。

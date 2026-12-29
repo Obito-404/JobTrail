@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { platforms } from './platforms.mjs';
@@ -52,6 +53,12 @@ export function openStore(DatabaseSync, directory, write = false) {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS actions_unresolved_or_verified
         ON actions (platform, account, kind, target, operation) WHERE status <> 'failed';
+        CREATE UNIQUE INDEX IF NOT EXISTS actions_uid ON actions(json_extract(body,'$.actionUid'));
+        CREATE INDEX IF NOT EXISTS actions_pending ON actions(platform) WHERE status='pending';
+        CREATE TABLE IF NOT EXISTS operation_requests (
+          scope TEXT NOT NULL, request_id TEXT NOT NULL, digest TEXT NOT NULL, reference TEXT NOT NULL,
+          PRIMARY KEY(scope, request_id)
+        );
         CREATE TABLE IF NOT EXISTS messages (
           platform TEXT NOT NULL, account TEXT NOT NULL, thread TEXT NOT NULL,
           message_id TEXT NOT NULL, body TEXT NOT NULL, sent_at TEXT NOT NULL,
@@ -79,6 +86,32 @@ export function openStore(DatabaseSync, directory, write = false) {
     db.close();
     throw error;
   }
+}
+
+// Object key order is irrelevant, but repeated items and array order are meaningful.
+export function fingerprint(value) {
+  const text = JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+  return createHash('sha256').update(text).digest('hex');
+}
+
+// Called inside the same write transaction as the operation. Store only a digest and
+// the durable reference, never a second copy of a resume, message or authorization.
+export function operationRequest(db, scope, input) {
+  if (input.requestId === undefined) return null;
+  const {requestId, ...payload} = input;
+  const key = requiredString(requestId, 'requestId');
+  if (key.length > 200) throw new Error('requestId 最多 200 个字符');
+  const digest = fingerprint(payload);
+  const previous = db.prepare('SELECT digest,reference FROM operation_requests WHERE scope=? AND request_id=?').get(scope,key);
+  if (previous && previous.digest !== digest) throw new Error('同一 requestId 的内容已变化，请核对原请求');
+  return {
+    reference: previous?.reference,
+    save(reference) {
+      db.prepare('INSERT INTO operation_requests(scope,request_id,digest,reference) VALUES(?,?,?,?)')
+        .run(scope,key,digest,reference);
+    },
+  };
 }
 
 export function transaction(db, work) {

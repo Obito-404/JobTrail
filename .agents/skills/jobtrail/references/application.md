@@ -22,8 +22,8 @@
 投递和首次开聊前按[本轮条件](search.md#本轮搜岗条件)复核。公司人数为「必须」且区间仅部分重叠时，保留待核实，跳过投递和开聊。指定岗位或允许「公司条件」不明都不改变人数要求。核实人数或用户明确调整人数条件后再筛选。
 
 1. 核对本轮指示、账号及授权，重新打开或复用实际岗位页、原会话。只投指定编号时沿用刚展示的对应关系。投递前核实岗位、投递状态和实际使用的简历版本。已有操作先核对历史。已开聊的岗位按[机会池](search.md#本地机会池)核实尚未发简历的依据，不能重复开聊。
-2. 新操作先 `reserve`，仅本次 `proceed:true` 允许一次执行。手动单次明确指定用 `selected`，其他授权用 `standing`。用户要求按独立持续授权处理时，逐项核对 `grant-save` 授予的账号和类型。看板任务含半自动单条确认按[本轮授权](schedule.md#确认模式与首次开聊)执行。
-3. 在[受控平台页](browser.md)调用 `scripts/workflows/browser.mjs` 的 `clickReserved`。仅手动单次明确授权且无运行 ID 时按[现场核对](#手动现场核对)传 `manual`。其他操作都用 `clickReserved(page,db,{id,label,runId})` 严格核验唯一控件，会话还需核实选中对象、末条非系统消息原生 ID 和方向。自动首次开聊仅限获准的 BOSS，要求唯一可见招呼预览与授权原文一致。无法核实时留草稿，禁止绕过检查或切换为手动执行。
+2. 新操作先用唯一 `requestId` 调用 `reserve`，仅本次 `proceed:true` 允许一次执行。手动单次明确指定用 `selected`，其他授权用 `standing`。用户要求按独立持续授权处理时，逐项核对 `grant-save` 授予的账号和类型。看板任务含半自动单条确认按[本轮授权](schedule.md#确认模式与首次开聊)执行。
+3. 在[受控平台页](browser.md)调用 `scripts/workflows/browser.mjs` 的 `clickReserved`。仅手动单次明确授权且无运行 ID 时按[现场核对](#手动现场核对)传 `manual`。其他操作都用 `clickReserved(page,db,{id,actionUid,label,runId})` 严格核验唯一控件，会话还需核实选中对象、末条非系统消息原生 ID 和方向。自动首次开聊仅限获准的 BOSS，要求唯一可见招呼预览与授权原文一致。无法核实时留草稿，禁止绕过检查或切换为手动执行。
 4. 核验拦截且动作已标为 `failed` 时，直接报告未提交。点击超时、断网、仅打开窗口或找不到回执时，保留 `pending`，按[动作登记](#动作登记)核实原操作，不重复点。已发消息另用 `messages-save` 保存实际内容和时间。
 
 ## 动作选择
@@ -53,12 +53,12 @@
 
 同一岗位转给其他招聘方时，按当前对话单独同步，不复用岗位汇总行中的联系人。智联可用原会话链接中的 `sessionId` 核对选中会话，消息编号仍按实际可见情况记录。若岗位或转介会话曾归档，须从平台明确的日期和时间核实新来信晚于归档，并将实际发信时间保存为 `sentAt`。不能用采集时间替代。缺时间、关联多个岗位、已拒绝或已处理的来信不能走这条路径。
 
-从 `scripts/workflows/browser.mjs` 导入 `clickReserved`。以下示例互相独立，每次只执行与登记匹配的一项。`id` 来自本次 `reserve` 返回的 `proceed:true` 结果。
+从 `scripts/workflows/browser.mjs` 导入 `clickReserved`。以下示例互相独立，每次只执行与登记匹配的一项。`id` 和 `actionUid` 来自本次 `reserve` 返回的 `proceed:true` 结果。
 
 猎聘默认招呼点击岗位页入口。实测同一详情可能同时显示两个「聊一聊」，应在招聘方区域选中唯一按钮，并传入该区域实际显示的联系人及公司原文。以下选择器需按现场页面核实。
 
 ```js
-await clickReserved(page, db, {id, label:"聊一聊", manual:{
+await clickReserved(page, db, {id, actionUid, label:"聊一聊", manual:{
   account, jobId, evidence, button:".recruiter-container a.btn-chat",
   peer:{selector:".recruiter-container", text:observedRecruiter}
 }})
@@ -67,7 +67,7 @@ await clickReserved(page, db, {id, label:"聊一聊", manual:{
 猎聘指定文案只在已打开的空会话中发送。传入的气泡选择器用于复查等待期间是否出现消息。
 
 ```js
-await clickReserved(page, db, {id, label:"发送", manual:{
+await clickReserved(page, db, {id, actionUid, label:"发送", manual:{
   account, jobId, evidence, peer:{selector:headerSelector, text:observedHeader},
   last:{selector:messageTextSelector}, editor:editorSelector, button:sendSelector
 }})
@@ -76,14 +76,14 @@ await clickReserved(page, db, {id, label:"发送", manual:{
 其他独立示例分别对应智联投递、原会话回复和 BOSS 开聊。
 
 ```js
-await clickReserved(page, db, {id, label:"同意并投递", manual:{
+await clickReserved(page, db, {id, actionUid, label:"同意并投递", manual:{
   account, jobId, evidence, consent:checkedTerms
 }})
-await clickReserved(page, db, {id, label:"发送", manual:{
+await clickReserved(page, db, {id, actionUid, label:"发送", manual:{
   account, threadId, evidence, peer:{selector:headerSelector, text:observedHeader},
   last:{selector:messageTextSelector, direction:"incoming"}, editor:editorSelector, button:sendSelector
 }})
-await clickReserved(page, db, {id, label:"立即沟通", manual:{account, jobId, evidence}})
+await clickReserved(page, db, {id, actionUid, label:"立即沟通", manual:{account, jobId, evidence}})
 ```
 
 核对结果时，猎聘和 BOSS 默认招呼均按平台实际发出的内容保存消息，核对原岗位和联系人。有原生消息编号时一并记录。前程无忧如只跳转到 `applysuccess.php`、显示微信二维码或推荐列表，回到「我的申请」核对新增记录的岗位编号、公司、标题、日期和申请状态。仅凭跳转地址或「立即沟通」按钮不记投递成功。
@@ -94,25 +94,30 @@ await clickReserved(page, db, {id, label:"立即沟通", manual:{account, jobId,
 
 ## 动作登记
 
-猎聘岗位页使用默认招呼时，向 `reserve` 传入 `{"kind":"contact","platform":"liepin","account":"主账号","jobId":"平台岗位 ID","resumeId":"实际简历 ID","authorization":"selected","historyEmpty":true,"control":"聊一聊","usePlatformGreeting":true}`。BOSS 对应的 `platform` 是 `boss`，`control` 是 `立即沟通`。默认招呼不得同时传 `text`、`greetingStyle` 或 `variant`。指定原文时去掉 `usePlatformGreeting`，改传 `text`，按[手动现场核对](#手动现场核对)选择对应控件。
+每次新登记前生成并记住一个唯一 `requestId`，例如 UUID。重试同一请求时沿用原值和完整参数。参数改变会报错。重放已登记的请求只返回原动作的当前状态和 `proceed:false`，包括已经失败的动作。`blockedByOther:true` 表示另一个动作尚未核实，不能用它的编号写本次回执。仅当原动作确实失败、重新核对目标与授权后，才可用新请求登记。
 
-投递登记例为 `{"kind":"apply","platform":"51job","account":"主账号","jobId":"平台岗位 ID","resumeId":"resume-save 返回的 ID","authorization":"selected"}`。提交已归档原件时，传 `resumeMethod: "file"`。平台使用在线简历时，传 `resumeMethod: "online"` 和当前账号中实际选用的 `onlineResumeVersion`。在线版本随投递动作保存。持续代投用 `standing`，另传 `matchedRole`（已授权的方向原文）和 `matchEvidence`（关键职责和对应的简历事实）。本轮有临时条件时，在 `override` 传入与 `jobs --input` 相同的覆盖值。该岗位在本轮匹配的方向名称与授权方向不同时，另填 `currentRole`。当前条件与已授权范围都要满足，其他语义条件由模型检查。上限以中国当地日期计算该账号的持续代投次数。
+猎聘岗位页使用默认招呼时，向 `reserve` 传入 `{"requestId":"本次请求的唯一编号","kind":"contact","platform":"liepin","account":"主账号","jobId":"平台岗位 ID","resumeId":"实际简历 ID","authorization":"selected","historyEmpty":true,"control":"聊一聊","usePlatformGreeting":true}`。BOSS 对应的 `platform` 是 `boss`，`control` 是 `立即沟通`。默认招呼不得同时传 `text`、`greetingStyle` 或 `variant`。指定原文时去掉 `usePlatformGreeting`，改传 `text`，按[手动现场核对](#手动现场核对)选择对应控件。
+
+投递登记例为 `{"requestId":"本次请求的唯一编号","kind":"apply","platform":"51job","account":"主账号","jobId":"平台岗位 ID","resumeId":"resume-save 返回的 ID","authorization":"selected"}`。提交已归档原件时，传 `resumeMethod: "file"`。平台使用在线简历时，传 `resumeMethod: "online"` 和当前账号中实际选用的 `onlineResumeVersion`。在线版本随投递动作保存。持续代投用 `standing`，另传 `matchedRole`（已授权的方向原文）和 `matchEvidence`（关键职责和对应的简历事实）。本轮有临时条件时，在 `override` 传入与 `jobs --input` 相同的覆盖值。该岗位在本轮匹配的方向名称与授权方向不同时，另填 `currentRole`。当前条件与已授权范围都要满足，其他语义条件由模型检查。若设置了账号额度，按北京时间的自然日统计该账号的持续代投次数。
 
 持续代投授权示例为 `{"platform":"51job","account":"主账号","enabled":true,"maxPerDay":3}`。用户只授权部分岗位时另传实际获准的 `scope`。
 
-发信登记例为 `{"kind":"message","platform":"51job","account":"主账号","threadId":"会话 ID","operation":"follow-up:上次发信 ID","authorization":"selected","text":"获准发送的具体内容"}`。有会话直达链接时另填 `threadUrl`。同一回复或跟进在重试时使用原操作标识。例如回复以对应来信 ID 为锚，已读跟进以上一条发信 ID 为锚。
+发信登记例为 `{"requestId":"本次请求的唯一编号","kind":"message","platform":"51job","account":"主账号","threadId":"会话 ID","operation":"follow-up:上次发信 ID","authorization":"selected","text":"获准发送的具体内容"}`。有会话直达链接时另填 `threadUrl`。同一回复或跟进在重试时使用原操作标识。例如回复以对应来信 ID 为锚，已读跟进以上一条发信 ID 为锚。
 
 账号自动回复授权示例为 `{"kind":"reply","platform":"boss","account":"主账号","enabled":true}`。单纯查进展只同步。本轮明确要求按授权处理来信时，可对已覆盖账号的最新未回复来信用 `authorization: "standing"`。先同步可见消息，再以 `reply:<来信 ID>` 登记。三种发送动作独立授权。
 
 自动跟进授权示例为 `{"kind":"followup","platform":"boss","account":"主账号","enabled":true}`。使用 `authorization:"standing"` 和 `operation:"follow-up:<最后一条我方消息 ID>"`，仅限已满足长期跟进间隔和次数的会话，需先在线核对末条消息。仅授权本轮或指定会话时用 `selected`。
 
-拿到 `proceed:true` 后执行一次。用 `finish` 写原动作 `id`、`status` 和实际核对依据 `evidence`。确认成功用 `verified`，有可核实日期或时间时可写 `eventDate`、`eventAt` 和 `dateLabel`。历史同步也可证实原投递并保留原简历版本。
+拿到 `proceed:true` 后执行一次。用 `finish` 写原动作 `id`、`actionUid`、`status` 和实际核对依据 `evidence`。确认成功用 `verified`，有可核实日期或时间时可写 `eventDate`、`eventAt` 和 `dateLabel`。历史同步也可证实原投递并保留原简历版本。 重复写回以已保存的终态为准。若返回 `conflict:true`，先核对原凭据，迟到的相反结论不会覆盖原结果。
 
-中断后先用 `pending --platform boss --account 账号` 查原动作，按需加 `--job 岗位ID` 或 `--thread 会话ID`。用 `actions` 补查原文和凭据。核对账号、目标和尝试时间后再写回结果。
+中断后先用 `pending --platform boss --account 账号` 查原动作，按需加 `--job 岗位ID` 或 `--thread 会话ID`。用 `actions` 补查原文和凭据。核对账号、目标和尝试时间后再写回结果。 若旧版登记没有 `actionUid`，只能核实原动作，禁止再点击。
 
 - `reserved` 表示已登记，未记录点击。确认确实未点击且没有其他执行者操作时，才可用 `failed` 结束登记。
 - `attachment` 表示已尝试打开附件弹窗。先核对原会话，只在同一次获准的发送流程中按原 ID 核对并确认一次。不得重开弹窗或重复发简历。
 - `attempted` 表示已尝试点击。结果不明用 `pending`，继续保留原动作。只有页面明确拒绝本次操作才用 `failed`，已尝试点击的动作同时传 `platformRejected:true`，在 `evidence` 写明平台拒绝的依据。超时、空白页和未找到记录都不能据此标记失败。
+- `restored` 表示从备份恢复，可能缺少最后的点击记录。只核对平台历史，禁止继续点击。与 `attempted` 一样，明确失败需要平台拒绝证据。
+
+同一平台累计 3 笔已尝试或从备份恢复的外发尚未核实，就暂停该平台的新外发。仍可搜岗、同步和核实回执。待核实数降到 3 笔以下才解除这一限制，其他暂停和授权仍有效。
 
 ## 本轮投递统计
 

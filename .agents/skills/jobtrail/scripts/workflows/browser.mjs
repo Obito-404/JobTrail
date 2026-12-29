@@ -3,8 +3,9 @@ import { missingApplications } from '../platforms/applications.mjs';
 import { publicJobUrl } from '../job-links.mjs';
 import { saveSearchBatch } from '../search-batch.mjs';
 import { transaction } from '../core.mjs';
-import { finishAction, validateDispatch } from '../actions.mjs';
+import { assertActionReference, finishAction, validateDispatch } from '../actions.mjs';
 import { saveDraft } from '../drafts.mjs';
+import { checkPendingAttempts } from '../outbound.mjs';
 import { runContext } from '../scheduler/authorization.mjs';
 import { resolveRunId } from '../scheduler/state.mjs';
 import { listJobs, saveJobs } from '../listings.mjs';
@@ -136,11 +137,11 @@ export async function sendReply(page,db,input,{editor,manual,runId}={}) {
   if (!operation?.startsWith('reply:')) throw new Error('回复需要最新来信标识');
   if (typeof editor!=='string' || !editor.trim()) throw new Error('请指定原会话的编辑器');
   checkAccount(db,runId,platform,account);
-  saveDraft(db,{...input,reason:'待核对当前会话及发送授权'});
   const result = await reserveForExecution(db,{...input,kind:'message'},runId);
   if (!result.proceed) return result;
-  const {id} = result;
+  const {id,actionUid} = result;
   try {
+    saveDraft(db,{...input,reason:'待核对当前会话及发送授权'});
     const site = adapter(platform);
     const latest = listMessages(db,platform,account,threadId).at(-1);
     const live = await site.latestMessage(page);
@@ -160,11 +161,12 @@ export async function sendReply(page,db,input,{editor,manual,runId}={}) {
     },editor);
     if (target===null || (target && target!==text)) throw new Error('无法唯一核对输入框或已有其他文案');
     if (!target) await page.fill(editor,text);
-    return await clickReserved(page,db,{id,runId,label:'发送',manual});
+    return await clickReserved(page,db,{id,actionUid,runId,label:'发送',manual});
   } catch (error) {
     const row = db.prepare('SELECT body,status FROM actions WHERE id=?').get(id);
-    if (row.status==='pending' && !JSON.parse(row.body).dispatchedAt) {
-      finishAction(db,{id,status:'failed',evidence:'未点击：'+error.message});
+    const saved = row && JSON.parse(row.body);
+    if (row?.status==='pending' && saved.actionUid===actionUid && !saved.dispatchedAt && !saved.verifyOnly) {
+      finishAction(db,{id,actionUid,status:'failed',evidence:'未点击：'+error.message});
     }
     throw error;
   }
@@ -172,15 +174,19 @@ export async function sendReply(page,db,input,{editor,manual,runId}={}) {
 
 // Manual and automatic actions must match the reservation's execution mode.
 // A timeout or navigation error leaves it pending for subsequent verification.
-export async function clickReserved(page, db, {id,runId,label,manual}) {
+export async function clickReserved(page, db, input) {
+  let {id,actionUid,runId,label,manual} = input;
   runId = resolveRunId(runId);
   const lookup = db.prepare("SELECT body FROM actions WHERE id=? AND status='pending'");
   const row = lookup.get(id);
   if (!row) throw new Error('没有待执行动作');
   const action = JSON.parse(row.body);
+  assertActionReference(action,input);
+  if (action.verifyOnly || !actionUid) throw new Error('旧动作仅可核实回执，不能重新点击');
   const {platform,account,kind}=action;
   const confirmAttachment = kind==='resume_sent' && label==='确定' && action.dispatchedAt && !action.confirmedAt;
   if ((action.automationRunId ?? null)!==(runId ?? null) || (action.dispatchedAt && !confirmAttachment)) throw new Error('动作已尝试或不在本轮');
+  checkPendingAttempts(db,platform,id);
   const selected = manual !== undefined;
   if (selected && (runId != null || action.authorization !== 'selected')) {
     throw new Error('仅手动单次授权可使用现场页面核对');
@@ -192,14 +198,15 @@ export async function clickReserved(page, db, {id,runId,label,manual}) {
   try {
     await dispatchReserved(page, db, {id,runId,label,manual,lookup,row,action,selected,confirmAttachment});
   } catch (error) {
-    if (kind==='message') {
-      const reason = action.dispatchedAt ? '点击后结果待核实：' : '点击前核对未通过：';
+    if (kind==='message' || action.dispatchedAt) {
+      const reason = kind!=='message' ? '已尝试点击，请核对原岗位或原会话回执'
+        : (action.dispatchedAt ? '点击后结果待核实：' : '点击前核对未通过：') + error.message;
       db.prepare("UPDATE actions SET evidence=?,updated_at=? WHERE id=? AND status='pending' AND body=?")
-        .run(reason+error.message,new Date().toISOString(),id,action.dispatchedAt ? JSON.stringify(action) : row.body);
+        .run(reason,new Date().toISOString(),id,action.dispatchedAt ? JSON.stringify(action) : row.body);
     }
     throw error;
   }
-  return { id,status:'pending', verify:true };
+  return { id,actionUid,status:'pending', verify:true };
 }
 
 async function dispatchReserved(page, db, {id,runId,label,manual,lookup,row,action,selected,confirmAttachment}) {
@@ -220,6 +227,7 @@ async function dispatchReserved(page, db, {id,runId,label,manual,lookup,row,acti
   const selection = selected ? await inspectSelected(page,manual,context) : inspectStrict(context);
   const invalid = transaction(db,()=>{
     const {profile,plan}=checkAccount(db,runId,platform,account);
+    checkPendingAttempts(db,platform,id);
     const identity=profile.activeAccounts.find(a=>a.platform===platform)?.label;
     const observedIdentity = current.identity || (selected && !current.ambiguousIdentity && manual.identity);
     if (!observedIdentity || identity!==observedIdentity || lookup.get(id)?.body!==row.body) throw new Error('页面账号或动作已变化');

@@ -36,7 +36,7 @@ export function nextSlot(config, now, last, sites=[]) {
     day.setDate(day.getDate() + i);
     for (const [at, tasks] of slots(config, day)) {
       if (Date.parse(at) + 60_000 <= +now) continue;
-      if (sites.length && !sites.some(site=>!site.hold && (i || !site.exhausted) && site.nextAt<=Date.parse(at)+59_999)) continue;
+      if (sites.length && !sites.some(site=>!site.hold && site.nextAt<=Date.parse(at)+59_999)) continue;
       const pending = tasks.filter(key => !last[key] || last[key] < at);
       if (pending.length) return { at, tasks: pending };
     }

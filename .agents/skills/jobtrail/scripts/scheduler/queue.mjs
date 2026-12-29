@@ -4,7 +4,7 @@ import { readProfile } from '../profile.mjs';
 import { schedulePlan } from '../schedule.mjs';
 import { readPlan, readState, runTimeout } from './state.mjs';
 import { eligiblePlatforms, runScope } from './authorization.mjs';
-import { outboundStatus } from '../outbound.mjs';
+import { outboundRisk, outboundStatus } from '../outbound.mjs';
 import { scopes } from './plan.mjs';
 import { currentSlot, slots } from './clock.mjs';
 import { beginRound, endRound, holdPlatform, holds, inWindow, limits, traffic, usage } from './limits.mjs';
@@ -151,7 +151,8 @@ export function runPrompt(profile, plan, run, selected = run.selected) {
     '逐平台串行操作。页面操作次数不设上限，单平台本轮最多 '+limits.sendsPerRun+' 次发送。访问和发送使用与手动 Skill 共用的 intervals，交由脚本等待。达到上限写 budget 后结束该平台。出现登录、验证、限流立即写 login、blocked、limited 并停止该平台，禁止循环重试。',
     '每个平台分别用 sync-save 记录以下范围（无变化和失败也记录）' + JSON.stringify(run.scopes) + '。遇阻跳过继续其他平台。',
     run.scopes.includes('interviews') ? '同步并登记已确认的面试，不代替用户接受邀约。' : '本轮跳过面试同步和登记。',
-    scope.send.includes('apply') ? '所有平台每日自动投递和主动开聊合计上限 ' + config.jobs.limit + '。' : '',
+    config.jobs.limit != null && scope.send.some(kind=>kind==='apply' || kind==='greet')
+      ? '所有平台每日自动投递和主动开聊合计上限 ' + config.jobs.limit + '。' : '',
     scope.tasks.includes('jobs') && !run.reviewId ? '按 references/search.md 分批复核本地机会，再用 search-start 或 search-status 增量搜岗。用 search-assess 保存本批核对结果，汇报剩余原因。' : '',
     scope.tasks.includes('messages') ? '拟好回复立即用 draft-save 保存原文及原因。获准且有原生编号的用 sendReply 直接登记、填入和点击，核验失败保留草稿，结果不明只核实。' : '',
     profile.outbound.paused ? '已暂停所有外发。仅搜岗、同步和保存草稿，不登记或点击，不自行恢复。' :
@@ -160,7 +161,8 @@ export function runPrompt(profile, plan, run, selected = run.selected) {
     run.reviewId ? '只执行用户已确认的一条操作。用 review-item 读取目标与原文，先核实页面，内容或对象变化立即跳过。禁止扩大范围。' :
       config.mode === 'review' ? '只准备候选及回复、跟进草稿，使用 review-save 保存给用户确认，严禁自动发送。' : '',
     run.attempt ? '本轮是补查。先核实未确认的动作，不可直接重发。' : '',
-    !run.reviewId ? '先用 pending 查看本轮范围内未核实的操作。按原 ID 核对平台记录，结果不明保留 pending，禁止重发。' : '',
+    'search-start 和 reserve 每次新请求指定唯一 requestId，重试沿用原值和参数。点击与 finish 必须使用原 id 和 actionUid。',
+    !run.reviewId ? '先用 pending 查看本轮范围内未核实的操作。结果不明保留 pending，禁止重发。若平台因待核实外发暂停，仅核对、同步和保存草稿。' : '',
   ].filter(Boolean).join('\n');
   return { id: run.id, prompt };
 }
@@ -180,10 +182,7 @@ export function claimRun(db, now = new Date()) {
     const was = state.lastTick;
     const before = JSON.stringify([state.last,state.pending]);
     const data=traffic(db,now);
-    const allowed = id=>{
-      const site=usage(data,id,now);
-      return !site.hold && !site.exhausted;
-    };
+    const allowed = id=>!usage(data,id,now).hold;
     collectDue(state,plan,now);
     state.pending=(state.pending ?? []).filter(t=>{
       if (!allowed(t.platform) || !currentSlot(plan.config,t,now)) return false;
@@ -194,7 +193,8 @@ export function claimRun(db, now = new Date()) {
       return currentSlot(plan.config,t,new Date(earliest));
     });
     const outbound = outboundStatus(db);
-    const item = !outbound.paused && inWindow(plan.config,now) && pendingReviews(db,plan,now).find(i=>i.approved && !i.dismissed && allowed(i.platform));
+    const item = !outbound.paused && inWindow(plan.config,now) && pendingReviews(db,plan,now)
+      .find(i=>i.approved && !i.dismissed && allowed(i.platform) && !outboundRisk(db,i.platform).outboundBlocked);
     if (item) {
       const profile=readProfile(db);
       const job=jobDecision(item.kind);

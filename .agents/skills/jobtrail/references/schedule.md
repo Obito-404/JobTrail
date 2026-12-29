@@ -25,7 +25,7 @@
 
 1. 先从 Skill 目录运行 `node scripts/jobs.mjs automation`。只问现状时说明是否开启、下次时间、最近结果和阻塞。只想打开设置时按[看板命令](dashboard.md#本地看板)启动服务并给出网址加 `#automation`。遇到已有宿主计划先核对是否重复，避免两边同时执行。
 2. 用户明确要求调整时，用 `automation-save --start --input -` 传读取的 `revision`、`accountKey` 和完整 `config`。只改用户点名的项。首次设置仅启用用户要求的任务，未指定发送时将发送开关全部置为 false。用户只想保存时 `config.enabled=false`，明确启用才设为 true。暂停传 `{"revision":"刚读取的版本","pause":true}`。过期或换号时重新核对，不能擅自换账号授权。
-3. `config.platforms` 从 `choices[].id` 选。`jobs` 和 `progress` 各自有 `enabled`、`days`（`weekdays` 周一至五或 `daily` 每天）。`jobs.times` 是 HH:mm 数组，`apply` 控制正式投递，`limit` 是全部平台每日合计上限，新计划默认 200 次。`progress.start/end` 为同一天的起止时间，`interval` 为分钟数，`interviews/reply/followup` 分别控制面试登记、回复、跟进。查一次可将起止时间设为同一时间。暂停保留已保存的配置。
+3. `config.platforms` 从 `choices[].id` 选。`jobs` 和 `progress` 各自有 `enabled`、`days`（`weekdays` 周一至五或 `daily` 每天）。`jobs.times` 是 HH:mm 数组，`apply` 控制正式投递，`jobs.limit` 是全部平台每日自动投递和首次开聊的合计上限。新计划默认为 `null`，不设日限。正整数表示指定额度。旧计划已保存的额度保留，省略字段也保留。用户明确取消时在看板清空或传 `null`。账号授权中的 `maxPerDay` 独立生效。`progress.start/end` 为同一天的起止时间，`interval` 为分钟数，`interviews/reply/followup` 分别控制面试登记、回复、跟进。查一次可将起止时间设为同一时间。暂停保留已保存的配置。
 4. `mode` 可选 `observe`（只看机会）、`review`（半自动）、`auto`（全自动）、`custom`（单独设置发送项）。前两种将 apply、reply、followup、greet 全部关闭。全自动开启 apply、reply、followup，首次开聊仍需单独明确授权，限勾选 BOSS 和投递后的 `jobs.greet=true`。只有明确要求登录系统后自动恢复才设置 `startAtLogin=true`。只改时间保留已授权的动作。
 5. `--start` 同步可选的登录启动设置（Windows 当前用户启动项或 macOS 用户 LaunchAgent），并在计划已启用时启动独立进程。复读 `automation` 核对。按本机时间执行，关闭看板可继续，休眠时不运行。未启用登录恢复时，重启后打开一次看板即可。没有单独的日报任务。
 
@@ -61,14 +61,15 @@
 1. 看板任务查看 `automation` 返回的 `config.activeHours`、`limits`、`sites` 与本轮平台。允许访问的时段默认为本机 08:00–22:00，含结束分钟。查进展最小间隔 15 分钟。所有任务时间都应在允许访问的时段中，修改时一并传 `activeHours: {start,end}`。超时结束，不在下一个工作日补发。遇到旧配置的时段冲突时让用户核对。
 2. 浏览器中按[平台操作接口](architecture.md)打开本机库。普通导航调用 `scripts/access/browser.mjs` 的 `await visitPage(page,db,{platform,runId,url})`。岗位详情直接调用 `collectCandidateDetail`，已内置检查。必须点控件才可翻页、换会话或触发新请求时，紧接着操作前用 `await accessStep(db,runId,platform)`，也可在命令行运行 `node scripts/jobs.mjs access-step --platform boss --run-id <本轮ID>`。一次放行只用于一次操作。外发必须经 `reserve` 和 `clickReserved`，它们自行检查，不另取访问次数。等待时若更改计划或暂停，放弃本次操作。
 3. 用 `intervals` 查看当前设置。默认同平台页面 6 秒、切换平台 2 秒、同平台发送 30 秒。每次操作会在基础间隔上随机增加 0 到 `jitterSeconds` 秒，默认上限 2 秒，设为 0 关闭。由脚本计算随机加时并等待，只等剩余时间，多项条件同时生效时取最晚允许时间。只读当前页面内容和本地数据库不需要等待。
-4. 手动和自动求职的页面操作次数默认不限，按平台记录每日及单轮用量。每个平台每天共用 200 次发送尝试。自动求职每个平台每天最多 32 轮，每轮最多 30 次发送尝试。投递、开聊、回复和跟进共用发送次数。申请和首次开聊同时受用户设置的更低额度限制。达到限制写 `sync-save` 的 `status: "budget"`，不循环等额度、不补点。额度按本机自然日计算，保留跨日操作间隔。
-5. 登录失效、验证或限流时立即停止整个对应平台，分别写 `login`、`blocked`、`limited`。如平台要求等待，传 `retryAfterSeconds` 整数秒。限流最少等 2 小时。需要用户处理后在看板点「已处理，恢复此平台」，不得自动重新登录或重试。其他平台按原计划继续。临时失败依次等 15、30 分钟，连续三次失败至少冷却 2 小时。未取得回执的动作只核对结果，不再发送。
+4. 手动与自动共用操作间隔。每日轮次、页面操作和发送尝试仅做统计，不设固定日限。自动求职每个平台每轮最多尝试发送 30 次，投递、开聊、回复和跟进合计。正式投递和首次开聊还要遵守已设置的计划与账号额度，按北京时间自然日计算。达到限制时写 `sync-save` 的 `status: "budget"`，不循环等额度、不补点。跨日保留操作间隔。
+5. 同一平台累计 3 笔已尝试或从备份恢复的外发结果待核实时，`sites[].outboundBlocked` 为真。此时只暂停新外发，仍可查看平台、同步、保存草稿和核实原回执。`pendingAttempts` 降到 3 以下时自动解除这项限制。
+6. 登录失效、验证或限流时立即停止整个对应平台，分别写 `login`、`blocked`、`limited`。如平台要求等待，传 `retryAfterSeconds` 整数秒。限流最少等 2 小时。需要用户处理后在看板点「已处理，恢复此平台」，不得自动重新登录或重试。其他平台按原计划继续。临时失败依次等 15、30 分钟，连续三次失败至少冷却 2 小时。未取得回执的动作只核对结果，不再发送。
 
 ## 确认模式与首次开聊
 
 1. 半自动采集轮次只准备建议。用 `review-save` 传 `platform, account, kind, reason`。投递填 `kind=apply` 和 `jobId`。BOSS 首次开聊填 `greet, jobId, text`。回复或跟进填 `reply` 或 `followup`、`threadId`、原文 `text` 和已关联的 `jobId`。先保存候选匹配结果，增量搜岗已用 `search-assess` 写入的无需重写。只给未处理的最新来信准备回复。用户在「今天」确认前禁止外发。
 2. 单条确认轮次只读 `review-item` 给出的目标和原文。核实平台、账号和最新内容，按确认对象登记一次。文案、账号、目标或对方最新消息有变时跳过，写 `partial`。在任务提示要求的范围内写 `sync-save`，不启动其他搜岗、投递或群发。确认后 15 分钟内需完成登记。即使任务已领取，登记时确认过期也会停止。
-3. 只有授权中包含 `greet` 才能在 BOSS 新开聊。核对岗位、当前简历、无历史会话和「立即沟通」按钮。首次招呼按已核对项目成果拟写，在 `reserve` 使用 `kind:"contact"`、`jobId, resumeId, matchedRole, matchEvidence, text, historyEmpty:true, control:"立即沟通", authorization:"standing"`。已聊过的不发。只在确认平台动作与授权文案一致时执行。实际发送成功后用 `finish` 写 `threadId, eventAt, evidence`。仅打开窗口或回执不明确时保持 pending。首次开聊与正式投递共用每日上限。
+3. 只有授权中包含 `greet` 才能在 BOSS 新开聊。核对岗位、当前简历、无历史会话和「立即沟通」按钮。首次招呼按已核对项目成果拟写，在 `reserve` 使用 `kind:"contact"`、`jobId, resumeId, matchedRole, matchEvidence, text, historyEmpty:true, control:"立即沟通", authorization:"standing"`。已聊过的不发。只在确认平台动作与授权文案一致时执行。实际发送成功后用 `finish` 写 `id, actionUid, threadId, eventAt, evidence`。仅打开窗口或回执不明确时保持 pending。已设置每日投递上限时，首次开聊与正式投递共用额度。
 4. 核对和执行优先使用 [平台操作接口](architecture.md)。每轮只处理 `schedule-plan` 返回的平台，本地增量检查已处理的平台无需重复检查。
 
 ## 既有 Codex 宿主计划

@@ -2,7 +2,7 @@ import { chinaDate, historyKinds, webUrl } from './core.mjs';
 
 // A reservation can predate both a receipt and the first conversation.
 export function pendingForJob(db,platform,account,jobId,excludeId) {
-  return db.prepare(`SELECT id,status,evidence FROM actions
+  return db.prepare(`SELECT id,body,status,evidence FROM actions
     WHERE platform=? AND account=? AND status='pending' AND id<>?
     AND ((kind='apply' AND target=?) OR json_extract(body,'$.jobId')=?) ORDER BY id DESC LIMIT 1`)
     .get(platform,account,excludeId ?? 0,jobId,jobId);
@@ -23,6 +23,10 @@ export function listActions(db, platform, account, jobIds, {pendingOnly = false}
 
 // Keep the board and the CLI consistent without copying private action payloads.
 export function actionRecovery(action) {
+  if (action.verifyOnly) return {
+    stage:'restored',label:'恢复后待核实',attemptedAt:action.confirmedAt ?? action.dispatchedAt ?? null,
+    hint:'备份可能早于最后一次操作。请核对平台历史，不能按备份重新点击。',
+  };
   if (!action.dispatchedAt) return {
     stage:'reserved', label:'已登记，待核实', attemptedAt:null,
     hint:'未记录点击。先核对原页面和执行进度，确认无人执行且确实未点击后，才能结束这次登记。',
@@ -60,7 +64,7 @@ export function pendingActions(db, {platform, account, job, thread} = {}, contex
       const inScope = (tasks.includes('jobs') && jobAction) || (tasks.includes('messages') && conversationKinds.includes(kind));
       if (!inScope) continue;
     }
-    items.push({ id, platform:action.platform, account:action.account, kind, createdAt,
+    items.push({ id, actionUid:action.actionUid, platform:action.platform, account:action.account, kind, createdAt,
       jobId:kind === 'apply' ? action.target : action.jobId ?? null, threadId, ...actionRecovery(action) });
   }
   return items;

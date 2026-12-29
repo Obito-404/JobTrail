@@ -539,7 +539,7 @@ test('网页改正文保留历史投递引用和附件，阻止误投旧附件�
   saveJobs(db,[listing,{...listing,id:'2'}]);
   saveMatches(db,[{platform:'boss',id:'1',resumeId:old.id,level:'high',role:'开发',strengths:['试点'],reason:'已上线',advice:'优先'}]);
   const action=reserveAction(db,{...submit,resumeId:old.id,resumeMethod:'file'});
-  finishAction(db,{id:action.id,status:'verified',evidence:'投递成功'});
+  finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',evidence:'投递成功'});
   const update=saveDashboardProfile(directory,{resume:{...draft,id:old.id,content:'新的正文'}});
   assert.ok(update.resume.id !== old.id);
   assert.equal(update.resume.fileOutdated,true);

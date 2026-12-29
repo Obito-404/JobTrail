@@ -41,7 +41,7 @@ flowchart TD
 | `scripts/setup.mjs`、`scripts/os/` | Windows 和 macOS 共用的环境初始化、工具定位、数据目录和登录启动设置。 |
 | `scripts/scheduler/worker.mjs`、`launcher.mjs` | 进程互斥、心跳、暂停退出和可选的系统登录恢复。 |
 | `scripts/scheduler/queue.mjs`、`runner.mjs` | 领取、合并、限时、汇总和重试。 |
-| `scripts/scheduler/authorization.mjs`、`scripts/actions.mjs` | 核对运行授权和每日上限，登记、去重并在点击前复查动作，记录实际结果。 |
+| `scripts/scheduler/authorization.mjs`、`scripts/actions.mjs` | 核对运行授权和用户设置的额度，登记、去重并在点击前复查动作，记录实际结果。 |
 | `scripts/platforms/` | 四个平台的页面特征、统一读取接口和增量检查。 |
 | `scripts/workflows/` | 采集、增量比较、待确认建议和历史效果排序。 |
 | `scripts/store.mjs`、`core.mjs` | 原有 SQLite 表、事务和跨模块公共接口。 |
@@ -56,9 +56,13 @@ flowchart TD
 - 按 `detailIds` 调用 `collectCandidateDetail(page,db,{platform,account,id,runId})`。BOSS 列表若使用特殊字体，薪资以详情页可核实的数值为准。AI 负责条件语义、项目匹配和拟写回复。
 - `compareApplications(page,db,{platform,account,runId})` 只核对当前投递记录页。结果中 `filter` 是当前筛选，`observed` 是页内条数，`total` 是网站提供的累计数。`rows[].local` 依次区分已记录、待核实、未记录。每次翻页都重新读取，不能将累计数与可见行数的差额补成记录。合并前逐条复核 `proposed` 的公司、岗位、日期和成功凭据。遇到未知页面或不完整数据，保留缺口。
 
-- 原生消息编号可核对的已授权回复优先用 `sendReply(page,db,input,{editor,runId,manual})`。传入原会话已核实的唯一编辑器 CSS 选择器和原 `reserve` 参数，自动保存、预占、填入并点击一次。已有不同文案时停止。返回 pending 后核对原会话并用 `finish` 保存回执。缺原生编号的手动现场核对按下方分步流程执行。
+- 原生消息编号可核对的已授权回复优先用 `sendReply(page,db,input,{editor,runId,manual})`。传入原会话已核实的唯一编辑器 CSS 选择器和原 `reserve` 参数，自动保存、预占、填入并点击一次。已有不同文案时停止。返回 pending 后核对原会话并用返回的 `id` 和 `actionUid` 调用 `finish` 保存回执。缺原生编号的手动现场核对按下方分步流程执行。
 
 按[发送前核对](application.md#发送前核对)执行 `reserve → clickReserved → finish`。程序在事务内复查授权、账号、目标、条件和额度，写入尝试时间再点击。仅手动单次明确授权且无运行 ID 时，`workflows/selected.mjs` 接收[现场核对](application.md#手动现场核对)依据。定时任务的环境运行 ID 与显式 ID 必须一致。同步回执与动作回执分别核对，结果不明不重发。
+
+`search-start` 和 `reserve` 接受调用方生成的唯一 `requestId`。在一次 SQLite 写事务中，`operation_requests` 保存命令名、请求编号、排序后的参数摘要和原轮次或动作的唯一标识。重试时读原记录，参数冲突拒绝复用。未传请求编号的旧调用继续按岗位、会话和消息标识去重，不能保证重复创建搜岗任务或重试已失败登记时复用原结果。
+
+每次新登记生成独立 `actionUid`，点击和回执同时校验 `id` 与 `actionUid`。点击前在事务内比对原记录并写入尝试时间，浏览器超时保留待核实。恢复备份时保留本机最大动作编号，恢复出的待核实记录只允许查证。备份缺少本机外发记录时暂停所有外发。
 
 ## 调度与恢复
 

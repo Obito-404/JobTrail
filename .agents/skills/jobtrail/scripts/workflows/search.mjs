@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { nonnegativeInteger, now, platformId, requiredString, stringList, transaction } from '../core.mjs';
+import { randomUUID } from 'node:crypto';
+import { fingerprint, operationRequest, nonnegativeInteger, now, platformId, requiredString, stringList, transaction } from '../core.mjs';
 import { activeAccounts, currentResumeRow, effectivePrefs } from '../profile.mjs';
 import { listJobs, recentDetail } from '../listings.mjs';
 import { searchGroups, summarizeSearch } from '../search-report.mjs';
@@ -9,13 +9,6 @@ import { resolveRunId } from '../scheduler/state.mjs';
 
 // Keep the public report format. The checkpoint holds only work still to do,
 // IDs and request fingerprints, never an additional copy of job descriptions.
-// Object key order can differ between CLI and browser retries. List order,
-// including actual duplicate occurrences, is meaningful and stays intact.
-function fingerprint(value) {
-  const text=JSON.stringify(value,(_key,item)=>item && typeof item==='object' && !Array.isArray(item)
-    ? Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])) : item);
-  return createHash('sha256').update(text).digest('hex');
-}
 const context = (db,id) => id ? runContext(db,id) : null;
 
 function checkScope(run, platforms, revision) {
@@ -41,6 +34,10 @@ export function startSearch(db, input = {}, runId) {
   return transaction(db,()=>{
     const run = context(db,runId);
     if (run && input.override != null) throw new Error('自动求职只使用已保存的偏好');
+    const request = operationRequest(db,'search-start',input);
+    if (request?.reference) {
+      return {...searchStatus(db,{roundId:request.reference},runId),replayed:true};
+    }
     const override = input.override ?? {};
     if (typeof override!=='object' || Array.isArray(override)) throw new Error('本轮条件应为对象');
     const platforms = stringList(input.platforms ?? run?.scope.platforms ?? effectivePrefs(db,override).platforms,'平台').map(platformId);
@@ -52,6 +49,7 @@ export function startSearch(db, input = {}, runId) {
     const groups = searchGroups(db,{observed,receipts:[],override});
     for (const group of groups) group.account = accounts.find(([p])=>p===group.platform)[1];
     const roundId = randomUUID();
+    request?.save(roundId);
     const time = now();
     const session = {platforms,planRevision:revision,override,key,batches:[],nextBatchId:randomUUID()};
     db.prepare('INSERT INTO search_sessions(round_id,body) VALUES(?,?)').run(roundId,JSON.stringify(session));

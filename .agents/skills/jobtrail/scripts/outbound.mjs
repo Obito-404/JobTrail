@@ -6,6 +6,22 @@ export function outboundStatus(db) {
   return setting(db, 'outbound', { paused:false, revision:null });
 }
 
+// Unresolved attempts survive restarts and midnight. A receipt releases its
+// own slot immediately. A reservation alone does not indicate a failed send.
+const unresolvedLimit = 3;
+export function outboundRisk(db, platform, excludeId = 0) {
+  const pendingAttempts = db?.prepare(`
+    SELECT count(*) AS n FROM actions WHERE platform=? AND status='pending' AND id<>?
+    AND (json_extract(body,'$.dispatchedAt') IS NOT NULL OR json_extract(body,'$.verifyOnly')=1)
+  `).get(platform,excludeId).n ?? 0;
+  return {pendingAttempts, outboundBlocked:pendingAttempts >= unresolvedLimit};
+}
+
+export function checkPendingAttempts(db, platform, excludeId) {
+  const {pendingAttempts, outboundBlocked} = outboundRisk(db,platform,excludeId);
+  if (outboundBlocked) throw new Error(`该平台有 ${pendingAttempts} 笔外发结果待核实，已暂停新外发，请先用 pending 核实原动作`);
+}
+
 // Reservations and running plans are bound to one uninterrupted period of
 // permission. Resuming never reactivates a previously prepared click.
 export function checkOutbound(db, expected) {

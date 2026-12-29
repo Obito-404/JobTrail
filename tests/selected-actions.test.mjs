@@ -40,7 +40,7 @@ function recheck(db, id, changes = {}) {
 test('猎聘手动开聊需核对原入口和招呼，确认后只记沟通，回执不明或已确认都不能重复开聊', t => {
   const { db, request } = fixture(t, 'liepin');
   request.text = '您好，我做过相关开发项目。';
-  const { id, proceed } = reserveAction(db, request);
+  const { id, actionUid, proceed } = reserveAction(db, request);
   assert.equal(proceed, true);
   const action = recheck(db, id);
   assert.equal(action.control, '聊一聊');
@@ -49,11 +49,11 @@ test('猎聘手动开聊需核对原入口和招呼，确认后只记沟通，�
   assert.throws(() => recheck(db, id, { control:'立即沟通' }), /入口/);
   assert.throws(() => recheck(db, id, { historyEmpty:false }), /空会话/);
   const total = () => applyReport(db, { targets:{ liepin:[{ id:'job', actionIds:[id] }] } }).total;
-  finishAction(db, { id, status:'pending', evidence:'只看到弹窗，未确认发送' });
+  finishAction(db, { id, actionUid, status:'pending', evidence:'只看到弹窗，未确认发送' });
   assert.equal(total().pending, 1);
   assert.equal(reserveAction(db, request).proceed, false);
   assert.equal(listHistory(db, 'liepin', 'demo', []).length, 0);
-  const receipt = { id, status:'verified', evidence:'已核实实际发信' };
+  const receipt = { id, actionUid, status:'verified', evidence:'已核实实际发信' };
   assert.throws(() => finishAction(db, receipt), /平台会话 ID/);
   receipt.threadId = 'thread';
   assert.throws(() => finishAction(db, receipt), /实际发信时间/);
@@ -133,7 +133,7 @@ test('智联手动回复核对' + (alias ? '旧会话链接中的' : '原生会�
   const latest = { direction:'incoming', text:'方便聊聊吗？' };
   saveMessages(db, [{ ...target, ...latest, id:'question' }]);
   const text = '您好，方便的。';
-  const { id } = reserveAction(db, { ...target, kind:'message', operation:'reply:question', authorization:'selected', text });
+  const { id, actionUid } = reserveAction(db, { ...target, kind:'message', operation:'reply:question', authorization:'selected', text });
   const peer = { selector:'.title', text:'示例企业 · 工程师' };
   const manual = { ...target, peer, evidence:'已核对联系人、岗位和原会话' };
   const clicks = [];
@@ -150,7 +150,7 @@ test('智联手动回复核对' + (alias ? '旧会话链接中的' : '原生会�
     },
     click: async selector => { clicks.push(selector); },
   };
-  const send = () => clickReserved(page, db, { id, label:'发送', manual });
+  const send = () => clickReserved(page, db, { id, actionUid, label:'发送', manual });
   await assert.rejects(send(), /智联已切换会话/);
   assert.deepEqual(clicks, []);
   assert.equal(listActions(db, account.platform, account.account, [job.id])[0].body.dispatchedAt, undefined);
@@ -179,7 +179,7 @@ test('已取消的面试不自动回复，手动指定可回复对应 HR 最新�
   const [row] = listPipeline(db, 'boss', 'demo', [], { includeUnlinked:true });
   assert.equal(row.needsReply, false);
   assert.equal(row.followupReady, false);
-  const { id } = reserveAction(db, reply);
+  const { id, actionUid } = reserveAction(db, reply);
   assert.throws(() => recheck(db, id, { jobId:'other' }), /最新 HR/);
   assert.throws(() => recheck(db, id, { jobId:undefined }), /最新 HR/);
   let clicks = 0;
@@ -192,9 +192,9 @@ test('已取消的面试不自动回复，手动指定可回复对应 HR 最新�
     },
     click: async () => { clicks++; },
   };
-  await clickReserved(page, db, { id, label:'发送' });
+  await clickReserved(page, db, { id, actionUid, label:'发送' });
   assert.equal(clicks, 1);
-  finishAction(db, { id, status:'verified', evidence:'已核实消息' });
+  finishAction(db, { id, actionUid, status:'verified', evidence:'已核实消息' });
   assert.equal(reserveAction(db, reply).proceed, false);
 });
 

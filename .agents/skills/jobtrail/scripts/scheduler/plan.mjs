@@ -8,15 +8,16 @@ import { defaultHours, limits, traffic, usage } from './limits.mjs';
 import { intervals } from '../access/intervals.mjs';
 import { pendingReviews } from '../workflows/review.mjs';
 import { accountLimit, describeLimit } from '../application-scope.mjs';
+import { outboundRisk } from '../outbound.mjs';
 
 const defaultPlan = preferences => ({
   enabled: false, mode: 'observe', activeHours:{...defaultHours}, startAtLogin: false, platforms: preferences.platforms,
-  jobs: { enabled: true, days: 'weekdays', times: ['09:00', '14:00'], apply: false, greet: false, limit: 200 },
+  jobs: { enabled: true, days: 'weekdays', times: ['09:00', '14:00'], apply: false, greet: false, limit: null },
   progress: { enabled: true, days: 'daily', start: '09:00', end: '21:00', interval: 60,
     reply: false, followup: false, interviews: true },
 });
 
-function validate(value) {
+function validate(value, previousLimit) {
   const flag = v => choice(v, [true, false], '功能开关');
   const days = v => choice(v, ['weekdays', 'daily'], '重复日期');
   const time = v => {
@@ -29,7 +30,9 @@ function validate(value) {
   if (!flag(j.enabled) && !flag(p.enabled)) throw new Error('请至少开启一项任务');
   const times = stringList(j.times, '找岗时间').map(time).sort();
   if (!times.length || times.length > 24 || times.length !== j.times.length) throw new Error('请填写 1–24 个不重复的找岗时间');
-  if (!Number.isSafeInteger(j.limit) || j.limit < 1) throw new Error('每日投递上限应为正整数');
+  // Clearing an existing authorization limit requires an explicit null.
+  const limit = j.limit === undefined ? previousLimit : j.limit;
+  if (limit != null && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('每日投递上限应为正整数或留空');
   if (time(p.start) > time(p.end)) throw new Error('结束时间不能早于开始时间');
   if (!Number.isInteger(p.interval) || p.interval < limits.intervalMinutes || p.interval > 1440) throw new Error('检查间隔应为 15–1440 分钟');
   const hours=value.activeHours ?? defaultHours;
@@ -49,7 +52,7 @@ function validate(value) {
   const preset = mode === 'review' ? mode : !apply && !reply && !followup ? 'observe'
     : apply && reply && followup ? 'auto' : 'custom';
   return { enabled: flag(value.enabled), mode: preset, activeHours, startAtLogin: flag(value.startAtLogin ?? false), platforms: selected,
-    jobs: { enabled: flag(j.enabled), days: days(j.days), times, apply, greet, limit: j.limit },
+    jobs: { enabled: flag(j.enabled), days: days(j.days), times, apply, greet, limit },
     progress: { enabled: flag(p.enabled), days: days(p.days), start: p.start, end: p.end, interval: p.interval,
       reply, followup, interviews: flag(p.interviews) } };
 }
@@ -75,7 +78,10 @@ export function automationStatus(db, now = new Date()) {
   const pacing=intervals(db);
   const ids=new Set(config.platforms);
   for (const [id,site] of Object.entries(data.sites)) if (site.hold || site.pages || site.sends) ids.add(id);
-  const sites=Array.from(ids,id=>({...usage(data,id,now),name:platforms[id]?.name ?? id}));
+  if (db) for (const {platform} of db.prepare("SELECT DISTINCT platform FROM actions WHERE status='pending'").iterate()) {
+    ids.add(platform);
+  }
+  const sites=Array.from(ids,id=>({...usage(data,id,now),...outboundRisk(db,id),name:platforms[id]?.name ?? id}));
   const items = pendingReviews(db,plan,now).filter(i=>!i.dismissed);
   const changed = config.platforms.filter(id => !profile.preferences.platforms.includes(id)
     || (plan?.config.enabled && accounts[id] !== plan.accounts[id]));
@@ -103,7 +109,7 @@ export function saveAutomation(db, input, now = new Date()) {
     const status = automationStatus(db, now);
     if (input.revision !== status.revision) throw new Error('计划已在别处更新，请刷新后重试');
     const paused = input.pause === true;
-    const config = paused ? { ...status.config, enabled: false } : validate(input.config);
+    const config = paused ? { ...status.config, enabled: false } : validate(input.config,status.config.jobs.limit);
     if (!paused && input.accountKey !== status.accountKey) throw new Error('账号或求职平台已变化，请刷新后核对');
     const { accounts } = context(readProfile(db));
     if (config.enabled) {

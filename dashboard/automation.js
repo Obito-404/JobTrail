@@ -111,14 +111,14 @@
         if (!jobs.enabled && !progress.enabled) return '请至少开启一项定时任务。';
         if (!start || !end || start>=end) return '允许访问的结束时间须晚于开始时间。';
         if (jobs.enabled && (jobs.times.some(t=>!t || t<start || t>end) || new Set(jobs.times).size!==jobs.times.length)) return '请在允许访问时段内设置不重复的找岗时间。';
-        if (!Number.isInteger(jobs.limit) || jobs.limit<1) return '每日投递上限须为正整数。';
+        if (jobs.limit!=null && (!Number.isSafeInteger(jobs.limit) || jobs.limit<1)) return '每日投递上限须为正整数或留空。';
         if (!Number.isInteger(progress.interval) || progress.interval<this.info.limits.intervalMinutes || progress.interval>1440) return '检查间隔须为 '+this.info.limits.intervalMinutes+'–1440 分钟的整数。';
         if (progress.enabled && (!progress.start || !progress.end || progress.start>progress.end || progress.start<start || progress.end>end)) return '请将检查时段设在允许访问的时间内。';
         return '';
       },
       visibleRuns() { return this.showAllRuns ? this.info.runs : this.info.runs.slice(0,previewRuns); },
-      pausedSites() { return (this.info?.sites || []).filter(site=>site.hold || site.exhausted); },
-      issues() { return (this.info?.issues || []).filter(row=>!this.pausedSites.some(site=>site.platform===row.platform)); },
+      pausedSites() { return (this.info?.sites || []).filter(site=>site.hold || site.outboundBlocked); },
+      issues() { return (this.info?.issues || []).filter(row=>!this.pausedSites.some(site=>site.hold && site.platform===row.platform)); },
       hasDraft() { return Boolean(this.dirty || this.intervalsDirty); },
       dirty() { return this.form && this.original !== JSON.stringify(this.form); },
       stale() { return this.info && (this.accountKey !== this.info.accountKey || this.revision !== this.info.revision); },
@@ -308,9 +308,11 @@
         </section>
         <div v-if="issues.length || info.changed.length || pausedSites.length" class="auto-warning" role="status">
           <p v-if="info.changed.length">账号或偏好已变更，请核对平台后重新保存。</p>
-          <p v-for="site in pausedSites" :key="site.platform">{{ name(site.platform) }} · {{ site.reason || '今日访问已达上限，明天按计划继续' }}
+          <p v-for="site in pausedSites" :key="site.platform">{{ name(site.platform) }}
+            <span v-if="site.hold"> · {{ site.reason }}</span>
             <span v-if="site.resumeAfter && !site.canResume"> · 最早 {{ date(site.resumeAfter) }} 可恢复</span>
             <button class="profile-link" v-if="site.canResume" :disabled="stale || busy" @click="resume(site)">已处理，恢复此平台</button>
+            <span v-if="site.outboundBlocked"> · {{ site.pendingAttempts }} 笔外发结果待核实，已暂停新外发。请核对原岗位或会话的回执。</span>
           </p>
           <p v-for="issue in issues" :key="issue.platform+issue.scope">{{ name(issue.platform) }} · {{ names[issue.scope] }}　{{ issue.reason }}</p>
         </div>
@@ -322,10 +324,10 @@
           <section class="panel auto-usage">
             <h2>访问限制与今日用量</h2>
             <p>同一平台两轮至少间隔 {{info.limits.intervalMinutes}} 分钟。登录失效、需要验证或平台限流时，自动暂停该平台。</p>
-            <p>页面操作次数默认不限。手动和自动共用每日发送额度，自动求职每轮最多 {{info.limits.sendsPerRun}} 次发送尝试。</p>
+            <p>今日用量只做统计。手动和自动共用操作间隔，自动求职每个平台每轮最多尝试发送 {{info.limits.sendsPerRun}} 次。计划与账号设置的每日额度仍有效。</p>
             <table v-if="info.sites.length" aria-label="查看访问限制与今日用量">
               <thead><tr><th>平台</th><th>运行轮次</th><th>页面操作</th><th>发送尝试</th></tr></thead>
-              <tbody><tr v-for="site in info.sites" :key="site.platform"><th>{{name(site.platform)}}</th><td>{{site.rounds}} / {{info.limits.roundsPerDay}}</td><td>{{site.pages}} / {{info.limits.pagesPerDay ?? '不限'}}</td><td>{{site.sends}} / {{info.limits.sendsPerDay}}</td></tr></tbody>
+              <tbody><tr v-for="site in info.sites" :key="site.platform"><th>{{name(site.platform)}}</th><td>{{site.rounds}}</td><td>{{site.pages}}</td><td>{{site.sends}}</td></tr></tbody>
             </table>
           </section>
         </div>
@@ -409,8 +411,9 @@
                     <div class="plan-field" v-if="form.jobs.apply || form.mode==='review'">
                       <span>每日上限</span>
                       <div class="auto-inline">
-                        <label><input type="number" aria-label="每天投递上限" v-model.number="form.jobs.limit" min="1"> 次</label>
-                        <span class="muted">{{form.jobs.greet || form.mode==='review' ? '正式投递和首次开聊共用额度' : '所有平台合计'}}</span>
+                        <label><input type="number" aria-label="每天投递上限" :value="form.jobs.limit" placeholder="不限" min="1"
+                          @input="form.jobs.limit=$event.target.value || $event.target.validity.badInput ? $event.target.valueAsNumber : null"> 次</label>
+                        <span class="muted">留空不限，所有平台{{form.jobs.greet || form.mode==='review' ? '投递和首次开聊' : '投递'}}合计</span>
                       </div>
                     </div>
                   </template>

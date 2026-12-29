@@ -23,7 +23,7 @@
 
 ## 分批搜岗与本地检查
 
-1. 新搜岗用 `search-start --input -`，输入如 `{"platforms":["boss"]}`。可用 `{}` 沿用偏好。保存返回的 `round.id`，第一批使用 `nextBatchId`。先核对并保存所选平台的账号。
+1. 新搜岗用 `search-start --input -`，输入如 `{"platforms":["boss"],"requestId":"本轮唯一编号"}`。省略 `platforms` 沿用偏好。新请求先生成唯一 `requestId`。响应丢失时用相同编号和原参数重试，返回原轮次的最新进度。编号相同但参数变化会报错。保存返回的 `round.id`，第一批使用 `nextBatchId`。先核对并保存所选平台的账号。
 2. 每页用 [collectCandidates](architecture.md#平台操作接口) 采集，传 `roundId`、`batchId` 和可选的 `checkpoint`（关键词及页码）。它已在同一事务保存列表、去重结果、报告和进度。手动提取列表时才调用 `search-batch --input -`。两者只选一个。
 3. 同一批重试沿用原编号和输入。不同页面即使出现相同岗位，也用返回的新 `nextBatchId`。同一条目重读或补详情不算新一批。保留实际重复条目，无法识别编号的条数记入 `missingId`。补齐时另传 `resolvedMissing`，不重复增加总数。
 

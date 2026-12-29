@@ -172,8 +172,8 @@ const page = (current, control, last, timeout = false) => {
   };
   return p;
 };
-const verify = (id, evidence, extra = {}) =>
-  cli('finish', { id, status: 'verified', evidence, eventAt: ts(), ...extra });
+const verify = ({ id, actionUid }, evidence, extra = {}) =>
+  cli('finish', { id, actionUid, status: 'verified', evidence, eventAt: ts(), ...extra });
 const message = (id, direction, text) => cli('messages-save', [{ ...target, id, direction, text, sentAt: ts() }]);
 const progress = (stage, evidence, readWithoutReply = false) =>
   cli('progress-save', [{ ...target, stage, readWithoutReply, evidence, checkedAt: ts() }]);
@@ -264,7 +264,9 @@ try {
   });
   if (!json) console.log(clock(), '主线', '建立模拟档案');
 
-  const run = cli('search-start', { platforms: ['boss'] });
+  const search = { platforms: ['boss'], requestId: 'search-B01' };
+  const run = cli('search-start', search);
+  assert.equal(cli('search-start', search).round.id, run.round.id);
   const input = { ...account, roundId: run.round.id, batchId: run.nextBatchId };
   const batch = await withDB((db) =>
     collectCandidates({ evaluate: async (fn) => (fn.name === 'readBarrier' ? null : [job]) }, db, {
@@ -302,6 +304,7 @@ try {
   cli('apply-report', { roundId: 'apply-B01', revision: 1, targets: { boss: [{ id: job.id }] } });
   const submit = {
     ...target,
+    requestId: 'apply-B01',
     kind: 'apply',
     authorization: 'selected',
     resumeId: cv.id,
@@ -311,13 +314,16 @@ try {
   assert.ok(a.proceed);
   await check('登记投递', 'records', 'pending', '锁定原岗位，等待点击及回执。');
   const first = page({ href: job.url }, label, null, true);
-  const click = () => withDB((db) => clickReserved(first, db, { id: a.id, label }));
+  const click = () => withDB((db) => clickReserved(first, db, { ...a, label }));
   await assert.rejects(click(), /模拟点击超时/);
   const [pending] = read('pending');
   assert.equal(pending.stage, 'attempted');
   assert.equal(pending.id, a.id);
-  cli('finish', { id: a.id, status: 'failed', evidence: '点击超时' }, [], /platformRejected/);
+  assert.equal(pending.actionUid, a.actionUid);
+  cli('finish', { ...a, actionUid: 'stale', status: 'verified', evidence: '迟到的其他回执' }, [], /actionUid/);
+  cli('finish', { ...a, status: 'failed', evidence: '点击超时' }, [], /platformRejected/);
   const retry = cli('reserve', submit);
+  assert.equal(retry.replayed, true);
   assert.equal(retry.proceed, false);
   assert.equal(retry.id, a.id);
   await assert.rejects(click(), /已尝试/);
@@ -329,7 +335,8 @@ try {
     '超时不能直接记成失败，重新登记和再次点击都被拦截。累计点击 1 次。'
   );
   at(1, '09:13');
-  verify(a.id, '在原岗位找到投递成功回执', { threadId: target.threadId, eventAt: pending.attemptedAt });
+  verify(a, '在原岗位找到投递成功回执', { threadId: target.threadId, eventAt: pending.attemptedAt });
+  assert.equal(verify(a, '再次核对同一投递').replayed, true);
   const app = cli('apply-report', {
     roundId: 'apply-B01',
     revision: 2,
@@ -365,6 +372,7 @@ try {
     kind: 'message',
     authorization: 'standing',
     operation: 'follow-up:opening',
+    requestId: 'follow-B01',
     text: '您好，想了解一下软件工程师岗位的进展，如有需要我可以补充项目资料。',
   };
   cli('draft-save', { ...follow, reason: '等待核实跟进授权和原会话' });
@@ -376,8 +384,8 @@ try {
     id: 'opening',
     direction: 'outgoing',
   });
-  await withDB((db) => clickReserved(msgPage, db, { id: f.id, label: '发送' }));
-  verify(f.id, '模拟会话可见跟进原文');
+  await withDB((db) => clickReserved(msgPage, db, { ...f, label: '发送' }));
+  verify(f, '模拟会话可见跟进原文');
   assert.equal(msgPage.clicks, 1);
   message('follow', 'outgoing', follow.text);
   assert.equal(read('pipeline')[0].followupCount, 1);
@@ -397,6 +405,7 @@ try {
   at(5, '09:40');
   const reply = {
     ...target,
+    requestId: 'reply-B01',
     authorization: 'standing',
     operation: 'reply:q1',
     text: '我使用 Node.js 和 SQLite 实现过数据同步，并编写了自动化测试。',
@@ -410,7 +419,7 @@ try {
   });
   const r = await withDB((db) => sendReply(rp, db, reply, { editor: '.chat-input textarea' }));
   assert.equal(rp.clicks, 1);
-  verify(r.id, '原会话中已显示回复');
+  verify(r, '原会话中已显示回复');
   message('reply-out', 'outgoing', reply.text);
   progress('talking', '双方已沟通项目经历');
   assert.equal(read('inbox').length, 0);

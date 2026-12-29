@@ -54,7 +54,7 @@ test('手动搜岗直接投递独立于持续代投，未启用时不能回退�
   const { manualApply, ...ordinary } = request;
   const original = reserveAction(db, ordinary);
   assert.equal(original.proceed, true);
-  finishAction(db, { id:original.id, status:'failed', evidence:'模拟未发送' });
+  finishAction(db, { id:original.id, actionUid:original.actionUid, status:'failed', evidence:'模拟未发送' });
   saveGrant(db, { ...account, kind:'apply', enabled:false });
   saveManualApply(db, 'direct');
   assert.throws(() => reserveAction(db, ordinary), /持续投递授权/);
@@ -205,7 +205,7 @@ test('直接投递使用严格点击入口，额外同意、手动核对、重�
   const {db,match,request,action} = fixture(t);
   saveManualApply(db, 'direct');
   match('high');
-  const {id,proceed} = reserveAction(db, request);
+  const {id,actionUid,proceed} = reserveAction(db, request);
   assert.equal(proceed, true);
   const row = action().body;
   assert.equal(row.manualApply, true);
@@ -213,9 +213,9 @@ test('直接投递使用严格点击入口，额外同意、手动核对、重�
   assert.equal(row.automationRunId, undefined);
   assert.throws(() => transaction(db, () => validateDispatch(db, id, { ...row, manualApplyRevision:'other' })), /授权/);
   const page = fakePage();
-  const opts = {id,label:'申请职位'};
+  const opts = {id,actionUid,label:'申请职位'};
   await assert.rejects(clickReserved(page, db, { ...opts, manual:{ ...account, jobId:'abc', evidence:'测试' } }), /仅手动/);
-  await assert.rejects(clickReserved(page, db, { id, label:'同意并投递' }), /操作/);
+  await assert.rejects(clickReserved(page, db, { id, actionUid, label:'同意并投递' }), /操作/);
   const mixed = fakePage(['申请职位','同意并投递']);
   await assert.rejects(clickReserved(mixed, db, opts), /额外同意/);
   assert.equal(mixed.clicks.length, 0);
@@ -234,7 +234,7 @@ test('临近派发时重新核对授权版本、岗位匹配和偏好，撤销�
     saveManualApply(db, 'direct');
     saveGrant(db, { ...account, kind:'apply', enabled:true });
     match('medium');
-    const {id} = reserveAction(db, request);
+    const {id,actionUid} = reserveAction(db, request);
     if (change === 'job') saveJobs(db, [{ ...job, description:'职责已变化' }]);
     else if (change === 'filter') savePreferences(db, { monthlyMinCny:18000 });
     else if (change === 'pause') savePreferences(db, { locations:[] });
@@ -243,7 +243,7 @@ test('临近派发时重新核对授权版本、岗位匹配和偏好，撤销�
       if (change === 'renew') saveManualApply(db, 'direct');
     }
     const page = fakePage();
-    await assert.rejects(clickReserved(page, db, { id, label:'申请职位' }), /授权|重新评估|不符合/);
+    await assert.rejects(clickReserved(page, db, { id, actionUid, label:'申请职位' }), /授权|重新评估|不符合/);
     assert.equal(page.clicks.length, 0);
     assert.equal(action().status, 'failed');
   }

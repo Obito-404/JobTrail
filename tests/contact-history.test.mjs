@@ -27,11 +27,11 @@ function fixture(t, platform) {
   const request = { ...account, jobId:job.id, resumeId:resume.id, kind:'contact', authorization:'selected',
     historyEmpty:true, ...(platform === 'boss' ? { control:'立即沟通', usePlatformGreeting:true }
       : { control:'聊一聊', text:'希望了解工程项目的工作内容。', greetingStyle:'problem' }) };
-  const { id } = reserveAction(db, request);
+  const { id, actionUid } = reserveAction(db, request);
   const thread = { ...account, jobId:job.id, threadId:'thread' };
   const eventAt = new Date().toISOString();
-  const verify = () => finishAction(db, { id, status:'verified', threadId:thread.threadId, eventAt, evidence:'我方已开聊' });
-  return { db, id, request, thread, eventAt, verify, snapshot:() => readSnapshot(directory) };
+  const verify = () => finishAction(db, { id, actionUid, status:'verified', threadId:thread.threadId, eventAt, evidence:'我方已开聊' });
+  return { db, id, actionUid, request, thread, eventAt, verify, snapshot:() => readSnapshot(directory) };
 }
 
 test('猎聘首次招呼按原文展示，补采同一气泡后不重复，回信计入招呼效果', t => {
@@ -80,10 +80,10 @@ test('BOSS 默认招呼只计已开聊，未同步真实原文时不生成气泡
 });
 
 test('批次外待核实和未点击的开聊按岗位统计，均不生成发信或投递记录', t => {
-  const { db, id, request, snapshot } = fixture(t, 'liepin');
+  const { db, id, actionUid, request, snapshot } = fixture(t, 'liepin');
   assert.equal(reserveAction(db, request).proceed, false);
   for (const status of ['pending','failed']) {
-    if (status === 'failed') finishAction(db, { id, status, evidence:'页面变化，未点击' });
+    if (status === 'failed') finishAction(db, { id, actionUid, status, evidence:'页面变化，未点击' });
     const board = snapshot();
     const totals = board.dailyReport.apply.total;
     assert.equal(totals[status], 1);

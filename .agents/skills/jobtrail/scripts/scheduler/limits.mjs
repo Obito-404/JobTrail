@@ -6,8 +6,7 @@ import { recordActivity } from './activity.mjs';
 // Local safeguards, independent of any platform's own restrictions. Keep the
 // meters outside the plan so a restart, edit or account change cannot reset them.
 export const limits = Object.freeze({
-  intervalMinutes:15, roundsPerDay:32, pagesPerRun:null, pagesPerDay:null,
-  sendsPerRun:30, sendsPerDay:200,
+  intervalMinutes:15, pagesPerRun:null, pagesPerDay:null, sendsPerRun:30,
 });
 export const defaultHours = { start:'08:00', end:'22:00' };
 export const holds = { login:'请重新登录', blocked:'请先完成人工验证', limited:'平台限制访问，请稍后手动核对' };
@@ -42,15 +41,14 @@ const pageLimitReached = (count, limit) => limit != null && count >= limit;
 
 export function usage(data, platform, now) {
   const site=meter(data,platform);
-  const exhausted=site.rounds>=limits.roundsPerDay || pageLimitReached(site.pages,limits.pagesPerDay);
-  return {platform,rounds:site.rounds,pages:site.pages,sends:site.sends,exhausted,
+  return {platform,rounds:site.rounds,pages:site.pages,sends:site.sends,
     hold:site.hold,reason:holds[site.hold],heldAt:site.heldAt,
     resumeAfter:site.resumeAfter,canResume:Boolean(site.hold && !(site.resumeAfter>+now)),
     nextAt:Math.max(site.nextAt ?? 0, site.retryAt ?? 0)};
 }
 
 // Called inside the transactional queue claim. Approved single actions are
-// independent of scheduled slots but still share daily, page and send limits.
+// independent of scheduled slots but still share pacing and usage meters.
 export function beginRound(db,data,run,now) {
   for (const id of run.selected) {
     const site=meter(data,id);
@@ -132,7 +130,7 @@ export function takeStep(db,config,runId,platform,kind,now=new Date(),preview=fa
   if (pageLimitReached(site.pages,limits.pagesPerDay) || (scheduled && pageLimitReached(site.runPages,limits.pagesPerRun))) {
     throw new Error('已达平台页面访问上限，停止本轮访问');
   }
-  if (kind==='reserve' && ((scheduled && site.runSends>=limits.sendsPerRun) || site.sends>=limits.sendsPerDay)) {
+  if (kind==='reserve' && scheduled && site.runSends>=limits.sendsPerRun) {
     throw new Error('已达平台发送上限，停止本轮发送');
   }
   const waitMs=stepWait(db,data,site,platform,kind,now);

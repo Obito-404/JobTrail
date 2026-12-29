@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
+import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, operationRequest, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
 import { saveDraft } from './drafts.mjs';
-import { checkOutbound } from './outbound.mjs';
+import { checkOutbound, checkPendingAttempts } from './outbound.mjs';
 import { checkApplicationScope } from './application-scope.mjs';
 import { activeAccounts, assertActiveAccount, currentResumeRow, effectivePrefs, manualApplyGrant, manualApplyStatus } from './profile.mjs';
 import { companyRule, currentApplicationCheck, listJobs, screen } from './listings.mjs';
@@ -52,12 +52,46 @@ function previousAction(db, action) {
 
 function insertAction(db, action, status, evidence = null, time = now()) {
   const { iso, localDay } = time;
+  action.actionUid = randomUUID();
+  const floor = setting(db,'actionIdFloor',0);
   const row = db.prepare(`
-    INSERT INTO actions (platform, account, kind, target, operation, body, status, evidence, local_day, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(action.platform, action.account, action.kind, action.target, action.operation, JSON.stringify(action), status,
+    INSERT INTO actions (id, platform, account, kind, target, operation, body, status, evidence, local_day, created_at, updated_at)
+    VALUES (max(?,coalesce((SELECT max(id) FROM actions),0))+1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(floor, action.platform, action.account, action.kind, action.target, action.operation, JSON.stringify(action), status,
     evidence, localDay, iso, iso);
   return Number(row.lastInsertRowid);
+}
+
+// A local row number is useful for display, but it is not a receipt identity.
+export function assertActionReference(action, input) {
+  if (action.actionUid !== input.actionUid) throw new Error('动作 actionUid 不一致或缺失，请用 pending 核对原动作');
+  const jobId = action.kind === 'apply' ? action.target : action.jobId;
+  const threadId = ['message','resume_sent'].includes(action.kind) || (action.kind === 'contact' && !action.operation)
+    ? action.target : action.threadId;
+  if (['platform','account','kind'].some(key => input[key] != null && input[key] !== action[key])
+    || (input.jobId != null && input.jobId !== jobId)
+    || (input.threadId != null && threadId != null && input.threadId !== threadId)) {
+    throw new Error('回执的平台、账号或目标与原动作不一致');
+  }
+}
+
+function existingAction(row, input) {
+  const saved = JSON.parse(row.body);
+  const result = {id:row.id,actionUid:saved.actionUid,status:row.status,evidence:row.evidence,proceed:false};
+  if (input && saved.authorization !== 'history') {
+    const changed = ['text','resumeId','onlineResumeVersion','resumeMethod','fileName','latestMessageId','jobId']
+      .some(key => input[key] != null && saved[key] != null && input[key] !== saved[key]);
+    if (changed || Boolean(input.usePlatformGreeting) !== Boolean(saved.usePlatformGreeting)) {
+      throw new Error('同一操作的简历、文案或会话内容已变化，请核对原动作 #' + row.id);
+    }
+  }
+  return result;
+}
+
+// An outstanding action on the same job or conversation may be a different
+// operation. Never give the blocked request its receipt key.
+function blockedByOther(row) {
+  return {id:row.id,status:row.status,proceed:false,blockedByOther:true};
 }
 
 // Manual searches have their own account-bound permission. Never substitute
@@ -140,7 +174,7 @@ function prepareAction(db, input, runId, dispatchId) {
   const previous = !dispatchId && previousAction(db, action);
   if (previous) {
     recordActivity(db,runId,'duplicate',action.platform);
-    return { id: previous.id, status: previous.status, evidence: previous.evidence, proceed: false };
+    return existingAction(previous,input);
   }
   const newOpportunity = kind !== 'message' || (input.jobId && !/^(?:reply:|follow-up:)/.test(action.operation));
   if (newOpportunity) {
@@ -148,7 +182,8 @@ function prepareAction(db, input, runId, dispatchId) {
     const unresolved = pendingForJob(db,action.platform,action.account,target,dispatchId);
     if (unresolved) {
       recordActivity(db,runId,'duplicate',action.platform);
-      return { ...unresolved, proceed:false };
+      const prior = JSON.parse(unresolved.body);
+      return prior.kind === kind && kind === 'contact' ? existingAction(unresolved,input) : blockedByOther(unresolved);
     }
     if (runId || kind !== 'message') {
       const rows = listPipeline(db,action.platform,action.account,[target],{includeUnlinked:true,excludeActionId:dispatchId});
@@ -167,13 +202,13 @@ function prepareAction(db, input, runId, dispatchId) {
   }
   if (kind === 'message') {
     const unresolved = db.prepare(`
-      SELECT id, status, evidence FROM actions
+      SELECT id, body, status, evidence FROM actions
       WHERE platform = ? AND account = ? AND kind = 'message' AND target = ? AND status = 'pending' AND id<>?
       ORDER BY id DESC LIMIT 1
     `).get(action.platform, action.account, action.target, dispatchId ?? 0);
     if (unresolved) {
       recordActivity(db,runId,'duplicate',action.platform);
-      return { ...unresolved, proceed: false };
+      return blockedByOther(unresolved);
     }
     const followup = action.operation.startsWith('follow-up:');
     const automaticFollowup = followup && action.authorization === 'standing';
@@ -334,7 +369,7 @@ export function reserveAction(db, input, runId) {
     if (keep) saveDraft(db,{...input,reason:error.message});
     throw error;
   }
-  if (keep && !result.proceed) {
+  if (keep && !result.proceed && !result.replayed) {
     saveDraft(db,{...input,reason:result.status==='pending' ? '已有待核实发送，先核对原会话' : '已有发送回执，请核对原会话'});
   }
   return result;
@@ -342,12 +377,25 @@ export function reserveAction(db, input, runId) {
 
 function reserveOnce(db,input,runId) {
   return transaction(db, () => {
+    const request = operationRequest(db,'reserve',input);
+    if (request?.reference) {
+      const row = db.prepare("SELECT id,body,status,evidence FROM actions WHERE json_extract(body,'$.actionUid')=?")
+        .get(request.reference);
+      if (!row) throw new Error('原动作不存在，请核对备份与平台回执');
+      return {...existingAction(row),replayed:true};
+    }
     const prepared = prepareAction(db, input, runId);
-    if (prepared.proceed === false) return prepared;
+    if (prepared.proceed === false) {
+      if (prepared.actionUid) request?.save(prepared.actionUid);
+      return prepared;
+    }
     const { action, time } = prepared;
+    checkPendingAttempts(db,action.platform);
     requireStep(db,runId ? readPlan(db).config : null,runId,action.platform,'reserve');
     recordActivity(db,runId,'reserved',action.platform,{action:actionType(action)});
-    return { id: insertAction(db, action, 'pending', null, time), status: 'pending', proceed: true };
+    const id = insertAction(db, action, 'pending', null, time);
+    request?.save(action.actionUid);
+    return { id, actionUid:action.actionUid, status: 'pending', proceed: true };
   });
 }
 
@@ -399,13 +447,18 @@ export function finishAction(db, input) {
   const status = choice(input.status, ['pending', 'verified', 'failed'], 'status');
   const evidence = requiredString(input.evidence, '平台核对结果或未核实原因');
   return transaction(db, () => {
-    const current = db.prepare('SELECT body, status FROM actions WHERE id = ?').get(input.id);
+    const current = db.prepare('SELECT body, status, evidence FROM actions WHERE id = ?').get(input.id);
     if (!current) throw new Error('动作记录不存在');
-    if (current.status !== 'pending') return { id: input.id, status: current.status };
     const action = JSON.parse(current.body);
+    assertActionReference(action,input);
+    const reference = {id:input.id, actionUid:action.actionUid};
+    if (current.status !== 'pending' || (status === 'pending' && evidence === current.evidence)) {
+      return { ...reference, status:current.status, evidence:current.evidence, replayed:true,
+        ...(status !== current.status ? {conflict:true} : {}) };
+    }
     // A click may have reached the platform even when the browser timed out.
     // Releasing this reservation makes a new send possible.
-    if (status === 'failed' && action.dispatchedAt) {
+    if (status === 'failed' && (action.dispatchedAt || action.verifyOnly)) {
       if (input.platformRejected !== true) {
         throw new Error('已尝试点击，只有平台明确拒绝才可用 platformRejected:true 标记失败。结果不明保留 pending，只核对原动作。');
       }
@@ -437,7 +490,7 @@ export function finishAction(db, input) {
     if (action.automationRunId && readState(db).runs.slice(0,10).some(run=>run.id===action.automationRunId)) {
       recordActivity(db,action.automationRunId,'outcome',action.platform,{action:actionType(action),status});
     }
-    return { id: input.id, status, evidence };
+    return { ...reference, status, evidence };
   });
 }
 

@@ -71,10 +71,10 @@ test('猎聘「聊一聊」按发送计数，仅允许已登记的手动默认�
   await assert.rejects(clickReserved(page,db,{id:1,label,manual}),/没有待执行动作/);
   const request = {...input,kind:'contact',control:label,historyEmpty:true,usePlatformGreeting:true};
   assert.throws(()=>reserveAction(db,{...request,authorization:'standing'}),/手动/);
-  const {id,proceed} = reserveAction(db,request);
+  const {id,actionUid,proceed} = reserveAction(db,request);
   assert.equal(proceed,true);
-  const opts = {id,label,manual};
-  await assert.rejects(clickReserved(page,db,{id,label}),/需手动/);
+  const opts = {id,actionUid,label,manual};
+  await assert.rejects(clickReserved(page,db,{id,actionUid,label}),/需手动/);
   await assert.rejects(clickReserved(page,db,{...opts,runId:'scheduled'}),/不在本轮/);
   await assert.rejects(clickReserved(page,db,{...opts,label:'发送'}),/授权/);
   page.rows.set(button,[page.el('继续聊')]);
@@ -101,15 +101,15 @@ test('猎聘「聊一聊」按发送计数，仅允许已登记的手动默认�
 test('猎聘指定文案不能点击「聊一聊」，仅在已打开的空会话中核对原文后发送',async t=>{
   const {db,input,manual,action} = sample(t,'liepin');
   const page = browser('liepin','聊一聊');
-  const {id} = reserveAction(db,{...input,kind:'contact',text,control:'聊一聊',historyEmpty:true});
-  const opts = {id,label:'发送',manual:{...manual,peer,button,editor,last:{selector:last.selector}}};
+  const {id,actionUid} = reserveAction(db,{...input,kind:'contact',text,control:'聊一聊',historyEmpty:true});
+  const opts = {id,actionUid,label:'发送',manual:{...manual,peer,button,editor,last:{selector:last.selector}}};
   await assert.rejects(clickReserved(page,db,{...opts,label:'聊一聊'}),/授权/);
   page.rows.set(button,[page.el('发送')]);
   await assert.rejects(clickReserved(page,db,opts),/已有聊天/);
   page.rows.delete(last.selector);
   page.rows.set('.source',[{...page.el('查看岗位'),href:urls.liepin.replace('123','321')}]);
   await assert.rejects(clickReserved(page,db,{...opts,manual:{...opts.manual,jobLink:'.source'}}),/岗位链接/);
-  await assert.rejects(clickReserved(page,db,{id,label:'发送'}),/需手动/);
+  await assert.rejects(clickReserved(page,db,{id,actionUid,label:'发送'}),/需手动/);
   page.rows.get(editor)[0].innerText='不同的招呼';
   await assert.rejects(clickReserved(page,db,opts),/原文/);
   page.rows.get(editor)[0].innerText=text;
@@ -117,7 +117,7 @@ test('猎聘指定文案不能点击「聊一聊」，仅在已打开的空会�
   assert.equal(action().status,'pending');
   assert.deepEqual(page.clicks,['loc=css:'+button]);
   await assert.rejects(clickReserved(page,db,opts),/已尝试/);
-  finishAction(db,{id,status:'verified',threadId:'lp-1',evidence:'我方气泡',eventAt:new Date().toISOString()});
+  finishAction(db,{id,actionUid,status:'verified',threadId:'lp-1',evidence:'我方气泡',eventAt:new Date().toISOString()});
   assert.equal(action().body.target,'lp-1');
 });
 
@@ -130,10 +130,10 @@ test('猎聘详情的两个聊一聊只点选中招聘方的按钮，等待期�
   const node=page.el(label);
   page.rows.set(button,[page.el(label),node]);
   page.rows.set(selectedButton,[node]);
-  const {id}=reserveAction(db,{...input,kind:'contact',control:label,historyEmpty:true,usePlatformGreeting:true});
-  await assert.rejects(clickReserved(page,db,{id,label,manual}),/重名/);
+  const {id,actionUid}=reserveAction(db,{...input,kind:'contact',control:label,historyEmpty:true,usePlatformGreeting:true});
+  await assert.rejects(clickReserved(page,db,{id,actionUid,label,manual}),/重名/);
   const recipient={selector:recruiter,text:'林女士\nHR · 测试企业\n聊一聊'};
-  const opts={id,label,manual:{...manual,button:selectedButton,peer:recipient}};
+  const opts={id,actionUid,label,manual:{...manual,button:selectedButton,peer:recipient}};
   page.rows.set(recruiter,[page.el('顾女士\nHR · 测试企业\n聊一聊')]);
   await assert.rejects(clickReserved(page,db,opts),/标题已变化/);
   assert.equal(action().body.dispatchedAt,undefined);
@@ -154,8 +154,8 @@ test('智联分栏页只检查选中区域内的岗位和按钮，其他卡片�
   page.rows.set('.job-link',[link]);
   const query=page.document.querySelectorAll;
   page.document.querySelectorAll=s=>s.startsWith('a,button,')?[control,applied]:query(s);
-  const {id}=reserveAction(db,{...input,kind:'apply',onlineResumeVersion:'v1'});
-  const opts={id,label,manual:{...manual,button,scope:'.detail',jobLink:'.job-link',consent:'仅提交当前简历'}};
+  const {id,actionUid}=reserveAction(db,{...input,kind:'apply',onlineResumeVersion:'v1'});
+  const opts={id,actionUid,label,manual:{...manual,button,scope:'.detail',jobLink:'.job-link',consent:'仅提交当前简历'}};
   await assert.rejects(clickReserved(page,db,opts),/已处理/);
   scope.querySelectorAll=()=>[control];
   page.rows.set(button,[page.el(label)]);
@@ -169,9 +169,9 @@ test('智联「同意并投递」只允许现场核实同意范围的单次投�
   const {db,input,manual,action} = sample(t,'zhaopin');
   const label='同意并投递';
   const page=browser('zhaopin',label);
-  const {id}=reserveAction(db,{...input,kind:'apply',onlineResumeVersion:'v1'});
-  const opts={id,label,manual};
-  await assert.rejects(clickReserved(page,db,{id,label}),/可用操作/);
+  const {id,actionUid}=reserveAction(db,{...input,kind:'apply',onlineResumeVersion:'v1'});
+  const opts={id,actionUid,label,manual};
+  await assert.rejects(clickReserved(page,db,{id,actionUid,label}),/可用操作/);
   await assert.rejects(clickReserved(page,db,opts),/同意事项/);
   manual.consent='仅提交已选在线简历';
   page.href=urls.zhaopin.replace('123','124');
@@ -190,11 +190,11 @@ test('BOSS 无预览时仅按明确授权使用平台默认招呼，指定原文
     const {db,input,manual,action}=sample(t,'boss');
     const label='立即沟通';
     const page=browser('boss',label);
-    const {id}=reserveAction(db,{...input,kind:'contact',historyEmpty:true,control:label,
+    const {id,actionUid}=reserveAction(db,{...input,kind:'contact',historyEmpty:true,control:label,
       ...(useDefault?{usePlatformGreeting:true}:{text})});
-    const opts={id,label,manual};
+    const opts={id,actionUid,label,manual};
     if (useDefault) {
-      await assert.rejects(clickReserved(page,db,{id,label}),/手动/);
+      await assert.rejects(clickReserved(page,db,{id,actionUid,label}),/手动/);
       await clickReserved(page,db,opts);
       assert.equal(page.clicks.length,1);
       assert.equal(action().body.text,undefined);
@@ -212,9 +212,9 @@ for (const platform of ['liepin','zhaopin']) {
     saveMessages(db,[{...owner,...incoming}]);
     const request={...owner,kind:'message',authorization:'selected',threadId:incoming.threadId,
       operation:'reply:'+incoming.id,jobId:incoming.jobId,text};
-    const {id}=reserveAction(db,request);
+    const {id,actionUid}=reserveAction(db,request);
     const manual={account:owner.account,threadId:request.threadId,peer,last,evidence,editor,button};
-    const send=(overrides={})=>clickReserved(page,db,{id,label:'发送',manual:{...manual,...overrides}});
+    const send=(overrides={})=>clickReserved(page,db,{id,actionUid,label:'发送',manual:{...manual,...overrides}});
     await assert.rejects(send({account:'other'}),/账号/);
     await assert.rejects(send({threadId:'other'}),/会话/);
     await assert.rejects(send({last:{...last,direction:'outgoing'}}),/方向/);
@@ -247,12 +247,12 @@ test('持续授权不能通过手动入口，最新消息缺编号继续只读',
   const {db,owner}=sample(t,'zhaopin');
   saveMessages(db,[{...owner,...incoming}]);
   saveGrant(db,{...owner,kind:'reply',enabled:true});
-  const {id}=reserveAction(db,{...owner,kind:'message',authorization:'standing',threadId:incoming.threadId,
+  const {id,actionUid}=reserveAction(db,{...owner,kind:'message',authorization:'standing',threadId:incoming.threadId,
     operation:'reply:'+incoming.id,jobId:incoming.jobId,text});
   const page=browser('zhaopin','发送');
-  await assert.rejects(clickReserved(page,db,{id,label:'发送',manual:{...owner,threadId:incoming.threadId,
+  await assert.rejects(clickReserved(page,db,{id,actionUid,label:'发送',manual:{...owner,threadId:incoming.threadId,
     evidence,peer,last,editor,button}}),/仅手动/);
-  await assert.rejects(clickReserved(page,db,{id,label:'发送'}),/最新消息/);
+  await assert.rejects(clickReserved(page,db,{id,actionUid,label:'发送'}),/最新消息/);
   assert.equal(page.clicks.length,0);
 });
 
@@ -263,9 +263,9 @@ test('手动复核不覆盖适配器已读出的方向，出现新来信需再�
   const evaluate=page.evaluate.bind(page);
   const latest={direction:'outgoing',text:incoming.text};
   page.evaluate=async(fn,arg)=>fn.name==='readVisibleChat'?{latest,readOnly:true}:evaluate(fn,arg);
-  const {id}=reserveAction(db,{...owner,kind:'message',authorization:'selected',threadId:incoming.threadId,
+  const {id,actionUid}=reserveAction(db,{...owner,kind:'message',authorization:'selected',threadId:incoming.threadId,
     operation:'reply:'+incoming.id,jobId:incoming.jobId,text});
-  const opts={id,label:'发送',manual:{...owner,threadId:incoming.threadId,evidence,peer,editor,button}};
+  const opts={id,actionUid,label:'发送',manual:{...owner,threadId:incoming.threadId,evidence,peer,editor,button}};
   await assert.rejects(clickReserved(page,db,opts),/最新消息/);
   latest.direction='incoming';
   saveMessages(db,[{...owner,...incoming,id:'q:2',text:'换个时间吧'}]);
@@ -285,9 +285,9 @@ test('智联能核对末条可见消息时手动回复无需原生编号或自�
   pane.querySelectorAll=()=>[item];
   page.rows.set('.im-session-item.is-active,.im-session-item--active,.im-session-item.active',[contact]);
   page.rows.set('.im-page__main',[pane]);
-  const {id}=reserveAction(db,{...owner,kind:'message',authorization:'selected',threadId:incoming.threadId,
+  const {id,actionUid}=reserveAction(db,{...owner,kind:'message',authorization:'selected',threadId:incoming.threadId,
     operation:'reply:'+incoming.id,jobId:incoming.jobId,text});
-  const opts={id,label:'发送',manual:{...owner,threadId:incoming.threadId,evidence,peer,editor,button}};
+  const opts={id,actionUid,label:'发送',manual:{...owner,threadId:incoming.threadId,evidence,peer,editor,button}};
   assert.equal((await adapter('zhaopin').latestMessage(page)).readOnly,true);
   await clickReserved(page,db,opts);
   assert.deepEqual(page.clicks,['loc=css:'+button]);
@@ -300,7 +300,7 @@ test('手动澄清也不能把已处理的 HR 来信当作最后一条我方消�
   saveMessages(db,[{...owner,...incoming}]);
   saveThreadSettings(db,{...target,handledId:incoming.id});
   const page=browser('boss','发送','https://www.zhipin.com/web/geek/chat');
-  const {id}=reserveAction(db,{...target,kind:'message',authorization:'selected',operation:'clarify:'+incoming.id,text});
-  await assert.rejects(clickReserved(page,db,{id,label:'发送',manual:{...target,evidence,peer,last,editor,button}}),/我方发信/);
+  const {id,actionUid}=reserveAction(db,{...target,kind:'message',authorization:'selected',operation:'clarify:'+incoming.id,text});
+  await assert.rejects(clickReserved(page,db,{id,actionUid,label:'发送',manual:{...target,evidence,peer,last,editor,button}}),/我方发信/);
   assert.equal(page.clicks.length,0);
 });

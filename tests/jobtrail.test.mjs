@@ -339,7 +339,7 @@ test('从看板开启到点计划，模拟执行器通过 Skill 登记回复和�
     const reply={...message,operation:'reply:last',authorization:'standing'};
     const action=roundReport(directory,'reserve',reply,id);
     if (!action.proceed) throw new Error('未授权');
-    roundReport(directory,'finish',{id:action.id,status:'verified',evidence:'模拟回执'},id);
+    roundReport(directory,'finish',{id:action.id,actionUid:action.actionUid,status:'verified',evidence:'模拟回执'},id);
     const sync={...base,scope:'messages',status:'complete',checkedAt:ago(0),note:'模拟核对'};
     roundReport(directory,'sync-save',sync,id);
     recordSync(db,{...sync,status:'partial',checkedAt:ago(0)});
@@ -460,12 +460,12 @@ test('招呼分类只用于首次联系，归档只显示已确认发送，重�
   assert.throws(()=>reserveAction(db,{...opening,operation:'reply:msg'}),/首次/);
   const pending=reserveAction(db,opening);
   assert.equal(chats(db).length,0);
-  finishAction(db,{id:pending.id,status:'verified',evidence:'发送成功',eventAt:ago(2)});
+  finishAction(db,{id:pending.id,actionUid:pending.actionUid,status:'verified',evidence:'发送成功',eventAt:ago(2)});
   assert.equal(chats(db)[0].messages[0].source,'verified');
   assert.equal(chats(db)[0].messages[0].variant,'解决难题');
   t.mock.timers.tick(32_000);
   const second=reserveAction(db,{...message,operation:'second'});
-  finishAction(db,{id:second.id,status:'verified',evidence:'发送成功',eventAt:ago(1)});
+  finishAction(db,{id:second.id,actionUid:second.actionUid,status:'verified',evidence:'发送成功',eventAt:ago(1)});
   const bubble={id:'x',direction:'outgoing',text:message.text};
   saveChat(db,{...thread,messages:[bubble]});
   assert.equal(chats(db)[0].outgoing,2);
@@ -563,7 +563,7 @@ test('已授权代投只登记一次，已确认投递保留简历与独立读�
   const action = reserveAction(db,submit);
   assert.equal(action.proceed,true);
   assert.equal(reserveAction(db,submit).proceed,false);
-  finishAction(db,{id:action.id,status:'verified',evidence:'投递成功',eventAt:ago(1)});
+  finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',evidence:'投递成功',eventAt:ago(1)});
   assert.equal(rows(db)[0].stage,'waiting');
   assert.equal(reserveAction(db,submit).proceed,false);
   assert.throws(()=>reserveAction(db,{...submit,jobId:'job2'}),/上限/);
@@ -577,10 +577,11 @@ test('pending 命令与看板展示同一条核实指引，隐藏简历和操作
   const {db,directory}=fixture(t);
   saveJobs(db,[listing]);
   const cv=saveResume(db,directory,resume);
-  const {id}=reserveAction(db,{...thread,kind:'apply',authorization:'selected',resumeId:cv.id,onlineResumeVersion:'私有简历版本'});
+  const {id,actionUid}=reserveAction(db,{...thread,kind:'apply',authorization:'selected',resumeId:cv.id,onlineResumeVersion:'私有简历版本'});
   const pending=(...flags)=>roundReport(directory,'pending',{},null,flags);
   const [item]=pending('--platform','boss','--account','A','--job','job');
   assert.equal(item.id,id);
+  assert.equal(item.actionUid,actionUid);
   assert.equal(item.jobId,'job');
   assert.equal(item.stage,'reserved');
   assert.doesNotMatch(JSON.stringify(item),/私有简历版本|部署知识库|resumeId/);
@@ -589,7 +590,7 @@ test('pending 命令与看板展示同一条核实指引，隐藏简历和操作
   const event=readSnapshot(directory).events.find(row=>row.id===id);
   assert.equal(event.recovery.hint,item.hint);
   assert.equal(event.recovery.account,undefined);
-  finishAction(db,{id,status:'failed',evidence:'核实未点击'});
+  finishAction(db,{id,actionUid,status:'failed',evidence:'核实未点击'});
   assert.deepEqual(pending(),[]);
   assert.equal(readSnapshot(directory).events.find(row=>row.id===id).recovery,undefined);
 });
@@ -598,7 +599,7 @@ test('同岗位的正式投递回执待核实时，即使聊天发过简历也�
   const {db,directory}=fixture(t);
   saveJobs(db,[listing]);
   const cv=saveResume(db,directory,resume);
-  const {id}=reserveAction(db,{...thread,kind:'apply',authorization:'selected',resumeId:cv.id,onlineResumeVersion:'测试版'});
+  const {id,actionUid}=reserveAction(db,{...thread,kind:'apply',authorization:'selected',resumeId:cv.id,onlineResumeVersion:'测试版'});
   syncHistory(db,[{...history,kind:'resume_sent'}]);
   saveJobProgress(db,[saved]);
   saveMessages(db,[out]);
@@ -608,7 +609,7 @@ test('同岗位的正式投递回执待核实时，即使聊天发过简历也�
   assert.equal(item.followupReady,false);
   assert.match(item.followupReason,/投递结果待核实/);
   assert.throws(()=>reserveAction(db,message),/投递结果待核实/);
-  finishAction(db,{id,status:'failed',evidence:'平台已确认未提交'});
+  finishAction(db,{id,actionUid,status:'failed',evidence:'平台已确认未提交'});
   assert.equal(rows(db)[0].followupReady,true);
 });
 
@@ -642,7 +643,7 @@ test('跟进按会话、发信日期和已确认次数筛选，拦截暂停、�
   const action=reserveAction(db,message);
   assert.equal(rows(db)[0].followupReady,false);
   assert.equal(reserveAction(db,{...message,operation:'different'}).proceed,false);
-  finishAction(db,{id:action.id,status:'verified',evidence:'已发送',eventAt:ago(4)});
+  finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',evidence:'已发送',eventAt:ago(4)});
   assert.equal(rows(db)[0].followupCount,1);
   assert.equal(rows(db,{override:{maxFollowups:1}})[0].followupReady,false);
   saveMessages(db,[{ ...out,id:'question',direction:'incoming',sentAt:ago(1) }]);
@@ -881,6 +882,8 @@ test('待核实投递遵循所有已选分类，明确不符或提交待核实�
     authorization:'selected',text:'测试招呼'});
   assert.equal(duplicate.id,pending.id);
   assert.equal(duplicate.proceed,false);
+  assert.equal(duplicate.blockedByOther,true);
+  assert.equal(duplicate.actionUid,undefined);
   assert.throws(()=>savePreferences(db,{allowReviewCategories:['投递状态']}),/允许投递的待核实条件/);
 });
 
@@ -923,7 +926,7 @@ test('找新机会先检查本账号已处理、历史待确认及当前列表�
     resumeId: cv.id, resumeMethod: 'online', onlineResumeVersion: 'current' });
   submit('pending');
   t.mock.timers.tick(32_000);
-  finishAction(db, { id: submit('failed').id, status: 'failed', evidence: '明确提交失败' });
+  finishAction(db, { ...submit('failed'), status: 'failed', evidence: '明确提交失败' });
   const start = { roundId: 'new-search', observed: { boss: [] }, receipts: [] };
   roundReport(directory, 'search-report', start);
   const listEntry = id => ({ id, company: listing.company, title: listing.title, location: '东莞', monthlyMinCny: 12000 });
@@ -950,7 +953,7 @@ test('找新机会先检查本账号已处理、历史待确认及当前列表�
   saveJobs(db, [{ platform: 'boss', id: matched.id, description: '完整岗位描述' }]);
   t.mock.timers.tick(32_000);
   const sent = submit(matched.id);
-  finishAction(db, { id: sent.id, status: 'verified', evidence: '投递成功', eventAt: ago(0) });
+  finishAction(db, { id: sent.id, actionUid:sent.actionUid, status: 'verified', evidence: '投递成功', eventAt: ago(0) });
   const second = roundReport(directory, 'search-batch', { ...input, jobs: ['same-company-new', 'applied', 'page-existing'].map(listEntry) });
   assert.deepEqual(second.detailIds, ['page-existing']);
   assert.deepEqual(second.receipts.map(row => row.check.status), ['repeat', 'repeat', 'detail']);
@@ -1006,7 +1009,7 @@ test('批次检查识别唯一关联的会话发信，避免把同一 HR 的其�
   ]);
   const action = reserveAction(db, { ...base, threadId: 'single', kind: 'message', operation: 'greeting',
     authorization: 'selected', text: '您好，做过相关项目' });
-  finishAction(db, { id: action.id, status: 'verified', evidence: '发送成功' });
+  finishAction(db, { id: action.id, actionUid:action.actionUid, status: 'verified', evidence: '发送成功' });
   const result = roundReport(directory, 'search-batch', input);
   assert.deepEqual(result.receipts.map(row => row.check.status), ['already', 'detail', 'already']);
   assert.deepEqual(result.detailIds, ['second']);
@@ -1025,14 +1028,14 @@ test('本轮投递按平台和岗位汇总实际回执，重试、开聊和历�
   const submit = (platform, id, status) => {
     const event = reserve(platform, id);
     assert.equal(event.proceed, true);
-    if (status !== 'pending') finishAction(db, { id: event.id, status, evidence: status === 'verified' ? '投递成功' : '平台拒绝提交' });
+    if (status !== 'pending') finishAction(db, { id: event.id, actionUid:event.actionUid, status, evidence: status === 'verified' ? '投递成功' : '平台拒绝提交' });
     return event.id;
   };
   const firstFailed = submit('boss', 'a', 'failed');
   t.mock.timers.tick(32_000);
   const direct = submit('boss', 'a', 'verified');
   t.mock.timers.tick(32_000);
-  const pending = submit('boss', 'pending', 'pending');
+  const { id: pending, actionUid } = reserve('boss', 'pending');
   t.mock.timers.tick(32_000);
   const failed = submit('boss', 'fail', 'failed');
   const otherPlatform = submit('51job', 'a', 'verified');
@@ -1048,10 +1051,10 @@ test('本轮投递按平台和岗位汇总实际回执，重试、开聊和历�
     threadId: 'hello', text: '您好', operation: 'greet' };
   t.mock.timers.tick(32_000);
   const message = reserveAction(db, greeting);
-  finishAction(db, { id: message.id, status: 'verified', evidence: '已开聊' });
+  finishAction(db, { id: message.id, actionUid:message.actionUid, status: 'verified', evidence: '已开聊' });
   t.mock.timers.tick(32_000);
   const unsuccessfulSend = reserveAction(db, { ...greeting, operation: 'send-resume' });
-  finishAction(db, { id: unsuccessfulSend.id, status: 'failed', evidence: '暂时无法发送简历' });
+  finishAction(db, { id: unsuccessfulSend.id, actionUid:unsuccessfulSend.actionUid, status: 'failed', evidence: '暂时无法发送简历' });
   const input = { targets: {
     boss: [
       { id: 'a', actionIds: [firstFailed, direct] }, { id: 'a', actionIds: [alsoSent] },
@@ -1068,7 +1071,7 @@ test('本轮投递按平台和岗位汇总实际回执，重试、开聊和历�
     [['51job', 1, 1], ['boss', 9, 2], ['liepin', 0, 0]]);
   assert.equal(report.attention.find(row => row.id === 'wrong').status, 'pending');
   assert.equal(report.attention.find(row => row.id === 'hello').reason, '暂时无法发送简历');
-  finishAction(db, { id: pending, status: 'verified', evidence: '回执已核实' });
+  finishAction(db, { id: pending, actionUid, status: 'verified', evidence: '回执已核实' });
   const updated = roundReport(directory, 'apply-report', input);
   assert.equal(updated.total.sent, 4);
   assert.equal(updated.total.pending, 1);
@@ -1126,11 +1129,11 @@ test('今日汇总保存同一批次最新版本，跨批次去重并更新未�
   roundReport(directory,'apply-report',{...plan,revision:2,targets:{boss:[{id:'a',actionIds:[pending.id]},
     {id:'c',status:'skipped',reason:'岗位下架'}],liepin:[]}});
   assert.equal(readSnapshot(directory).dailyReport.apply.total.pending,1);
-  finishAction(db,{id:pending.id,status:'verified',evidence:'核实已投'});
+  finishAction(db,{id:pending.id,actionUid:pending.actionUid,status:'verified',evidence:'核实已投'});
   assert.equal(readSnapshot(directory).dailyReport.apply.total.sent,1);
 
   const other = reserve('51job','a');
-  finishAction(db,{id:other.id,status:'verified',evidence:'投递成功'});
+  finishAction(db,{id:other.id,actionUid:other.actionUid,status:'verified',evidence:'投递成功'});
   saveRoundReport(db,'apply',{roundId:'apply-two',targets:{boss:[{id:'a',status:'already'}],
     '51job':[{id:'a',actionIds:[other.id]}]}});
   const daily = readSnapshot(directory).dailyReport;
@@ -1166,11 +1169,11 @@ test('今日统计同时计入真实发生于今天的历史动作，批次内�
     jobId, resumeId:cv.id, resumeMethod:'online', onlineResumeVersion:'current' });
   submit('pending');
   t.mock.timers.tick(32_000);
-  finishAction(db,{id:submit('failed').id,status:'failed',evidence:'提交失败'});
+  finishAction(db,{...submit('failed'),status:'failed',evidence:'提交失败'});
 
   const reply = reserveAction(db,{platform:'boss',account:'A',kind:'message',authorization:'selected',jobId:'reply-only',
     threadId:'reply-only',operation:'reply:1',text:'已回复'});
-  finishAction(db,{id:reply.id,status:'verified',eventAt,evidence:'已发消息'});
+  finishAction(db,{id:reply.id,actionUid:reply.actionUid,status:'verified',eventAt,evidence:'已发消息'});
   const existing = readSnapshot(directory).dailyReport;
   assert.equal(existing.applyRounds, 0);
   assert.deepEqual(existing.apply.total,{planned:0,applied:1,resumeSent:3,contactOnly:1,already:0,pending:1,failed:1,
@@ -1569,7 +1572,7 @@ test('同一岗位从入库到入职，Skill 和看板全程保持唯一进度',
   assert.ok(action.proceed);
   check('records','pending');
   assert.equal(cli('opportunities').total,0);
-  cli('finish',{id:action.id,status:'verified',threadId:thread.threadId,eventAt:ago(1),evidence:'投递成功'});
+  cli('finish',{id:action.id,actionUid:action.actionUid,status:'verified',threadId:thread.threadId,eventAt:ago(1),evidence:'投递成功'});
   check('records','sent');
   assert.equal(cli('reserve',submit).proceed,false);
   cli('messages-save',[{...out,id:'question',direction:'incoming',text:'方便介绍一下项目吗？',sentAt:ago(0)}]);
@@ -1673,7 +1676,7 @@ test('机会池与看板共用生命周期，允许缺项、只开聊、回执�
   assert.equal(current().phase,'pending');
   assert.equal(pool().total,0);
   assert.equal(reserveAction(db,submit).proceed,false);
-  finishAction(db,{id:attempt.id,status:'verified',evidence:'投递成功',eventAt:ago(1)});
+  finishAction(db,{id:attempt.id,actionUid:attempt.actionUid,status:'verified',evidence:'投递成功',eventAt:ago(1)});
   assert.equal(current().group,'records');
   const checkedAt = new Date(Date.now()+1000).toISOString();
   saveJobProgress(db,[{...saved,stage:'rejected',checkedAt,evidence:'本岗位不合适'}]);
@@ -1820,7 +1823,7 @@ test('长期未回复只归档对应岗位，末次跟进仍有等待期，收�
   for (const [anchor,days] of [['sent',8],['follow1',4]]) {
     t.mock.timers.tick(32_000);
     const action = reserveAction(db,{...message,operation:'follow-up:'+anchor});
-    finishAction(db,{id:action.id,status:'verified',eventAt:ago(days),evidence:'已跟进'});
+    finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',eventAt:ago(days),evidence:'已跟进'});
     saveMessages(db,[{...out,id:days === 8 ? 'follow1' : 'follow2',sentAt:ago(days)}]);
   }
   const afterSilence=readSnapshot(directory);

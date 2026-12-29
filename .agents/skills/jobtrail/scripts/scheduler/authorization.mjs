@@ -52,11 +52,15 @@ export function authorizeRun(db, id, action, day, input, dispatchId) {
   if (run.reviewId && !dispatchId) consumeReview(db,plan,run.reviewId,action,kind,input);
   if (kind === 'apply' || kind === 'greet') {
     if (kind === 'greet' && action.platform !== 'boss') throw new Error('仅支持 BOSS 直聘主动开聊');
-    const used = db.prepare("SELECT count(*) AS n FROM actions WHERE kind IN ('apply','contact') AND status<>'failed' AND local_day=? AND id<>? AND json_extract(body,'$.automationRunId') IS NOT NULL").get(day, dispatchId ?? 0);
-    if (used.n >= plan.config.jobs.limit) throw new Error('已达到自动求职每日投递上限');
+    if (plan.config.jobs.limit != null) {
+      const used = db.prepare(`SELECT count(*) AS n FROM actions WHERE kind IN ('apply','contact')
+        AND status<>'failed' AND local_day=? AND id<>? AND json_extract(body,'$.automationRunId') IS NOT NULL`)
+        .get(day,dispatchId ?? 0);
+      if (used.n >= plan.config.jobs.limit) throw new Error('已达到自动求职每日投递上限');
+    }
     const limit=accountLimit(profile,action.platform,action.account);
     return limit ? {scope:limit.scope,maxPerDay:limit.maxPerDay}
-      : {scope:profile.preferences,maxPerDay:plan.config.jobs.limit};
+      : {scope:profile.preferences,maxPerDay:null};
   }
   return {platform:action.platform,account:action.account};
 }

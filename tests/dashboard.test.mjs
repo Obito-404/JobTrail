@@ -123,10 +123,23 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   automation.config.jobs.apply=true;
   automation.applicationLimits=[{platform:automation.config.platforms[0],name:'测试平台',summary:'上海 · 开发 · 该账号每天最多 3 次'}];
   const limits=await renderView(snapshot,'automation',{automation});
+  assert.equal(automation.config.jobs.limit,null);
+  assert.match(limits,/每天投递上限.*placeholder="不限".*留空不限/s);
+  assert.doesNotMatch(limits,/共用每日发送额度|今日访问已达上限/);
   assert.match(limits,/测试平台.*账号授权限制.*该账号每天最多 3 次/s);
   assert.match(await renderView(snapshot,'automation',{automation}),/暂停只影响这份计划.*求职偏好.*关闭手动搜岗直投.*停用其他求职外发任务.*撤销单独授予/s);
   automation.issues=['messages','interviews'].map(scope=>({platform:'boss',scope,reason:'请重新登录'}));
   assert.equal((await renderView(snapshot,'progress',{automation})).split('请重新登录').length,2);
+});
+
+test('待核实外发单独提示，不显示平台恢复按钮或隐藏同步问题',async()=>{
+  const automation=automationRequest(emptyDir);
+  automation.sites=[{platform:'boss',rounds:48,pages:600,sends:300,pendingAttempts:3,outboundBlocked:true}];
+  automation.issues=[{platform:'boss',scope:'messages',reason:'未完整同步会话'}];
+  const html=await renderView(readSnapshot(emptyDir),'automation',{automation});
+  assert.match(html,/3 笔外发结果待核实.*未完整同步会话/s);
+  assert.match(html,/<td>48<\/td><td>600<\/td><td>300<\/td>/);
+  assert.doesNotMatch(html,/已处理，恢复此平台/);
 });
 
 test('登录状态可单独复查，保留尚未提交的计划草稿',async()=>{

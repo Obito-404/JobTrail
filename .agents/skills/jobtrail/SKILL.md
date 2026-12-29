@@ -55,14 +55,14 @@ description: 使用 JobTrail 管理本地求职档案和看板，按偏好搜岗
 
 1. **本轮指示优先**。只看、先别投、只写草稿等限制立即生效，不登记、不点击对应动作。只投指定岗位或本轮放宽条件时，按明确范围执行，不重复确认，不修改长期偏好或独立计划。
 2. 手动搜岗或投递先读 `profile --brief`，按[手动搜岗后的投递方式](references/application.md#手动搜岗后的投递方式)区分本轮明确授权和已保存的直投偏好。看板外发须有本轮运行 ID 授权，同时遵守更窄的账号限制，独立宿主任务还需核对 `send` 和账号授权。要求停发时区分[暂停计划、暂停所有外发与撤销授权](references/schedule.md#暂停计划与完全停发)。
-3. 外发先读[发送前核对](references/application.md#发送前核对)及[动作登记](references/application.md#动作登记)。仅本次 `reserve` 返回 `proceed:true` 才用 `clickReserved` 执行一次，再用 `finish` 核实。回执不明时用 `pending` 查原动作 ID，只核实，不补点。
+3. 外发先读[发送前核对](references/application.md#发送前核对)及[动作登记](references/application.md#动作登记)。`reserve` 指定唯一 `requestId`，重试复用原值和参数。仅本次返回 `proceed:true` 才执行一次。`clickReserved` 和 `finish` 都传原 `id` 与 `actionUid`。中断时查 `pending`，只核实，不补点。
 4. **手动单次明确授权**且无运行 ID 才可按[现场核对](references/application.md#手动现场核对)传 `manual`，由助手根据页面核对智联额外条款或缺少原生编号的会话。对象、操作或授权存疑时停止该项。所有 `standing` 和定时任务（含看板单条确认）严格校验，禁止转成手动执行。
 5. **猎聘「聊一聊」可能直接发信，禁止当作导航。** 猎聘与 BOSS 平台默认招呼均须本轮明确授权，按[动作选择](references/application.md#动作选择)登记开聊。点击后不补发。
 
 ## 按任务读取
 
 - **资料和偏好**。读[简历与偏好](references/profile.md)。查看偏好默认在对话展示，明确网页操作才启动看板。导入、替换和恢复简历先预览确认，保存仅影响本机。假设条件用 `prefs-preview`，本轮条件用 `override`，长期修改才 `prefs-save`。招呼试写不发送。
-- **找岗与投递**。按[搜岗和匹配](references/search.md)先用 `opportunities` 分批复核本地机会。新增搜索用 `search-start`，每批保存列表和匹配，中断用 `search-status` 续查，结束用 `search-finish`。投递或开聊另读[投递与开聊](references/application.md)，单独记录投递轮次。按实际岗位区分已投、仅沟通、会话发简历和待核实。
+- **找岗与投递**。按[搜岗和匹配](references/search.md)先用 `opportunities` 分批复核本地机会。新增搜索用 `search-start` 并指定唯一 `requestId`，每批保存列表和匹配，中断用 `search-status` 续查，结束用 `search-finish`。投递或开聊另读[投递与开聊](references/application.md)，单独记录投递轮次。按实际岗位区分已投、仅沟通、会话发简历和待核实。
 - **进展、聊天和跟进**。读[沟通与进展](references/communication.md)。先本地核对，再按请求同步。查看旧消息用 `chats`，补采历史不发信。跟进前有新来信则停止跟进，另核对是否获准回复。面试安排、薪资承诺或资料不明交给用户决定。
 - **今天的求职**。依次查进展、筛选跟进、复核本地机会、搜新增。仅查询或汇报不外发。主动要求搜岗时按手动搜岗方式处理该步骤。要求按已有授权处理时逐项执行获准的动作，其他列为待办。单条确认不扩大范围。
 - **看板与维护**。读[看板与复盘](references/dashboard.md)。备份或恢复读[备份与恢复](references/commands.md#备份与恢复)。间隔用 [intervals 和 intervals-save](references/commands.md)，仅改指定秒数并报告含随机加时的范围。进展频率按分钟，跟进间隔按天。

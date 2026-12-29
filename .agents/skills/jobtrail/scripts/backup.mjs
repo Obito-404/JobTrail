@@ -88,22 +88,40 @@ export async function restoreStore(directory, { id, confirm }) {
     else if (hash(readFileSync(target)) !== hash(bytes)) throw new Error('本地附件冲突，未覆盖');
   }
   const db = openStore(DatabaseSync, directory, true);
+  let missingReceipts = 0;
   try {
     db.prepare('ATTACH DATABASE ? AS saved').run(source);
     transaction(db, () => {
       // Registration belongs to this machine, never to the imported database.
       const localLogin = setting(db, 'loginLauncher', false);
       const locallyPaused = setting(db,'outbound',null)?.paused;
+      // Keep old numeric references out of circulation even across repeated restores.
+      const highWater = Math.max(setting(db,'actionIdFloor',0),db.prepare('SELECT max(id) AS id FROM actions').get().id ?? 0);
+      // A database rollback cannot undo a real send. Do not silently resume if
+      // this backup lacks the evidence of an attempt made on this installation.
+      missingReceipts = db.prepare(`SELECT count(*) AS n FROM main.actions a
+        WHERE a.status <> 'failed' AND json_extract(a.body,'$.authorization') IS NOT 'history'
+        AND (a.status='verified' OR json_extract(a.body,'$.dispatchedAt') IS NOT NULL OR json_extract(a.body,'$.verifyOnly')=1)
+        AND NOT EXISTS (SELECT 1 FROM saved.actions b WHERE b.id=a.id AND b.status=a.status
+          AND (b.body=a.body OR json_extract(b.body,'$.actionUid')=json_extract(a.body,'$.actionUid')))`).get().n;
       for (const table of tables) {
         db.exec('DELETE FROM main.' + table + '; INSERT INTO main.' + table + ' SELECT * FROM saved.' + table);
       }
       saveSetting(db, 'loginLauncher', localLogin);
+      saveSetting(db,'actionIdFloor',Math.max(highWater,setting(db,'actionIdFloor',0)));
+      const protect = db.prepare('UPDATE actions SET body=? WHERE id=?');
+      for (const row of db.prepare("SELECT id,body FROM actions WHERE status='pending'").all()) {
+        const action=JSON.parse(row.body);
+        action.actionUid ??= randomUUID();
+        action.verifyOnly = true;
+        protect.run(JSON.stringify(action),row.id);
+      }
       // Importing an older backup must not lift a local pause or revive
       // reservations prepared before the restore.
-      const paused = locallyPaused || setting(db,'outbound',null)?.paused || false;
+      const paused = locallyPaused || missingReceipts > 0 || setting(db,'outbound',null)?.paused || false;
       saveSetting(db,'outbound',{paused,revision:randomUUID()});
       const hasTable = (schema, table) => db.prepare("SELECT 1 FROM " + schema + ".sqlite_schema WHERE name=? AND type='table'").get(table);
-      for (const table of ['round_reports','search_sessions','automation_events']) {
+      for (const table of ['round_reports','search_sessions','automation_events','operation_requests']) {
         db.exec('DELETE FROM main.' + table);
         if (hasTable('saved',table)) db.exec('INSERT INTO main.' + table + ' SELECT * FROM saved.' + table);
       }
@@ -133,6 +151,8 @@ export async function restoreStore(directory, { id, confirm }) {
       }
       verify(db);
     });
-    return { restored: id, previousBackup: previous?.id ?? null };
+    return { restored:id, previousBackup:previous?.id ?? null, ...(missingReceipts ? {
+      missingReceipts, warning:'备份缺少本机已尝试或已核实的外发记录，已暂停所有外发。先核对平台历史并补录，再决定是否恢复外发。'
+    } : {}) };
   } finally { db.close(); }
 }

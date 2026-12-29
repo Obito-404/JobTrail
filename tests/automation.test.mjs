@@ -129,10 +129,10 @@ test('草稿独立于发信记录，预占失败、点击超时与最终回执�
   assert.equal(readChatDirectory(dir,null)[0].draftCount,1);
   assert.equal(readChatDirectory(dir,draft.key).at(-1).direction,'draft');
   saveGrant(db,{...account,kind:'reply',enabled:true});
-  const {id}=reserveAction(db,input);
+  const {id,actionUid}=reserveAction(db,input);
   const page=dispatchPage({href:'https://www.zhipin.com/web/geek/chat',text:input.text},{id:'q',direction:'incoming'});
   page.click=async()=>{throw new Error('timeout');};
-  await assert.rejects(clickReserved(page,db,{id,label:'发送'}),/timeout/);
+  await assert.rejects(clickReserved(page,db,{id,actionUid,label:'发送'}),/timeout/);
   assert.equal(listDrafts(db)[0].status,'pending');
   assert.match(listDrafts(db)[0].reason,/timeout/);
   const [pending]=pendingActions(db,{thread:'thread'});
@@ -143,7 +143,7 @@ test('草稿独立于发信记录，预占失败、点击超时与最终回执�
   assert.doesNotMatch(JSON.stringify(pending),/项目介绍|timeout|reply:q/);
   assert.deepEqual(pendingActions(db,{thread:'other'}),[]);
   assert.equal(reserveAction(db,input).proceed,false);
-  finishAction(db,{id,status:'verified',evidence:'已发出'});
+  finishAction(db,{id,actionUid,status:'verified',evidence:'已发出'});
   assert.equal(listDrafts(db).length,0);
   assert.equal(readChatDirectory(dir,draft.key).at(-1).direction,'outgoing');
 });
@@ -152,7 +152,7 @@ test('直接回复仅在授权与原会话一致时填入，失败保留原因�
   const {db}=fixture(t);
   saveMessages(db,[message]);
   saveGrant(db,{...account,kind:'reply',enabled:true});
-  const input={...account,threadId:'thread',operation:'reply:q',text:'项目介绍',authorization:'standing'};
+  const input={...account,threadId:'thread',operation:'reply:q',text:'项目介绍',authorization:'standing',requestId:'reply-q'};
   const current={href:'https://www.zhipin.com/web/geek/chat',text:''};
   const page=dispatchPage(current,{id:'q',direction:'incoming'});
   const read=page.evaluate;
@@ -162,9 +162,13 @@ test('直接回复仅在授权与原会话一致时填入，失败保留原因�
   assert.equal(page.clicks,1);
   assert.equal(result.status,'pending');
   assert.equal(listDrafts(db)[0].status,'pending');
-  finishAction(db,{id:result.id,status:'verified',evidence:'原会话显示已发送'});
-  assert.equal(listDrafts(db).length,0);
+  assert.equal((await sendReply(page,db,input,{editor:'.chat-input textarea'})).replayed,true);
+  assert.throws(()=>reserveAction(db,{...input,kind:'message',text:'另一份原文',requestId:undefined}),/内容已变化/);
+  assert.equal(page.clicks,1);
+  finishAction(db,{id:result.id,actionUid:result.actionUid,status:'verified',evidence:'原会话显示已发送'});
+  assert.deepEqual(listDrafts(db).map(d=>d.text),['另一份原文']);
   assert.equal((await sendReply(page,db,input,{editor:'.chat-input textarea'})).proceed,false);
+  assert.equal(page.clicks,1);
   assert.equal(page.clicks,1);
 });
 
@@ -175,7 +179,7 @@ test('手动开聊仅限指定岗位，核实用工条件须关联原会话最�
   const action=reserveAction(db,request);
   assert.equal(action.proceed,true);
   assert.equal(reserveAction(db,request).proceed,false);
-  finishAction(db,{id:action.id,status:'verified',threadId:'thread',eventAt:now.toISOString(),evidence:'已开聊'});
+  finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',threadId:'thread',eventAt:now.toISOString(),evidence:'已开聊'});
   saveMessages(db,[{...message,id:'hello',direction:'outgoing',text:request.text}]);
   const clarification={...account,jobId:'job',threadId:'thread',kind:'message',authorization:'selected',
     operation:'clarify:hello',text:'请问是否需要驻场？'};
@@ -186,7 +190,7 @@ test('手动开聊仅限指定岗位，核实用工条件须关联原会话最�
   const page={evaluate:async fn=>fn.name==='readControls'?['发送']:fn.name==='readBossMessage'?
     {id:'other',direction:'outgoing'}:{identity:'demo',href:'https://www.zhipin.com/web/geek/chat',text:clarification.text},
     click:async()=>{clicks++;}};
-  await assert.rejects(clickReserved(page,db,{id:next.id,label:'发送'}),/页面最新消息/);
+  await assert.rejects(clickReserved(page,db,{id:next.id,actionUid:next.actionUid,label:'发送'}),/页面最新消息/);
   assert.equal(clicks,0);
 });
 
@@ -202,7 +206,7 @@ test('BOSS 开聊独立授权，首次发送只归为沟通且后续跳过已聊
   const action=reserveAction(db,request,id);
   assert.equal(action.proceed,true);
   assert.equal(reserveAction(db,request,id).proceed,false);
-  const target={id:action.id,runId:id,label:'立即沟通'};
+  const target={id:action.id,actionUid:action.actionUid,runId:id,label:'立即沟通'};
   let clicks=0, identity='另一个账号';
   const page={
     evaluate:async fn=>fn.name==='readControls'?['立即沟通']:{identity,href:'https://www.zhipin.com/job_detail/job.html',text:request.text},
@@ -213,8 +217,8 @@ test('BOSS 开聊独立授权，首次发送只归为沟通且后续跳过已聊
   await clickReserved(page,db,target);
   await assert.rejects(clickReserved(page,db,target),/已尝试/);
   assert.equal(clicks,1);
-  assert.throws(()=>finishAction(db,{id:action.id,status:'verified',evidence:'发送成功'}),/会话/);
-  finishAction(db,{id:action.id,status:'verified',threadId:'thread',eventAt:now.toISOString(),evidence:'已发送'});
+  assert.throws(()=>finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',evidence:'发送成功'}),/会话/);
+  finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',threadId:'thread',eventAt:now.toISOString(),evidence:'已发送'});
   const [entry]=listHistory(db,'boss','demo',[]);
   assert.equal(entry.kind,'contact');
   assert.equal(entry.threadId,'thread');
@@ -361,7 +365,7 @@ test('已开聊岗位补投须核对未发送依据，半自动确认后会话�
     }else{
       const action=reserveAction(db,submit,task.id);
       assert.ok(action.proceed);
-      finishAction(db,{id:action.id,status:'verified',threadId:message.threadId,evidence:'模拟回执'});
+      finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',threadId:message.threadId,evidence:'模拟回执'});
       assert.throws(()=>reserveAction(db,submit,task.id),/确认/);
       assert.equal(listHistory(db,null,null,[]).length,1);
     }
@@ -421,7 +425,7 @@ test('BOSS 回复核对网页最新消息与本地历史编号，错会话或新
   const {id}=claimRun(db,now);
   const action=reserveAction(db,{...account,kind:'message',authorization:'standing',threadId:'thread',
     jobId:'job',operation:'reply:q',text:'项目介绍'},id);
-  const target={id:action.id,runId:id,label:'发送'};
+  const target={id:action.id,actionUid:action.actionUid,runId:id,label:'发送'};
   let clicks=0;
   const bubble={id:'other',direction:'incoming'};
   const page={
@@ -471,7 +475,7 @@ test('BOSS 会话附件仅限指定来信和当前原件，两次点击各一次
       latestMessageId:message.id,resumeId,resumeMethod:'file',fileName,unsentEvidence:'原会话和岗位页均未发简历'};
     assert.throws(()=>reserveAction(db,{...request,authorization:'standing'}),/手动指定/);
     assert.throws(()=>reserveAction(db,{...request,fileName:'other.pdf'}),/附件名称/);
-    const {id}=reserveAction(db,request);
+    const {id,actionUid}=reserveAction(db,request);
     const manual={...account,jobId:listing.id,threadId:message.threadId,fileName,evidence:'已核对原会话和唯一附件'};
     const href='https://www.zhipin.com/web/geek/chat';
     const page=dispatchPage({href},message);
@@ -482,12 +486,12 @@ test('BOSS 会话附件仅限指定来信和当前原件，两次点击各一次
       querySelector:selector=>({innerText:selector==='.base-info'?listing.company:''})};
     const document={querySelectorAll:selector=>selector==='.chat-conversation'?[chat]:[button]};
     page.evaluate=(fn,arg)=>fn.name?evaluate(fn,arg):runInNewContext('('+fn.toString()+')(arg)',{document,location:new URL(href),arg});
-    const click=label=>clickReserved(page,db,{id,label,manual});
+    const click=label=>clickReserved(page,db,{id,actionUid,label,manual});
     await assert.rejects(click('确定'),/会话、来信或附件/);
     await click('发简历');
     assert.equal(pendingActions(db)[0].stage,'attachment');
     await assert.rejects(click('发简历'),/已尝试/);
-    assert.throws(()=>finishAction(db,{id,status:'verified',evidence:'仅弹窗'}),/附件发送确认/);
+    assert.throws(()=>finishAction(db,{id,actionUid,status:'verified',evidence:'仅弹窗'}),/附件发送确认/);
     t.mock.timers.tick(35000);
     button.innerText='确定';
     if (change==='new-message') {
@@ -503,7 +507,7 @@ test('BOSS 会话附件仅限指定来信和当前原件，两次点击各一次
     assert.equal(page.clicks,2);
     assert.equal(dailyRoundReport(db).apply.total.pending,1);
     assert.equal(reserveAction(db,request).proceed,false);
-    finishAction(db,{id,status:'verified',evidence:'已发附件',eventAt:new Date().toISOString()});
+    finishAction(db,{id,actionUid,status:'verified',evidence:'已发附件',eventAt:new Date().toISOString()});
     assert.equal(dailyRoundReport(db).apply.total.resumeSent,1);
   }
 });
@@ -555,7 +559,7 @@ test('登记后撤销授权、暂停、标记已处理、屏蔽公司均使待�
     saveGrant(db,grant);
     saveMessages(db,[message]);
     const request = {...account,kind:'message',authorization:'standing',jobId:'job',threadId:'thread',operation:'reply:q',text:'项目经验'};
-    const {id} = reserveAction(db,request);
+    const {id,actionUid} = reserveAction(db,request);
     if (change === 'revoke') saveGrant(db,{...grant,enabled:false});
     if (change === 'stop') saveThreadSettings(db,{...account,threadId:'thread',stopped:true});
     if (change === 'handled') saveThreadSettings(db,{...account,threadId:'thread',handledId:'q'});
@@ -563,7 +567,7 @@ test('登记后撤销授权、暂停、标记已处理、屏蔽公司均使待�
     if (change==='pause' || change==='resume') saveOutbound(db,{paused:true});
     if (change==='resume') saveOutbound(db,{...outboundStatus(db),paused:false});
     const page = dispatchPage({href:'https://www.zhipin.com/web/geek/chat',text:request.text},message);
-    const click = () => clickReserved(page,db,{id,label:'发送'});
+    const click = () => clickReserved(page,db,{id,actionUid,label:'发送'});
     if (change === 'none') {
       await click();
       assert.equal(page.clicks,1);
@@ -588,7 +592,7 @@ test('前程无忧、猎聘和智联回复必须核对网页原会话、末条�
       saveJobs(db,[{...listing,platform}]);
       saveMessages(db,[{...message,platform}]);
       saveGrant(db,{...account,platform,kind:'reply',enabled:true});
-      const {id}=reserveAction(db,{...account,platform,kind:'message',threadId:message.threadId,
+      const {id,actionUid}=reserveAction(db,{...account,platform,kind:'message',threadId:message.threadId,
         jobId:'job',operation:'reply:q',authorization:'standing',text:'项目经验'});
       const last={id:'q',direction:'incoming',threadId:message.threadId};
       if (scenario==='changed') last.id='new';
@@ -597,7 +601,7 @@ test('前程无忧、猎聘和智联回复必须核对网页原会话、末条�
       const visible=scenario==='readOnly'?{latest:{direction:'incoming'}}:null;
       const page=dispatchPage({threadId:message.threadId,href:'https://'+host+'/chat',text:'项目经验'},
         scenario==='missing'||visible?null:last,'发送',visible);
-      const result=clickReserved(page,db,{id,label:'发送'});
+      const result=clickReserved(page,db,{id,actionUid,label:'发送'});
       if (scenario==='valid') await result;
       else if (visible) await assert.rejects(result,/缺少原生/);
       else await assert.rejects(result,/页面最新消息/);
@@ -622,11 +626,11 @@ test('半自动开聊在点击前核实原文，单条确认和最后一个名�
     const request={...account,kind:'contact',jobId:'job',authorization:'standing',text:'原文',control:'立即沟通',
       historyEmpty:true,matchedRole:'工程师',matchEvidence:'项目相关',resumeId:cv.id};
     assert.throws(()=>reserveAction(db,{...request,text:'替换'},task.id),/确认/);
-    const {id}=reserveAction(db,request,task.id);
+    const {id,actionUid}=reserveAction(db,request,task.id);
     const page=dispatchPage({href:'https://www.zhipin.com/job_detail/job.html',text:actual},null,'立即沟通');
-    await assert.rejects(clickReserved(page,db,{id,runId:task.id,label:'立即沟通',
+    await assert.rejects(clickReserved(page,db,{id,actionUid,runId:task.id,label:'立即沟通',
       manual:{account:'demo',jobId:'job',evidence:'不能将看板确认转为手动点击'}}),/仅手动/);
-    const click=()=>clickReserved(page,db,{id,runId:task.id,label:'立即沟通'});
+    const click=()=>clickReserved(page,db,{id,actionUid,runId:task.id,label:'立即沟通'});
     if (actual==='原文') {
       await click();
       await assert.rejects(click(),/已尝试/);
@@ -644,9 +648,9 @@ test('手动搜索和投递使用本轮覆盖，自动轮次拒绝临时放宽',
   const href='https://www.zhipin.com/job_detail/job.html';
   const request={...account,kind:'apply',jobId:'job',resumeId:cv.id,authorization:'selected',onlineResumeVersion:'v1'};
   assert.throws(()=>reserveAction(db,request),/作息/);
-  const {id}=reserveAction(db,{...request,override});
+  const {id,actionUid}=reserveAction(db,{...request,override});
   const page=dispatchPage({href},null,'投递简历');
-  await clickReserved(page,db,{id,label:'投递简历'});
+  await clickReserved(page,db,{id,actionUid,label:'投递简历'});
   assert.equal(page.clicks,1);
   assert.deepEqual(readProfile(db).preferences.allowReviewCategories,[]);
   const cards={evaluate:async()=>[{...listing,location:'深圳',url:'https://www.zhipin.com/job_detail/second.html'}]};
@@ -688,9 +692,9 @@ test('临时方向的匹配只在相应方向、简历和岗位仍一致时生�
   const request={...account,kind:'contact',jobId:'other',authorization:'selected',resumeId:cv.id,
     control:'立即沟通',historyEmpty:true,text:'你好'};
   assert.throws(()=>reserveAction(db,request),/简历匹配/);
-  const {id}=reserveAction(db,{...request,override});
+  const {id,actionUid}=reserveAction(db,{...request,override});
   assert.ok(id);
-  finishAction(db,{id,status:'failed',evidence:'未点击'});
+  finishAction(db,{id,actionUid,status:'failed',evidence:'未点击'});
   saveJobs(db,[{...listing,id:'other',description:'岗位职责已变化'}]);
   assert.throws(()=>reserveAction(db,{...request,override}),/简历匹配/);
   saveJobs(db,[{...listing,id:'other'}]);
@@ -701,16 +705,16 @@ test('临时方向的匹配只在相应方向、简历和岗位仍一致时生�
 test('实际点击抛错仍为待核实，不允许再次点击',async t=>{
   const {db,cv}=fixture(t);
   const request={...account,kind:'apply',jobId:'job',resumeId:cv.id,authorization:'selected',onlineResumeVersion:'v1'};
-  const {id}=reserveAction(db,request);
+  const {id,actionUid}=reserveAction(db,request);
   assert.equal(pendingActions(db)[0].stage,'reserved');
   const page=dispatchPage({href:'https://www.zhipin.com/job_detail/job.html'},null,'投递简历');
   page.click=async()=>{page.clicks++;throw new Error('timeout');};
-  const click=()=>clickReserved(page,db,{id,label:'投递简历'});
+  const click=()=>clickReserved(page,db,{id,actionUid,label:'投递简历'});
   await assert.rejects(click(),/timeout/);
   await assert.rejects(click(),/已尝试/);
   assert.equal(page.clicks,1);
   assert.equal(db.prepare('SELECT status FROM actions WHERE id=?').get(id).status,'pending');
-  const failure={id,status:'failed',evidence:'超时，未找到结果'};
+  const failure={id,actionUid,status:'failed',evidence:'超时，未找到结果'};
   assert.throws(()=>finishAction(db,failure),/platformRejected/);
   assert.throws(()=>finishAction(db,{...failure,platformRejected:'true'}),/platformRejected/);
   const [pending]=pendingActions(db);
@@ -720,7 +724,7 @@ test('实际点击抛错仍为待核实，不允许再次点击',async t=>{
   const duplicate=reserveAction(db,request);
   assert.equal(duplicate.proceed,false);
   assert.equal(duplicate.id,id);
-  finishAction(db,{id,status:'verified',evidence:'已在投递列表核实'});
+  finishAction(db,{id,actionUid,status:'verified',evidence:'已在投递列表核实'});
   assert.equal(finishAction(db,failure).status,'verified');
   assert.deepEqual(pendingActions(db),[]);
   assert.equal(reserveAction(db,request).proceed,false);
@@ -729,7 +733,7 @@ test('实际点击抛错仍为待核实，不允许再次点击',async t=>{
 
 test('平台明确拒绝可结束已尝试的操作，待核实列表限定本轮账号和任务',async t=>{
   const {db,id:runId,input}=jobRun(t);
-  const {id}=reserveAction(db,input,runId);
+  const {id,actionUid}=reserveAction(db,input,runId);
   const context=runContext(db,runId);
   assert.deepEqual(pendingActions(db,{},context).map(row=>row.id),[id]);
   assert.equal(needsAttention(db,'boss','demo',context.plan,new Date()),false);
@@ -737,8 +741,8 @@ test('平台明确拒绝可结束已尝试的操作，待核实列表限定本�
   assert.deepEqual(pendingActions(db,{}, {...context,plan:{accounts:{boss:'other'}}}),[]);
   assert.throws(()=>pendingActions(db,{}, {...context,run:{reviewId:'one'}}),/单条确认/);
   const page=dispatchPage({href:'https://www.zhipin.com/job_detail/job.html'},null,'投递简历');
-  await clickReserved(page,db,{id,runId,label:'投递简历'});
-  const result=finishAction(db,{id,status:'failed',platformRejected:true,evidence:'页面明确提示投递被拒绝'});
+  await clickReserved(page,db,{id,actionUid,runId,label:'投递简历'});
+  const result=finishAction(db,{id,actionUid,status:'failed',platformRejected:true,evidence:'页面明确提示投递被拒绝'});
   assert.equal(result.status,'failed');
   assert.equal(listActions(db,'boss','demo',[])[0].body.platformRejected,true);
   assert.deepEqual(pendingActions(db),[]);
@@ -867,8 +871,8 @@ test('全自动跑通四平台同轮搜岗、申请、回复、跟进和面试�
       const page={evaluate:async fn=>fn.name==='readControls'?[label]:fn.name==='readBossMessage'?last:
         {identity:'demo',href:last?'https://www.zhipin.com/web/geek/chat':'https://www.zhipin.com/job_detail/job.html',text:input.text},
         click:async()=>{count++;}};
-      await clickReserved(page,db,{id:action.id,runId:id,label});
-      finishAction(db,{id:action.id,status:'verified',eventAt:new Date().toISOString(),evidence:'测试回执'});
+      await clickReserved(page,db,{id:action.id,actionUid:action.actionUid,runId:id,label});
+      finishAction(db,{id:action.id,actionUid:action.actionUid,status:'verified',eventAt:new Date().toISOString(),evidence:'测试回执'});
     };
     await send({kind:'message',threadId:'thread',jobId:'incoming',operation:'reply:q',text:'模拟回复'},
       {id:'q',direction:'incoming'},'发送');
@@ -931,10 +935,25 @@ test('并发抢占和高频访问按 SQLite 限制，改计划或重开库不会
   assert.equal(claimRun(db),null);
 });
 
-test('模拟满日高频排程，页面次数不限，单平台 32 轮封顶且次日不回放',t=>{
+test('新计划每日投递额度可选，旧额度保留，明确清空才解除',t=>{
+  const {db,config,start}=automatic(t);
+  assert.equal(config.jobs.limit,null);
+  config.jobs.limit=200;
+  assert.equal(start().config.jobs.limit,200);
+  delete config.jobs.limit;
+  assert.equal(start().config.jobs.limit,200);
+  assert.match(claimRun(db).prompt,/合计上限 200/);
+  for (const value of [0,-1,0.5,'',false]) {
+    config.jobs.limit=value;
+    assert.throws(()=>start(),/正整数/);
+  }
+  config.jobs.limit=null;
+  assert.equal(start().config.jobs.limit,null);
+});
+
+test('整日排程可超过 32 轮和 200 次发送，保留间隔且次日不回放',t=>{
   const {db,config,start,advance}=automatic(t,['boss','liepin']);
   config.progress.interval=15;
-  config.progress.end='22:00';
   config.jobs.times=Array.from({length:24},(_,i)=>'09:'+String(i).padStart(2,'0'));
   start();
   const starts=[];
@@ -943,18 +962,14 @@ test('模拟满日高频排程，页面次数不限，单平台 32 轮封顶且�
     const work=claimRun(db);
     if (work) {
       assert.match(work.prompt,/页面操作次数不设上限/);
-      assert.doesNotMatch(work.prompt,/null 次/);
+      assert.doesNotMatch(work.prompt,/null 次|合计上限/);
       const {run}=runContext(db,work.id);
       starts.push(Date.now());
       if (run.selected.includes('liepin')) {
         const step=kind=>transaction(db,()=>takeStep(db,config,work.id,'liepin',kind));
         for(let i=0;i<15;i++) {
           assert.equal(step('page'),0);
-          if(i%2===0){
-            const site=automationStatus(db).sites.find(s=>s.platform==='liepin');
-            if(site.sends===200) assert.throws(()=>step('reserve'),/发送上限/);
-            else assert.equal(step('reserve'),0);
-          }
+          if(i%2===0) assert.equal(step('reserve'),0);
           advance(20);
         }
       }
@@ -963,15 +978,15 @@ test('模拟满日高频排程，页面次数不限，单平台 32 轮封顶且�
     }
     advance((boundary+900000-Date.now())/1000);
   }
-  assert.equal(starts.length,32);
+  assert.equal(starts.length,49);
   assert.ok(starts.slice(1).every((v,i)=>v-starts[i]>=900000));
   const [boss,liepin]=automationStatus(db).sites;
-  assert.equal(boss.rounds,32);
+  assert.equal(boss.rounds,49);
   assert.equal(limits.pagesPerDay,null);
   assert.equal(limits.pagesPerRun,null);
-  assert.equal(liepin.rounds,32);
-  assert.equal(liepin.pages,32 * 15);
-  assert.equal(liepin.sends,200);
+  assert.equal(liepin.rounds,49);
+  assert.equal(liepin.pages,49 * 15);
+  assert.equal(liepin.sends,49 * 8);
   assert.equal(claimRun(db),null);
   advance(10*3600);
   assert.equal(claimRun(db),null);
@@ -1312,7 +1327,7 @@ test('手动点击与自动点击核对相同条件，重复提交不消耗额�
   let clicks=0;
   const page={evaluate:async fn=>fn.name==='readControls'?['投递简历']:
     {identity:'demo',href:'https://www.zhipin.com/job_detail/job.html'},click:async()=>{clicks++;}};
-  const args={id:action.id,label:'投递简历'};
+  const args={id:action.id,actionUid:action.actionUid,label:'投递简历'};
   await assert.rejects(clickReserved(page,db,{...args,runId:'other'}),/不在本轮/);
   await clickReserved(page,db,args);
   await assert.rejects(clickReserved(page,db,args),/动作已尝试/);
@@ -1392,7 +1407,7 @@ test('手动首次消息核对当前会话，切换对象后不使用原先的�
   const page={evaluate:async fn=>fn.name==='readControls'?['发送']:fn.name==='readBossMessage'?null:
     {identity:'demo',threadId,href:'https://www.zhipin.com/web/geek/chat',text:'项目成果摘要'},
     click:async()=>{clicks++;}};
-  const args={id:action.id,label:'发送'};
+  const args={id:action.id,actionUid:action.actionUid,label:'发送'};
   await assert.rejects(clickReserved(page,db,args),/当前会话/);
   assert.equal(clicks,0);
   threadId='new';
