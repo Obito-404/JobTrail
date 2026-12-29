@@ -1,5 +1,6 @@
 import { loginHandler } from '../.agents/skills/jobtrail/scripts/os/index.mjs';
 import { saveIntervals } from '../.agents/skills/jobtrail/scripts/access/intervals.mjs';
+import { saveOutbound } from '../.agents/skills/jobtrail/scripts/outbound.mjs';
 import { automationStatus, saveAutomation } from '../.agents/skills/jobtrail/scripts/scheduler/plan.mjs';
 import { store } from '../.agents/skills/jobtrail/scripts/scheduler/store.mjs';
 import { codexPath } from '../.agents/skills/jobtrail/scripts/scheduler/executor.mjs';
@@ -21,7 +22,10 @@ export function activityRequest(directory,params) {
 
 export function automationRequest(directory, input) {
   const info = store(directory, input !== undefined, db => {
-    if (input && Object.hasOwn(input,'intervals')) {
+    if (input && Object.hasOwn(input,'setOutbound')) {
+      if (Object.keys(input).length!==1) throw new Error('请单独更改外发设置');
+      saveOutbound(db,input.setOutbound);
+    } else if (input && Object.hasOwn(input,'intervals')) {
       if (Object.keys(input).length!==1) throw new Error('请单独保存操作间隔');
       saveIntervals(db,input.intervals);
     } else if (input?.resumePlatform) resumePlatform(db,input);

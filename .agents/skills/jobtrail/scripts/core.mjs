@@ -69,6 +69,9 @@ export function openStore(DatabaseSync, directory, write = false) {
         );
         CREATE INDEX IF NOT EXISTS round_reports_day ON round_reports (local_day, kind, updated_at);
         CREATE INDEX IF NOT EXISTS round_reports_latest ON round_reports (kind, updated_at);
+        CREATE TABLE IF NOT EXISTS search_sessions (
+          round_id TEXT PRIMARY KEY, finished INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL
+        );
       `);
     }
     return db;

@@ -318,6 +318,11 @@ test('网页收藏与屏蔽独立生效，取消后保留历史，拒绝外站�
   assert.ok(cleared.workplaceJobs.every(j=>!j.blocked && j.eligible));
   assert.equal(cleared.summary.favorites,1);
   assert.equal((await (await send(path,{...mark,favorite:false})).json()).summary.favorites,0);
+  const partial=await (await send(path,{...mark,compact:true})).json();
+  assert.deepEqual(Object.keys(partial),['favorite']);
+  assert.equal(partial.favorite.id,item.id);
+  assert.ok(partial.favorite.favoriteAt);
+  assert.equal((await (await send(path,{...mark,compact:true,favorite:false})).json()).favorite.favoriteAt,null);
 });
 
 test('未投递的旧简历可单独预览和恢复，保留新版本，恢复前检查确认和并发修改',async t=>{

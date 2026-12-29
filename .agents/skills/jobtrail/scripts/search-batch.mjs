@@ -7,6 +7,7 @@ import { assertActiveAccount, currentResumeRow, effectivePrefs } from './profile
 import { listPipeline } from './progress.mjs';
 import { orderDetails } from './workflows/ranking.mjs';
 import { recordActivity } from './scheduler/activity.mjs';
+import { appendSearchBatch } from './workflows/search.mjs';
 
 function previouslyHandled(db, platform, account, ids, pipeline) {
   const results = new Map();
@@ -60,6 +61,20 @@ function screenListing(stored, observed, prefs, context) {
 // One collection batch commits the list observations and their local decisions
 // together. Detail updates continue to use the ordinary jobs-save command.
 export function saveSearchBatch(db, input, runId) {
+  if (input?.batchId != null) return appendSearchBatch(db, input, runId, writeBatch);
+  const roundId = input?.roundId == null ? null : requiredString(input.roundId, '本轮统计 ID');
+  return transaction(db, () => {
+    if (roundId && db.prepare('SELECT 1 FROM search_sessions WHERE round_id=?').get(roundId)) {
+      throw new Error('增量搜岗须提供本批 batchId');
+    }
+    const previous = roundId ? db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id=?").get(roundId) : null;
+    const group = previous && JSON.parse(previous.body).find(group => group.platform === input.platform);
+    if (group?.account && group.account !== input.account) throw new Error('搜岗账号已变化，请另起一轮');
+    return writeBatch(db,input,runId,group?.rows ?? []);
+  });
+}
+
+function writeBatch(db,input,runId,priorRows) {
   const platform = platformId(input?.platform);
   const account = requiredString(input.account, '已核对的平台账号标识');
   const override = input.override ?? {};
@@ -70,43 +85,36 @@ export function saveSearchBatch(db, input, runId) {
     if (job?.platform != null && job.platform !== platform) throw new Error('一批岗位须来自同一平台');
     return { ...job, platform, id: requiredString(job?.id, '平台岗位 ID') };
   });
-  const roundId = input.roundId == null ? null : requiredString(input.roundId, '本轮统计 ID');
-  return transaction(db, () => {
-    assertActiveAccount(db, platform, account);
-    const previous = roundId ? db.prepare("SELECT body FROM round_reports WHERE kind='search' AND round_id=?").get(roundId) : null;
-    const priorGroup = previous && JSON.parse(previous.body).find(group => group.platform === platform);
-    if (priorGroup?.account && priorGroup.account !== account) throw new Error('搜岗账号已变化，请另起一轮');
-    const priorRows = priorGroup?.rows ?? [];
-    const seen = new Set(priorRows.filter(row => row.record !== 'unrecorded').map(row => row.id));
-    const observed = new Map();
-    for (const job of batch) observed.set(job.id, { ...observed.get(job.id), ...job });
-    const ids = [...observed.keys()].filter(id => !seen.has(id));
-    const prefs = effectivePrefs(db, override);
-    if (prefs.unknownDistance === 'exclude') prefs.unknownDistance = 'review';
-    const result = writeJobs(db, batch);
-    const pipeline = ids.length ? listPipeline(db,platform,account,[],{includeUnlinked:true}) : [];
-    const checks = ids.length ? previouslyHandled(db, platform, account, ids, pipeline) : new Map();
-    const pending = ids.filter(id => !checks.has(id));
-    const jobs = pending.length ? listJobs(db, platform, override, pending) : [];
-    const context = locationContext(db);
-    for (const job of jobs) checks.set(job.id, screenListing(job, observed.get(job.id), prefs, context));
-    const candidates = jobs.filter(job => checks.get(job.id).status === 'detail');
-    const cached = cachedAssessments(db, candidates, [{platform,account}], prefs, currentResumeRow(db)?.id);
-    const reused = [];
-    for (const [id, assessment] of cached) {
-      if (assessment.status === 'already') checks.set(id, assessment);
-      else {
-        checks.get(id).status = 'cached';
-        reused.push({ platform,id,...assessment });
-      }
+  assertActiveAccount(db, platform, account);
+  const seen = new Set(priorRows.filter(row => row.record !== 'unrecorded').map(row => row.id));
+  const observed = new Map();
+  for (const job of batch) observed.set(job.id, { ...observed.get(job.id), ...job });
+  const ids = [...observed.keys()].filter(id => !seen.has(id));
+  const prefs = effectivePrefs(db, override);
+  if (prefs.unknownDistance === 'exclude') prefs.unknownDistance = 'review';
+  const result = writeJobs(db, batch);
+  const pipeline = ids.length ? listPipeline(db,platform,account,[],{includeUnlinked:true}) : [];
+  const checks = ids.length ? previouslyHandled(db, platform, account, ids, pipeline) : new Map();
+  const pending = ids.filter(id => !checks.has(id));
+  const jobs = pending.length ? listJobs(db, platform, override, pending) : [];
+  const context = locationContext(db);
+  for (const job of jobs) checks.set(job.id, screenListing(job, observed.get(job.id), prefs, context));
+  const candidates = jobs.filter(job => checks.get(job.id).status === 'detail');
+  const cached = cachedAssessments(db, candidates, [{platform,account}], prefs, currentResumeRow(db)?.id);
+  const reused = [];
+  for (const [id, assessment] of cached) {
+    if (assessment.status === 'already') checks.set(id, assessment);
+    else {
+      checks.get(id).status = 'cached';
+      reused.push({ platform,id,...assessment });
     }
-    const detailIds = ids.filter(id => checks.get(id).status === 'detail');
-    const receipts = result.receipts.map(receipt => {
-      const check = seen.has(receipt.id) ? { status: 'repeat', reason: '本轮已收录' } : checks.get(receipt.id);
-      seen.add(receipt.id);
-      return { ...receipt, account, check };
-    });
-    recordActivity(db,runId,'batch',platform,{receipts});
-    return { ...result, receipts, ...orderDetails(detailIds,observed,pipeline,prefs.roles), reused };
+  }
+  const detailIds = ids.filter(id => checks.get(id).status === 'detail');
+  const receipts = result.receipts.map(receipt => {
+    const check = seen.has(receipt.id) ? { status: 'repeat', reason: '本轮已收录' } : checks.get(receipt.id);
+    seen.add(receipt.id);
+    return { ...receipt, account, check };
   });
+  recordActivity(db,runId,'batch',platform,{receipts});
+  return { ...result, receipts, ...orderDetails(detailIds,observed,pipeline,prefs.roles), reused };
 }

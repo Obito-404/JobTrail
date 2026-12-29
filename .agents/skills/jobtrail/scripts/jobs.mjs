@@ -25,6 +25,7 @@ import { insights, previewSelection } from './insights.mjs';
 import { listCurrentJobs, listOpportunities } from './lifecycle.mjs';
 import { searchReport } from './search-report.mjs';
 import { saveSearchBatch } from './search-batch.mjs';
+import { startSearch, assessSearch, searchStatus, finishSearch } from './workflows/search.mjs';
 import { applyReport } from './apply-report.mjs';
 import { saveRoundReport } from './round-reports.mjs';
 import { chats, saveChat } from './chats.mjs';
@@ -33,16 +34,17 @@ import { interviewStatuses, interviewTarget, interviewTargets, readInterviews, s
 import { syncBossInterviews } from './boss-interviews.mjs';
 
 import { listDrafts, saveDraft } from './drafts.mjs';
+import { outboundStatus, saveOutbound } from './outbound.mjs';
 
 const writers = new Set([
-  'draft-save',
+  'draft-save', 'outbound-save', 'search-start', 'search-assess', 'search-finish',
   'automation-save', 'intervals-save', 'access-resume', 'interview-save', 'review-save','activity-save',
   'prefs-save', 'manual-apply-save', 'resume-save', 'grant-save', 'account-save', 'jobs-save', 'search-batch', 'reserve', 'finish', 'history-save', 'messages-save',
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
 const readers = new Set(['profile', 'automation', 'intervals','run-log', 'review-item', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
-  'summary', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'opportunities', 'prefs-preview', 'resume-versions',
-  'chats', 'drafts', 'greeting-draft', 'resume-text', 'search-report', 'apply-report', 'interviews']);
+  'summary', 'outbound', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'opportunities', 'prefs-preview', 'resume-versions',
+  'chats', 'drafts', 'greeting-draft', 'resume-text', 'search-report', 'search-status', 'apply-report', 'interviews']);
 
 function jsonInput(file) {
   const contents = readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -105,7 +107,7 @@ async function main() {
   const selected = [...new Set((values.platform ?? []).map(platformId))];
   const runId = resolveRunId(values['run-id']);
   const directory = dataDirectory((runId ? process.env.JOBTRAIL_DATA_DIR : null) ?? values['data-dir']);
-  if (runId && ['backup','restore','grant-save','account-save','prefs-save','manual-apply-save','automation-save','intervals-save','access-resume','company-save','resume-save','resume-restore','thread-save'].includes(command)) {
+  if (runId && ['backup','restore','outbound-save','grant-save','account-save','prefs-save','manual-apply-save','automation-save','intervals-save','access-resume','company-save','resume-save','resume-restore','thread-save'].includes(command)) {
     throw new Error('定时执行期间不能修改计划、账号、授权或档案');
   }
   if (command === 'doctor') {
@@ -165,6 +167,8 @@ async function main() {
     }
     switch (command) {
       case 'automation': return automationStatus(db);
+      case 'outbound': return outboundStatus(db);
+      case 'outbound-save': return saveOutbound(db,input);
       case 'intervals': return intervals(db);
       case 'intervals-save': return saveIntervals(db,input);
       case 'access-resume': {
@@ -298,7 +302,13 @@ async function main() {
       case 'grant-save': return saveGrant(db, input);
       case 'account-save': return saveActiveAccount(db, input);
       case 'jobs-save': return saveJobs(db, input);
+      case 'search-start': return startSearch(db, input,runId);
       case 'search-batch': return saveSearchBatch(db, input,runId);
+      case 'search-assess': return assessSearch(db, input,runId);
+      case 'search-status':
+        db?.exec('BEGIN');
+        return searchStatus(db, input,runId);
+      case 'search-finish': return finishSearch(db, input,runId);
       case 'opportunities': {
         if (context && (context.run.reviewId || !context.scope.tasks.includes('jobs') || !context.scope.platforms.length || input.override ||
             selected.some(id => !context.scope.platforms.includes(id)))) throw new Error('请按本轮找岗范围读取机会池');

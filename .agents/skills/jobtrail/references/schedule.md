@@ -10,7 +10,11 @@
 
 **只暂停计划**时，按[计划设置](#看板和对话共用一份计划)暂停用户指定的计划并保留配置。手动搜岗偏好、其他任务和独立授权保持原样。
 
-**完全停发**时，在管理对话中逐项处理。即使计划已暂停，也要检查其余各项。
+**暂停所有外发**时，用 `outbound-save --input -` 传 `{"paused":true}`，或在看板「今天」「自动求职」点击「暂停所有外发」。用 `outbound` 复查。该开关保留计划及授权，允许搜岗、同步和草稿。它拦截共用本机数据库的新登记和点击，不撤回已点击的操作，不影响独立于 JobTrail 的其他工具。已尝试的动作只核实原回执。
+
+仅在用户明确要求恢复外发时读取 `outbound`，用 `outbound-save` 传 `{"paused":false,"revision":"刚读到的版本"}`。恢复沿用原有授权，旧登记不能补点，排队中的批准要重新确认。看板任务不能切换总开关。
+
+**完全停发并撤销授权**时，先暂停所有外发，再在管理对话中逐项处理。即使计划已暂停，也要检查其余各项。
 
 1. 用 `automation` 检查看板计划，暂停已启用的计划。核对并停用[独立宿主任务](#既有-codex-宿主计划)中涉及求职外发的任务。
 2. 读取完整 `profile`。若 `manualApply.mode` 为 `direct`，即使有暂停原因或当前没有授权平台，也用 `manual-apply-save --input -` 传 `{"mode":"skip"}`，关闭手动搜岗直投。
@@ -29,9 +33,9 @@
 
 所有定时任务（含半自动单条确认）按[发送前核对](application.md#发送前核对)严格校验。只用 `standing`，禁止借用手动搜岗直投、传 `manual` 或 `usePlatformGreeting`，也不能改为 `selected`。猎聘「聊一聊」可能直接发信，定时任务不得点击。
 
-收到看板运行 ID 时，先读本目录的 `SKILL.md`，以下每条 `jobs.mjs` 命令都追加 `--run-id <本轮ID>`。定时执行期间不管理计划、不改授权、不切账号。读取 `schedule-plan` 与 `profile`，以返回的本轮范围和账号为准。看板勾选并启用的发送类型只在本轮生效，无需写 `grant-save`。已有更窄的投递授权继续生效。
+收到看板运行 ID 时，先读本目录的 `SKILL.md`，以下每条 `jobs.mjs` 命令都追加 `--run-id <本轮ID>`。定时执行期间不管理计划、不改授权、不切账号。读取 `schedule-plan` 与 `profile`，以返回的本轮范围和账号为准。看板勾选并启用的发送类型只在本轮生效，无需写 `grant-save`。已有更窄的账号投递范围与额度继续生效，见 `automation.applicationLimits`。独立授权不能启用本轮未授权动作。
 
-单条确认按[确认模式与首次开聊](#确认模式与首次开聊)只处理指定目标。普通轮次按下文「到时执行」操作。每完成一个平台立即保存数据。查进展用 `messages-save`、`chat-save`、`progress-save`，只对最新未处理来信回复。开启面试登记时 BOSS 优先核对个人中心的面试列表，用 `boss-interviews-save`，其他已明确约定时间并能唯一关联的用 `interview-save`。仅有意向、时间冲突或需用户确认时留在待办，绝不代为接受。找岗先按[本地机会池](search.md#本地机会池)读 `opportunities --platform <平台>`，复核未投岗位与仅开聊的会话，预留新增搜索的访问次数。新搜索用 `search-batch`、`search-report`，投递用 `apply-report`，本轮统计 ID 使用运行 ID 加平台和类型，分批更新同一轮。
+单条确认按[确认模式与首次开聊](#确认模式与首次开聊)只处理指定目标。普通轮次按下文「到时执行」操作。每完成一个平台立即保存数据。查进展用 `messages-save`、`chat-save`、`progress-save`，只对最新未处理来信回复。开启面试登记时 BOSS 优先核对个人中心的面试列表，用 `boss-interviews-save`，其他已明确约定时间并能唯一关联的用 `interview-save`。仅有意向、时间冲突或需用户确认时留在待办，绝不代为接受。找岗先按[本地机会池](search.md#本地机会池)读 `opportunities --platform <平台>`，复核未投岗位与仅开聊的会话，预留新增搜索的访问次数。每个平台按[增量搜岗](search.md#分批搜岗与本地检查)执行，续查仅限同一计划及范围。投递另用 `apply-report`，统计 ID 使用运行 ID 加平台和类型。
 
 每个平台对提示中要求的每个范围（`jobs`、`messages`、`interviews`）分别执行 `sync-save --input -`，无变化也记录。输入形如 `{"platform":"boss","account":"已核对账号","scope":"messages","checkedAt":"带时区的当前 ISO 时间","status":"complete","note":"已核对最新来信"}`。未完整核对用 `partial`，需登录用 `login`，需人工验证用 `blocked`，其他失败用 `failed`。记录后跳过该项、继续其余平台，不等待用户在线。未核实发送保留 pending，不能补发。每轮仅执行一次，不创建额外调度。
 
@@ -62,7 +66,7 @@
 
 ## 确认模式与首次开聊
 
-1. 半自动采集轮次只准备建议。用 `review-save` 传 `platform, account, kind, reason`。投递填 `kind=apply` 和 `jobId`。BOSS 首次开聊填 `greet, jobId, text`。回复或跟进填 `reply` 或 `followup`、`threadId`、原文 `text` 和已关联的 `jobId`。先用 `match-save` 保存候选匹配结果。只给未处理的最新来信准备回复。用户在「今天」确认前禁止外发。
+1. 半自动采集轮次只准备建议。用 `review-save` 传 `platform, account, kind, reason`。投递填 `kind=apply` 和 `jobId`。BOSS 首次开聊填 `greet, jobId, text`。回复或跟进填 `reply` 或 `followup`、`threadId`、原文 `text` 和已关联的 `jobId`。先保存候选匹配结果，增量搜岗已用 `search-assess` 写入的无需重写。只给未处理的最新来信准备回复。用户在「今天」确认前禁止外发。
 2. 单条确认轮次只读 `review-item` 给出的目标和原文。核实平台、账号和最新内容，按确认对象登记一次。文案、账号、目标或对方最新消息有变时跳过，写 `partial`。在任务提示要求的范围内写 `sync-save`，不启动其他搜岗、投递或群发。确认后 15 分钟内需完成登记。即使任务已领取，登记时确认过期也会停止。
 3. 只有授权中包含 `greet` 才能在 BOSS 新开聊。核对岗位、当前简历、无历史会话和「立即沟通」按钮。首次招呼按已核对项目成果拟写，在 `reserve` 使用 `kind:"contact"`、`jobId, resumeId, matchedRole, matchEvidence, text, historyEmpty:true, control:"立即沟通", authorization:"standing"`。已聊过的不发。只在确认平台动作与授权文案一致时执行。实际发送成功后用 `finish` 写 `threadId, eventAt, evidence`。仅打开窗口或回执不明确时保持 pending。首次开聊与正式投递共用每日上限。
 4. 核对和执行优先使用 [平台操作接口](architecture.md)。每轮只处理 `schedule-plan` 返回的平台，本地增量检查已处理的平台无需重复检查。

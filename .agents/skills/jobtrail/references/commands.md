@@ -7,7 +7,7 @@
 | 命令 | 用途与输入 |
 |---|---|
 | `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘、猎聘和智联招聘。登录检测范围与实际搜岗、投递范围分开。可重复传入 `--platform` 限定范围，`--local` 仅检查本机。读取 `platforms[].login` 的实际结果，按[登录状态核实](browser.md#登录状态核实)处理。 |
-| `profile [--brief] [--input file.json]` | `--brief` 返回偏好、[手动直投状态](profile.md#手动搜岗后) `manualApply`、本轮条件、住址配置标记和当前简历名称与 ID。`search` 是本轮条件摘要和缺项，可用 `--input` 临时覆盖。完整模式另含简历内容、账号和独立授权。`resumes` 返回当前一份或空列表。 |
+| `profile [--brief] [--input file.json]` | `--brief` 返回 `outbound` 外发状态、偏好、[手动直投状态](profile.md#手动搜岗后) `manualApply`、本轮条件、住址配置标记和当前简历名称与 ID。`search` 是本轮条件摘要和缺项，可用 `--input` 临时覆盖。完整模式另含简历内容、账号和独立授权。`resumes` 返回当前一份或空列表。 |
 | `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
 | `prefs-preview` | 只读试算本地岗位。返回本轮条件、修改前后数量和主要排除原因。输入格式同 `prefs-save`。 |
 | `resume-text` | 读取当前简历正文，或从当前 PDF 原件提取文字。传 `{"file":"PDF 的绝对路径"}` 可先提取新文件。结果供核对和编辑，未读出文字的页码在 `unreadablePages`。 |
@@ -28,10 +28,14 @@
 | `interview-save` | 把已确认的安排登记到唯一对应的投递。输入 `platform, account, jobId` 或会话 `threadId`，以及 `date`（YYYY-MM-DD）、`time`（HH:mm）、`evidence`，可填 `mode, place`。同场幂等，时间冲突交给用户核对。 |
 | `account-save` | 保存用户已核实的当前平台账号标识，供后续搜岗、投递、查进展和跟进复用。 |
 | `jobs-save` | 写入观察到的岗位数组。返回新增或变更的 ID，以及每条成功入库的 `receipts`（含 `wasNew`）。 |
-| `search-batch` | 分批保存搜岗列表并按账号检查此前处理记录和列表硬条件，返回原始入库回执、需要读取详情的 `detailIds`、可复用的 `reused` 和排序依据 `ranking`。 |
-| `opportunities [--platform 51job]` | 可重复指定不同平台。只读本地机会池。按当前生命周期去重，返回分组统计和候选。 |
+| `outbound`、`outbound-save` | 查询、[暂停所有外发或恢复](schedule.md#暂停计划与完全停发)。恢复须带最新外发版本，独立于计划版本。 |
+| `search-start` | 创建[增量搜索](search.md#分批搜岗与本地检查)，绑定平台、账号、偏好和当前简历，返回 `round.id` 与 `nextBatchId`。 |
+| `search-batch` | 传 `roundId,batchId,platform,account,jobs` 保存本批和进度，返回 `detailIds`、下一批编号和简要统计。无批次编号的旧调用仍返回原始回执。 |
+| `search-assess` | 在原轮次和批次提交 `matches`、`assessments` 或 `blocked`，匹配写入和进度更新一起提交。 |
+| `search-status`、`search-finish` | 前者不传输入列未完成轮次，传 `roundId` 读取断点和统计。后者以 `roundId` 结束已逐项处理的轮次并汇总。 |
+| `opportunities [--platform 51job]` | 多平台可重复指定。用 `{"phase":"assess","after":null}` 开始分批复核，后续传返回的 `nextAfter`。 |
 | `jobs [--platform 51job]` | 用 `--job <ID>` 查岗位，`--input` 可传本轮条件。`screen` 为硬条件初筛。`applicationCheck` 合并当前账号的最新有效评估，收藏列表同理。投递前按[机会池](search.md#本地机会池)核对资格和授权。 |
-| `search-report` | 汇总本轮实际观察、去重、入库、初筛和匹配结果。提供 `roundId` 和 `revision` 时保存当日统计，无 ID 时只读。输入见[本轮找岗统计](search.md#本轮找岗统计)。 |
+| `search-report` | 兼容旧的累计报告，汇总本轮实际观察、去重、入库、初筛和匹配结果。提供 `roundId` 和 `revision` 时保存当日统计，无 ID 时只读。输入见[本轮找岗统计](search.md#本轮找岗统计)。 |
 | `favorites [--platform boss]`、`favorite-save` | 查询岗位收藏或按平台和岗位 ID 设置收藏状态。 |
 | `history-save` | 合并平台确认的投递、主动开聊和发简历，可核实本地待核实投递。`receipts` 返回核实后的动作 ID。 |
 | `history [--kind apply\|contact\|resume_sent] [--platform 51job] [--account 主账号]` | 查询已确认的求职记录，按发生日期倒序排列，日期未知的排在末尾。 |
@@ -46,7 +50,7 @@
 | `draft-save`、`drafts [--platform boss] [--account 主账号] [--thread 会话ID]` | 保存或查询未发和待核实的消息。输入 `platform, account, threadId, operation, text, reason`。详见[沟通与进展](communication.md)。 |
 | `greeting-draft` | 按已存岗位、招呼偏好和本次提供的简历事实试写一句。只读，未填齐时返回缺项。 |
 | `summary`、`analytics` | 本地摘要和效果分析。汇总全部平台，无需登录。 |
-| `company-save`、`match-save` | 修改单家公司偏好、保存长期方向下的匹配依据。临时方向的判断留在 `search-report`。 |
+| `company-save`、`match-save` | 修改单家公司偏好、保存长期方向下的匹配依据。临时方向的判断只写 `assessments`。 |
 | `inbox`、`followups` | 待查看来信和可跟进会话，默认使用已确认的当前平台账号。可按平台、账号、公司、会话或岗位过滤。 |
 | `thread-save`、`sync-save` | 保存跟进开关、来信处理结果或本次平台同步范围。 |
 | `repair-plan` | 列出缺少详情、地址或平台坐标的岗位。支持 `--platform` 和 `--input` 指定 `{"limit":10}`。传 `{"reason":"schedule","limit":10}` 优先核实仍有机会的岗位作息。 |

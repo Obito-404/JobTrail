@@ -21,8 +21,9 @@ export function schedulePlan(profile, input, { dashboardRun = false } = {}) {
   const scope = { tasks: Object.keys(steps).filter(task => tasks.includes(task)), platforms, send };
   const checks = platforms.map(platform => {
     const account = profile.activeAccounts.find(item => item.platform === platform)?.account;
-    const authorized = send.filter(kind => account && profile[kind + 'Grants']?.some(
-      grant => grant.platform === platform && grant.account === account));
+    const authorized = send.filter(kind => !profile.outbound?.paused && account && (dashboardRun
+      ? kind !== 'greet' || platform === 'boss'
+      : profile[kind + 'Grants']?.some(grant => grant.platform === platform && grant.account === account)));
     return { platform, accountKnown: Boolean(account), authorized };
   });
   const prompt = [

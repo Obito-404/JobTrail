@@ -1,4 +1,5 @@
 import { readProfile } from '../profile.mjs';
+import { accountLimit } from '../application-scope.mjs';
 import { readPlan, readState, runTimeout } from './state.mjs';
 import { consumeReview, jobDecision } from '../workflows/review.mjs';
 import { inWindow } from './limits.mjs';
@@ -20,6 +21,12 @@ export function scopeFor(config, tasks, selected, approved) {
       ...(jobs && config.jobs.apply && config.jobs.greet && selected.includes('boss') ? ['greet'] : [])] };
 }
 
+export function runScope(profile, plan, run, selected) {
+  const scope = scopeFor(plan.config, run.tasks, selected, run.approvedKind);
+  if (profile.outbound.paused || (run.outboundRevision ?? null) !== profile.outbound.revision) scope.send = [];
+  return scope;
+}
+
 // A dashboard grant only exists for this run. Never add it to the user's general standing grants.
 export function runContext(db, id, now = new Date()) {
   const plan = readPlan(db);
@@ -31,17 +38,7 @@ export function runContext(db, id, now = new Date()) {
   }
   const profile = readProfile(db);
   const selected = eligiblePlatforms(profile, plan, run.delegated ?? run.selected);
-  const scope = scopeFor(plan.config, run.tasks, selected, run.approvedKind);
-  for (const platform of selected) {
-    const account = plan.accounts[platform];
-    for (const kind of scope.send) {
-      if (kind === 'greet' && platform !== 'boss') continue;
-      const grants = profile[kind + 'Grants'] ??= [];
-      if (!grants.some(g => g.platform === platform && g.account === account)) {
-        grants.push({ platform, account, ...(kind === 'apply' || kind === 'greet' ? { maxPerDay: plan.config.jobs.limit, scope: profile.preferences } : {}) });
-      }
-    }
-  }
+  const scope = runScope(profile, plan, run, selected);
   return { run, profile, scope, plan };
 }
 
@@ -57,9 +54,9 @@ export function authorizeRun(db, id, action, day, input, dispatchId) {
     if (kind === 'greet' && action.platform !== 'boss') throw new Error('仅支持 BOSS 直聘主动开聊');
     const used = db.prepare("SELECT count(*) AS n FROM actions WHERE kind IN ('apply','contact') AND status<>'failed' AND local_day=? AND id<>? AND json_extract(body,'$.automationRunId') IS NOT NULL").get(day, dispatchId ?? 0);
     if (used.n >= plan.config.jobs.limit) throw new Error('已达到自动求职每日投递上限');
+    const limit=accountLimit(profile,action.platform,action.account);
+    return limit ? {scope:limit.scope,maxPerDay:limit.maxPerDay}
+      : {scope:profile.preferences,maxPerDay:plan.config.jobs.limit};
   }
-  if (kind === 'greet' && profile.applyGrants.some(g => g.platform==='boss' && g.account===action.account)) {
-    return profile.applyGrants.find(g => g.platform === 'boss' && g.account === action.account);
-  }
-  return profile[kind + 'Grants'].find(g => g.platform === action.platform && g.account === action.account);
+  return {platform:action.platform,account:action.account};
 }

@@ -1,9 +1,14 @@
 import { writeDraft } from '../drafts.mjs';
 import { randomUUID } from 'node:crypto';
-import { choice, requiredString, saveSetting, setting, transaction } from '../core.mjs';
+import { choice, now, requiredString, saveSetting, setting, transaction } from '../core.mjs';
+import { accountLimit, checkApplicationScope } from '../application-scope.mjs';
+import { locationContext } from '../locations.mjs';
 import { readProfile } from '../profile.mjs';
-import { listJobs } from '../listings.mjs';
+import { checkOutbound } from '../outbound.mjs';
+import { currentApplicationCheck, listJobs } from '../listings.mjs';
+import { latestSearchObservation } from '../round-reports.mjs';
 import { listPipeline } from '../progress.mjs';
+import { pendingForJob } from '../history.mjs';
 import { canApplyAfterChat } from '../lifecycle.mjs';
 import { readPlan, readState } from '../scheduler/state.mjs';
 import { recordActivity } from '../scheduler/activity.mjs';
@@ -31,13 +36,21 @@ function target(db,plan,item) {
   let operation = '';
   if (isJob) {
     const afterChat = kind==='apply' && rows.length===1 && canApplyAfterChat(rows[0],item.unsentEvidence);
-    if (!job?.applicationCheck.allowed || !job.match || job.matchStale || !resumeId ||
+    const check = job && currentApplicationCheck(job,latestSearchObservation(db,job,account),
+      profile.preferences,resumeId,{verifiedUnsent:afterChat});
+    if (check?.already || check?.decision.reviewCategories.includes('投递状态') || pendingForJob(db,platform,account,jobId)) {
+      throw new Error('已有处理记录或投递状态待核实，请重新核对发送记录');
+    }
+    if (!check?.ready || !resumeId || rows.some(r=>r.pendingApplication || r.pendingMessage || r.ambiguousThread) ||
         (kind==='greet' && platform!=='boss') || (item.unsentEvidence && !afterChat) ||
         (!afterChat && rows.some(r=>r.applied || r.resumeSent || r.contacted || r.hasConversation || r.stage || r.interview))) {
       throw new Error('岗位不再适合投递，请重新核对');
     }
+    const limit=accountLimit(profile,platform,account);
+    if (limit) checkApplicationScope(db,limit,job,check.model,profile.preferences,locationContext(db),{
+      account,day:now().localDay
+    });
     if (afterChat) {
-      if (!['medium','high'].includes(job.match.level)) throw new Error('先核实已开聊岗位与简历匹配');
       operation = JSON.stringify([rows[0].threadId,rows[0].latestMessageId,rows[0].stage]);
     }
   } else {
@@ -91,6 +104,7 @@ export function decideReview(db, input) {
     const item=items.find(r=>r.id===input.id && !r.approved && !r.dismissed);
     if (!item || input.revision!==plan.revision) throw new Error('待办已变化，请刷新');
     if (choice(input.decision,['approve','dismiss'],'决定')==='approve') {
+      checkOutbound(db);
       validateReview(db,plan,item);
       item.approved = true;
       item.expires = new Date(Date.now()+15*60_000).toISOString();

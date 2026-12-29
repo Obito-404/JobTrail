@@ -31,7 +31,7 @@ export async function compareApplications(page,db,{platform,account,runId}) {
 }
 
 // For an already opened, account-verified results page. Reads never invoke a send.
-export async function collectCandidates(page, db, {platform,account,roundId,runId,override,selectionLimit}) {
+export async function collectCandidates(page, db, {platform,account,roundId,batchId,checkpoint,runId,override,selectionLimit}) {
   const {profile}=checkAccount(db,runId,platform,account);
   const site=adapter(platform);
   const label=profile.activeAccounts.find(a=>a.platform===platform && a.account===account)?.label;
@@ -55,7 +55,8 @@ export async function collectCandidates(page, db, {platform,account,roundId,runI
     if (barrier) stopAccess(db,runId,platform,barrier);
   }
   checkAccount(db,runId,platform,account);
-  const batch = saveSearchBatch(db,{platform,account,roundId,jobs,override},runId);
+  const batch = saveSearchBatch(db,{platform,account,roundId,batchId,checkpoint,jobs,override,missingId:unrecognized},runId);
+  if (batchId!=null) return { ...batch,unrecognized,warning };
   return { ...batch, unrecognized, warning, observed:[...jobs.map(job=>job.id),...Array(unrecognized).fill(null)] };
 }
 

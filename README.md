@@ -154,7 +154,8 @@ flowchart TD
 | 自定义 | 分别勾选允许自动发送的操作 |
 
 - 后台使用本机 Codex CLI 当前账号的额度。可以关闭看板，电脑需保持唤醒。未开启登录恢复时，重启后打开一次看板。
-- 暂停计划只影响这份计划。要[完全停发](.agents/skills/jobtrail/references/schedule.md#暂停计划与完全停发)，还需关闭手动搜岗直投、停用其他求职外发任务并撤销单独授予的代投、回复和跟进权限。
+- 暂停计划只影响这份计划。在「今天」或「自动求职」点击「暂停所有外发」可拦截本机 JobTrail 的投递、开聊、简历发送、回复和跟进。搜岗、同步和草稿继续可用。恢复后按原授权执行，之前排队的批准需重新确认。若要撤销全部授权，见[完全停发](.agents/skills/jobtrail/references/schedule.md#暂停计划与完全停发)。
+- [增量搜岗](.agents/skills/jobtrail/references/search.md#分批搜岗与本地检查)会逐批保存结果。中断后可以说「继续上次搜岗」。助手会先核对账号、偏好、简历与任务范围，再继续处理未完成的岗位。
 - 在「今天 → 查看日志与计划」查看结果。登录失效、验证码或限流会暂停对应平台，处理后再恢复。
 
 [定时任务设置](.agents/skills/jobtrail/references/schedule.md) · [操作间隔与每日上限](.agents/skills/jobtrail/references/schedule.md#访问保护)

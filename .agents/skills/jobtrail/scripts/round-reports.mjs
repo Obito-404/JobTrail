@@ -33,6 +33,54 @@ function bindAccounts(db, kind, data, input) {
   }
 }
 
+// Used by both cumulative reports and incremental batches, inside their
+// respective transactions. A rejected report must roll back the match too.
+export function writeSearchResults(db, input, runId) {
+  if (input.matches != null) {
+    if (!Array.isArray(input.matches) || input.override && Object.keys(input.override).length) {
+      throw new Error('本轮临时条件只写 assessments，长期匹配使用 matches 数组');
+    }
+    const assessments = [...(input.assessments ?? [])];
+    const seen = new Set(assessments.map(a=>JSON.stringify([a.platform,a.id])));
+    for (const match of input.matches) {
+      const {platform,id,level,reason,reviewCategories} = match;
+      const key = JSON.stringify([platform,id]);
+      if (seen.has(key) || !input.observed?.[platform]?.includes(id) ||
+          !input.receipts?.some(r=>r.platform===platform && r.id===id && r.check?.status==='detail')) {
+        throw new Error('匹配须对应本轮需核对的唯一候选及其入库回执');
+      }
+      seen.add(key);
+      const status = level==='low' ? 'excluded' : level==='review' ? 'review' : 'matched';
+      assessments.push({platform,id,status,reason,reviewCategories});
+    }
+    writeMatches(db,input.matches,runId);
+    input = {...input,assessments};
+  }
+  return searchGroups(db,input);
+}
+
+function requireCumulative(previous, groups) {
+  for (const prior of JSON.parse(previous.body)) {
+    const group = groups.find(g=>g.platform===prior.platform);
+    const rows = new Map(group?.rows.map(row=>[row.id,row]));
+    if (prior.account && group && prior.account !== group.account) throw new Error('搜岗账号已变化，请另起一轮');
+    if (!group || group.found < prior.found || prior.rows.some(row=>!rows.has(row.id) ||
+        (row.record !== 'unrecorded' && rows.get(row.id).record === 'unrecorded'))) {
+      throw new Error('累计报告遗漏此前搜到的岗位或回执，请补齐。新搜索可用 search-start 分批保存');
+    }
+    // Old clients send only this batch's matches alongside cumulative IDs.
+    // Never turn a saved judgment into an unassessed row just by omission.
+    for (const old of prior.rows) {
+      const row=rows.get(old.id);
+      if (old.record==='added') row.record='added';
+      if (!row.matchAssessment && row.assessment.status==='unassessed' &&
+          (old.matchAssessment || old.assessment.status==='already')) {
+        Object.assign(row,old,{observedAt:old.observedAt ?? previous.updated_at});
+      }
+    }
+  }
+}
+
 // A round is a replaceable snapshot of the same search or application batch.
 // Retries of an older revision must leave the newer snapshot and its day intact.
 export function saveRoundReport(db, kind, input, runId) {
@@ -45,28 +93,12 @@ export function saveRoundReport(db, kind, input, runId) {
     const previous = db.prepare('SELECT * FROM round_reports WHERE kind = ? AND round_id = ?').get(kind, id);
     let row = previous;
     if (!previous || revision > previous.revision) {
-      if (kind === 'search' && input.matches != null) {
-        if (!Array.isArray(input.matches) || input.override && Object.keys(input.override).length) {
-          throw new Error('本轮临时条件只写 assessments，长期匹配使用 matches 数组');
-        }
-        const assessments = [...(input.assessments ?? [])];
-        const seen = new Set(assessments.map(a=>JSON.stringify([a.platform,a.id])));
-        for (const match of input.matches) {
-          const {platform,id,level,reason,reviewCategories} = match;
-          const key = JSON.stringify([platform,id]);
-          if (seen.has(key) || !input.observed?.[platform]?.includes(id) ||
-              !input.receipts?.some(r=>r.platform===platform && r.id===id && r.check?.status==='detail')) {
-            throw new Error('匹配须对应本轮需核对的唯一候选及其入库回执');
-          }
-          seen.add(key);
-          const status = level==='low' ? 'excluded' : level==='review' ? 'review' : 'matched';
-          assessments.push({platform,id,status,reason,reviewCategories});
-        }
-        writeMatches(db,input.matches,runId);
-        input = {...input,assessments};
+      if (kind==='search' && previous && db.prepare('SELECT 1 FROM search_sessions WHERE round_id=?').get(id)) {
+        throw new Error('增量搜岗请用 search-batch 和 search-assess，不能覆盖整轮报告');
       }
-      const data = kind === 'search' ? searchGroups(db, input) : normalizeTargets(input);
+      const data = kind === 'search' ? writeSearchResults(db, input, runId) : normalizeTargets(input);
       bindAccounts(db, kind, data, input);
+      if (kind==='search' && previous) requireCumulative(previous,data);
       const time = now();
       row = { kind, round_id: id, local_day: previous?.local_day ?? time.localDay,
         revision, updated_at: time.iso, body: JSON.stringify(data) };
@@ -95,7 +127,9 @@ function mergeSearch(groups, incoming, observedAt) {
       else if (record === 'unrecorded' && previous) record = previous.record;
       // A later search can skip a job successfully handled earlier that day.
       // Retain the actual match which led to that day's application.
-      const result = row.assessment.status === 'already' && previous?.assessment.status === 'matched' ? previous : { ...row, observedAt };
+      const current = { observedAt, ...row };
+      const [older,newer] = previous?.observedAt > current.observedAt ? [current,previous] : [previous,current];
+      const result = newer.assessment.status === 'already' && older?.assessment.status === 'matched' ? older : newer;
       combined.rows.set(row.id, { ...result, record });
     }
     groups.set(group.platform, combined);
@@ -120,12 +154,9 @@ function attemptedJob({body, status}) {
   return ['contact', 'resume_sent'].includes(body.kind) ? body.jobId : null;
 }
 
-function dailyApplications(db, targets, day, rounds, history, actions, pipeline) {
-  const groups = new Map(applicationGroups(db, targets).map(group => [group.platform, {
-    platform: group.platform, name: group.name, planned: group.rows.length, planRecorded: true,
-    rows: new Map(group.rows.map(row => [jobIdentity(row.id), row])),
-  }]));
-
+// Build this index once for the requested account scope. A thread can be
+// linked on a different day from the event being counted.
+function indexApplications(history, actions, pipeline) {
   const jobsByThread = new Map();
   for (const row of [...history, ...pipeline]) {
     if (!row.jobId || !row.threadId) continue;
@@ -134,6 +165,23 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
     jobs.add(row.jobId);
     jobsByThread.set(key, jobs);
   }
+  const days = new Map();
+  function add(day, type, row) {
+    if (!day) return;
+    if (!days.has(day)) days.set(day,{history:[],actions:[]});
+    days.get(day)[type].push(row);
+  }
+  for (const event of history) add(actionDay(event.eventDate,event.eventAt),'history',event);
+  for (const row of actions) if (attemptedJob(row)) add(actionDay(null,row.created_at),'actions',row);
+  return {jobsByThread,days};
+}
+
+function dailyApplications(db, targets, day, rounds, {jobsByThread,days}) {
+  const {history=[],actions=[]}=days.get(day) ?? {};
+  const groups = new Map(applicationGroups(db, targets).map(group => [group.platform, {
+    platform: group.platform, name: group.name, planned: group.rows.length, planRecorded: true,
+    rows: new Map(group.rows.map(row => [jobIdentity(row.id), row])),
+  }]));
 
   function merge(platform, identity, id, status, detail = {}) {
     if (!Object.hasOwn(platforms, platform)) return;
@@ -153,7 +201,7 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
   // confirmed actual day establishes an additional completed application.
   const historyStatuses = { apply: 'applied', resume_sent: 'resumeSent', contact: 'contactOnly' };
   for (const event of history) {
-    if (actionDay(event.eventDate, event.eventAt) !== day || !Object.hasOwn(historyStatuses, event.kind)) continue;
+    if (!Object.hasOwn(historyStatuses, event.kind)) continue;
     const jobs = jobsByThread.get(threadIdentity(event));
     const id = event.jobId ?? (jobs?.size === 1 ? [...jobs][0] : null);
     if (!id && !event.threadId) continue;
@@ -167,7 +215,6 @@ function dailyApplications(db, targets, day, rounds, history, actions, pipeline)
   // has a temporary target until verification, so always use its stored job ID.
   for (const row of actions) {
     const id = attemptedJob(row);
-    if (!id || actionDay(null, row.created_at) !== day) continue;
     merge(row.body.platform, jobIdentity(id), id, row.status, { reason: row.evidence });
   }
 
@@ -225,10 +272,14 @@ export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources
   const reports = hasReports(db) ? db.prepare(`
     SELECT kind, body, updated_at FROM round_reports WHERE local_day = ? ORDER BY updated_at, rowid
   `).all(day) : [];
-  const { search, targets, searchRounds, applyRounds } = mergeReports(reports, currentJobs(db, sources));
+  const merged = mergeReports(reports, currentJobs(db, sources));
+  const index = indexApplications(sources.history ?? listHistory(db, null, null, []),
+    sources.actions ?? listActions(db, null, null, []), sources.pipeline ?? []);
+  return summarizeDay(day,reports,merged,dailyApplications(db,merged.targets,day,merged.applyRounds,index));
+}
+
+function summarizeDay(day,reports,{search,searchRounds,applyRounds},{rows,...applied}) {
   const found = summarizeSearch(search);
-  const { rows, ...applied } = dailyApplications(db, targets, day, applyRounds,
-    sources.history ?? listHistory(db, null, null, []), sources.actions ?? listActions(db, null, null, []), sources.pipeline ?? []);
   return {
     day, searchRounds, applyRounds, updatedAt: reports.at(-1)?.updated_at ?? null,
     search: { total: searchCounts(found.total), platforms: found.platforms.map(searchCounts) },
@@ -238,10 +289,14 @@ export function dailyRoundReport(db, day = chinaDate.format(new Date()), sources
 
 // Preserve each day's observations, with the obsolete salary judgment corrected
 // in the displayed report using the stored salary range and current preference.
-export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory = false) {
+export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory = false, summaryDay) {
   const reports = hasReports(db) ? db.prepare(`
     SELECT rowid, kind, body, local_day, updated_at FROM round_reports ORDER BY local_day, updated_at, rowid
   `).all() : [];
+  return groupedDetails(db,sources,accounts,includeHistory,summaryDay,reports);
+}
+
+function groupedDetails(db,sources,accounts,includeHistory,summaryDay,reports) {
   const active = new Map(accounts.map(a => [a.platform,a.account]));
   const allActions = sources.actions ?? listActions(db, null, null, []);
   let owners;
@@ -270,15 +325,10 @@ export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory 
     rows.push(report);
     days.set(report.local_day, rows);
   }
-  for (const event of history) {
-    const date = actionDay(event.eventDate, event.eventAt);
-    if (date && !days.has(date)) days.set(date, []);
-  }
-  for (const action of actions) {
-    if (!attemptedJob(action)) continue;
-    const date = actionDay(null, action.created_at);
-    if (date && !days.has(date)) days.set(date, []);
-  }
+  const index = indexApplications(history,actions,pipeline);
+  for (const date of index.days.keys()) if (!days.has(date)) days.set(date,[]);
+  if (summaryDay && !days.has(summaryDay)) days.set(summaryDay,[]);
+  let dailyReport;
   const search = [];
   const apply = [];
   const latestSearch = new Map();
@@ -287,10 +337,12 @@ export function dailyJobDetails(db, sources = {}, accounts = [], includeHistory 
     for (const group of merged.search) {
       for (const row of group.rows) search.push({ date, platform: group.platform, ...row });
     }
-    const result = dailyApplications(db, merged.targets, date, merged.applyRounds, history, actions, pipeline);
+    const result = dailyApplications(db, merged.targets, date, merged.applyRounds, index);
+    if (date===summaryDay) dailyReport=summarizeDay(date,rows,merged,result);
     for (const row of result.rows) apply.push({ date, ...row });
   }
   // Only a mixed-account dashboard needs both views.
-  if (includeHistory && mixed) return { search, apply, current:dailyJobDetails(db,sources,accounts) };
-  return { search, apply, latestSearch };
+  if (includeHistory && mixed) return { search, apply, dailyReport,
+    current:groupedDetails(db,sources,accounts,false,undefined,reports) };
+  return { search, apply, latestSearch, dailyReport };
 }

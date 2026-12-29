@@ -1,5 +1,13 @@
 import { chinaDate, historyKinds, webUrl } from './core.mjs';
 
+// A reservation can predate both a receipt and the first conversation.
+export function pendingForJob(db,platform,account,jobId,excludeId) {
+  return db.prepare(`SELECT id,status,evidence FROM actions
+    WHERE platform=? AND account=? AND status='pending' AND id<>?
+    AND ((kind='apply' AND target=?) OR json_extract(body,'$.jobId')=?) ORDER BY id DESC LIMIT 1`)
+    .get(platform,account,excludeId ?? 0,jobId,jobId);
+}
+
 export function listActions(db, platform, account, jobIds) {
   const ids = JSON.stringify(jobIds);
   return db?.prepare(`

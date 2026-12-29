@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { normalizeGreeting } from './greetings.mjs';
+import { outboundStatus } from './outbound.mjs';
 import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, employerKey, formatCompanySize, nonnegativeInteger, platformId, requiredString, requiredWebUrl, saveSetting, setting, stringList, timestamp, transaction } from './core.mjs';
 import { platforms } from './platforms.mjs';
 import { legacyWeekendMode, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
@@ -120,6 +121,7 @@ export function readProfile(db, override, { brief = false } = {}) {
   const preferences = effectivePrefs(db);
   const summary = {
     preferences,
+    outbound: outboundStatus(db),
     manualApply: manualApplyStatus(db, preferences),
     search: describeSearch(override ? effectivePrefs(db, override) : preferences),
     homeConfigured: Boolean(setting(db, 'dashboardHome', null)),

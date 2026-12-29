@@ -55,8 +55,8 @@
 
 `allowReviewCategories` 记录允许待核实的条件，例如 `{"allowReviewCategories":["作息","公司条件"]}`。可选作息、公司条件、学历、薪资、地点与距离、岗位匹配、其他。空列表表示全部先核实。缺项全部获准时 `reviewAllowed` 为真，仍保留待核实状态和原因。公司人数与必选范围仅部分重叠时，`reviewAllowed` 始终为假。投递状态不明始终先查回执。
 
-- 初筛看 `search-batch` 的 `check` 和 `jobs` 的 `screen.applicationAllowed`。`applicationCheck` 还结合已存简历匹配。`prefs-preview` 的 `reviewAllowed` 和 `reviewAllowedUntracked` 是允许缺项的数量和其中未跟踪的数量。
-- 本轮 `search-report` 用 `reviewAllowed` 和各平台 `reviewAllowedIds` 汇报允许缺项的岗位。「全部岗位 → 待核实」可按「允许投递」「仍需核实」筛选。
+- 初筛看 `search-batch` 的 `detailIds` 和 `jobs` 的 `screen.applicationAllowed`。`applicationCheck` 还结合已存简历匹配。`prefs-preview` 的 `reviewAllowed` 和 `reviewAllowedUntracked` 是允许缺项的数量和其中未跟踪的数量。
+- 本轮 `search-status` 或 `search-finish` 用 `reviewAllowed` 和各平台 `reviewAllowedIds` 汇报允许缺项的岗位。「全部岗位 → 待核实」可按「允许投递」「仍需核实」筛选。
 - [机会池](search.md#本地机会池)和 `reserve` 按当前条件、已存匹配和最新有效评估核对缺项。登记时用 `acceptedReviewCategories` 记录获准类别。旧持续代投授权未记录允许类别时沿用当前偏好，已授权范围仍须一并满足。
 
 简历示例为 `{"label":"AI 应用实施 v1","content":"项目经历\n负责内部知识库的 Linux 部署与上线试用。","facts":["负责内部知识库的 Linux 部署"]}`。`content` 保存用户确认的简历正文，`facts` 保存用于匹配和写文案的已确认事实。上传文件时可同时传 `file`，原件会归档到 `resumes/`。确认正文后再保存。PDF 和在线简历都写入可编辑的正文，名称按求职方向或版本填写。联系方式保留于原件或平台资料，登录凭据留在浏览器。

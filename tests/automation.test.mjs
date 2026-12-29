@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import {
   openStore, readProfile, saveActiveAccount, savePreferences, saveResume, saveJobs, saveMatches, saveMessages,
   reserveAction, finishAction, listHistory, listPipeline, syncHistory, saveJobProgress, saveGrant, saveCompany,
+  validateDispatch, listActions,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { automationStatus, claimRun, finishRun, runContext, saveAutomation } from '../.agents/skills/jobtrail/scripts/automation.mjs';
 import { workerStatus } from '../.agents/skills/jobtrail/scripts/scheduler/launcher.mjs';
@@ -16,6 +17,7 @@ import { startWorker } from '../.agents/skills/jobtrail/scripts/scheduler/worker
 import { runDue } from '../.agents/skills/jobtrail/scripts/scheduler/runner.mjs';
 import { recordSync } from '../.agents/skills/jobtrail/scripts/repair.mjs';
 import { saveSearchBatch } from '../.agents/skills/jobtrail/scripts/search-batch.mjs';
+import { startSearch, searchStatus, finishSearch } from '../.agents/skills/jobtrail/scripts/workflows/search.mjs';
 import { searchReport } from '../.agents/skills/jobtrail/scripts/search-report.mjs';
 import { dailyRoundReport, saveRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
 import { listOpportunities } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
@@ -39,6 +41,8 @@ import { syncBossInterviews } from '../.agents/skills/jobtrail/scripts/boss-inte
 import { readInterviews } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
 import { readActivity, reportStep, recordActivity } from '../.agents/skills/jobtrail/scripts/scheduler/activity.mjs';
 import { createDashboardServer } from '../dashboard/serve.mjs';
+import { automationRequest } from '../dashboard/automation-service.mjs';
+import { outboundStatus, saveOutbound } from '../.agents/skills/jobtrail/scripts/outbound.mjs';
 
 const account={platform:'boss',account:'demo'};
 const listing={platform:'boss',id:'job',company:'测试企业',title:'工程师',location:'上海',monthlyMinCny:12000,description:'负责工程项目'};
@@ -259,6 +263,71 @@ test('半自动和全自动均拦截低起薪和人数跨界的高匹配岗位',
   }
 });
 
+function jobRun(t,mode='custom') {
+  const {db,cv,config,now,start}=fixture(t);
+  config.mode=mode;
+  Object.assign(config.jobs,{enabled:true,apply:mode==='custom',greet:mode==='custom',limit:20});
+  config.progress.enabled=false;
+  const {revision}=start();
+  const {id}=claimRun(db,now);
+  const input={...account,kind:'apply',jobId:'job',reason:'项目匹配',authorization:'standing',
+    resumeId:cv.id,onlineResumeVersion:'v1',matchedRole:'工程师',matchEvidence:'项目经验'};
+  return {db,id,input,revision,now};
+}
+
+function reportHistory(db,status) {
+  saveRoundReport(db,'search',{roundId:'history',observed:{boss:['job']},receipts:[{...account,id:'job',wasNew:false}],
+    assessments:[{platform:'boss',id:'job',status,reason:'先核实原记录',reviewCategories:['投递状态']}]});
+}
+
+test('最新搜索记录在机会池、半自动候选、确认和投递登记中一致',t=>{
+  for(const status of ['already','review']){
+    const {db,id,input,revision}=jobRun(t,'review');
+    const item=saveReview(db,input,id);
+    reportHistory(db,status);
+    assert.equal(listOpportunities(db,[]).rows[0].phase,'verify');
+    assert.throws(()=>saveReview(db,input,id),/重新核对/);
+    assert.throws(()=>decideReview(db,{revision,id:item.id,decision:'approve'}),/重新核对/);
+    const other=jobRun(t);
+    reportHistory(other.db,status);
+    assert.throws(()=>reserveAction(other.db,other.input,other.id),/已处理|投递状态/);
+    assert.throws(()=>reserveAction(other.db,{...other.input,authorization:'selected'}),/已处理|投递状态/);
+  }
+});
+
+test('没有会话的待核实登记也会阻止半自动批准',t=>{
+  const {db,id,input,revision}=jobRun(t,'review');
+  const item=saveReview(db,input,id);
+  assert.ok(reserveAction(db,{...input,authorization:'selected'}).proceed);
+  assert.throws(()=>decideReview(db,{revision,id:item.id,decision:'approve'}),/投递状态待核实/);
+});
+
+test('登记后新增的已处理依据会阻止点击前校验',t=>{
+  const {db,id,input}=jobRun(t);
+  const action=reserveAction(db,input,id);
+  reportHistory(db,'already');
+  const [{body}]=listActions(db,'boss','demo',[]);
+  assert.throws(()=>transaction(db,()=>validateDispatch(db,action.id,body,id)),/已处理/);
+});
+
+test('看板单独授权投递和开聊，同时明确显示和执行同账号更窄的限制',t=>{
+  for(const kind of ['apply','contact']){
+    const {db,id,input}=jobRun(t);
+    saveGrant(db,{...account,enabled:true,scope:{locations:['北京']},maxPerDay:3});
+    assert.throws(()=>reserveAction(db,input),/已授权范围/);
+    const request=kind==='apply'?input:{...input,kind,control:'立即沟通',historyEmpty:true,text:'做过相关项目'};
+    assert.match(automationStatus(db).applicationLimits[0].summary,/北京.*3 次/);
+    assert.throws(()=>reserveAction(db,request,id),/账号投递限制.*北京.*工作地点不符/);
+    assert.deepEqual(readProfile(db).applyGrants[0].scope.locations,['北京']);
+    saveGrant(db,{...account,enabled:false});
+    assert.ok(reserveAction(db,request,id).proceed);
+    assert.deepEqual(readProfile(db).applyGrants,[]);
+  }
+  const {db,input,id}=jobRun(t,'review');
+  saveGrant(db,{...account,enabled:true,scope:{locations:['北京']}});
+  assert.throws(()=>saveReview(db,input,id),/账号投递限制.*北京/);
+});
+
 test('已开聊岗位补投须核对未发送依据，半自动确认后会话变化须重新检查', t=>{
   for(const changed of [false,true]){
     const {db,cv,config,now,start}=fixture(t);
@@ -430,8 +499,48 @@ test('BOSS 会话附件仅限指定来信和当前原件，两次点击各一次
   }
 });
 
+test('暂停所有外发保留计划和账号授权，恢复不重启上轮外发',t=>{
+  const {db,id,input,revision}=jobRun(t);
+  saveGrant(db,{...account,enabled:true});
+  const state=saveOutbound(db,{paused:true});
+  assert.deepEqual(readProfile(db,{}, {brief:true}).outbound,state);
+  assert.deepEqual(runContext(db,id).scope.send,[]);
+  assert.throws(()=>reserveAction(db,input,id),/暂停/);
+  assert.throws(()=>reserveAction(db,input),/暂停/);
+  assert.throws(()=>reserveAction(db,{...input,authorization:'selected'}),/暂停/);
+  assert.equal(automationStatus(db).revision,revision);
+  assert.ok(automationStatus(db).config.enabled);
+  assert.equal(readProfile(db).applyGrants.length,1);
+  assert.ok(saveSearchBatch(db,{...account,jobs:[listing]}).receipts.length);
+  assert.throws(()=>saveOutbound(db,{paused:false,revision:null}),/变化/);
+  saveOutbound(db,{...state,paused:false});
+  assert.deepEqual(runContext(db,id).scope.send,[]);
+  assert.throws(()=>reserveAction(db,input,id),/授权/);
+  assert.ok(reserveAction(db,input).proceed);
+});
+
+test('从看板暂停外发撤回排队批准，恢复后要重新确认，不能夹带计划修改',t=>{
+  const {db,dir,config,now,start}=fixture(t);
+  config.mode='review';
+  const {revision}=start();
+  saveMessages(db,[message]);
+  const {id}=claimRun(db,now);
+  const item=saveReview(db,{...account,kind:'reply',threadId:'thread',jobId:'job',text:'原文',reason:'项目介绍'},id);
+  complete(db,id,now);
+  finishRun(db,id,null,now);
+  decideReview(db,{id:item.id,revision,decision:'approve'});
+  assert.throws(()=>automationRequest(dir,{setOutbound:{paused:true},pause:true}),/单独/);
+  const info=automationRequest(dir,{setOutbound:{paused:true}});
+  assert.equal(info.approved,0);
+  assert.notEqual(info.reviews[0].id,item.id);
+  assert.throws(()=>decideReview(db,{id:info.reviews[0].id,revision,decision:'approve'}),/暂停/);
+  automationRequest(dir,{setOutbound:{...info.outbound,paused:false}});
+  assert.equal(claimRun(db,new Date()),null);
+  assert.throws(()=>decideReview(db,{id:item.id,revision,decision:'approve'}),/待办已变化/);
+});
+
 test('登记后撤销授权、暂停、标记已处理、屏蔽公司均使待发回复失效', async t => {
-  for (const change of ['revoke','stop','handled','blocked','none']) {
+  for (const change of ['revoke','stop','handled','blocked','pause','resume','none']) {
     const {db} = fixture(t);
     const grant = {...account,kind:'reply',enabled:true};
     saveGrant(db,grant);
@@ -442,6 +551,8 @@ test('登记后撤销授权、暂停、标记已处理、屏蔽公司均使待�
     if (change === 'stop') saveThreadSettings(db,{...account,threadId:'thread',stopped:true});
     if (change === 'handled') saveThreadSettings(db,{...account,threadId:'thread',handledId:'q'});
     if (change === 'blocked') saveCompany(db,{name:listing.company,mode:'blocked'});
+    if (change==='pause' || change==='resume') saveOutbound(db,{paused:true});
+    if (change==='resume') saveOutbound(db,{...outboundStatus(db),paused:false});
     const page = dispatchPage({href:'https://www.zhipin.com/web/geek/chat',text:request.text},message);
     const click = () => clickReserved(page,db,{id,label:'发送'});
     if (change === 'none') {
@@ -534,6 +645,24 @@ test('手动搜索和投递使用本轮覆盖，自动轮次拒绝临时放宽',
   assert.deepEqual(batch.detailIds,['second']);
   assert.deepEqual(readProfile(db).preferences.locations,['上海']);
   assert.throws(()=>saveSearchBatch(db,{...account,override,jobs:[]},'run'),/已保存的偏好/);
+});
+
+test('受控采集直接提交增量列表，任务与看板运行范围绑定',async t=>{
+  const {db,id}=jobRun(t);
+  assert.throws(()=>startSearch(db,{override:{}},id),/偏好/);
+  assert.throws(()=>startSearch(db,{platforms:['51job']},id),/范围/);
+  const start=startSearch(db,{},id);
+  const opts={...account,roundId:start.round.id,batchId:start.nextBatchId,runId:id};
+  const cards={evaluate:async fn=>fn.name==='readBarrier' ? null : [{...listing,url:'https://www.zhipin.com/job_detail/job.html'},{}]};
+  const result=await collectCandidates(cards,db,opts);
+  assert.equal(result.total.found,2);
+  assert.equal(result.total.missingId,1);
+  assert.equal(result.total.final.matched,1);
+  assert.equal(result.remaining,0);
+  assert.equal(searchStatus(db,{},id).open.length,1);
+  assert.equal(searchStatus(db,{}).open.length,0);
+  assert.throws(()=>finishSearch(db,opts),/范围/);
+  assert.ok(finishSearch(db,opts,id).finished);
 });
 
 test('临时方向的匹配只在相应方向、简历和岗位仍一致时生效', t=>{

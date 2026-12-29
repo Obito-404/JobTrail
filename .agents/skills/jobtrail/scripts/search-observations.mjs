@@ -30,12 +30,13 @@ export function collectLatestSearch(latest, jobs, groups, report) {
       const job = jobs.get(key);
       if (!job) continue;
       const previous = latest.get(key);
-      if (!previous || report.updated_at > previous.observedAt ||
-          (report.updated_at === previous.observedAt && report.rowid > previous.rowid)) {
+      const observedAt = row.observedAt ?? report.updated_at;
+      if (!previous || observedAt > previous.observedAt ||
+          (observedAt === previous.observedAt && report.rowid > previous.rowid)) {
         // A list-only update has no new judgment and cannot clear an earlier warning.
         const corrected = correctSalaryOutcome(row, job);
         if (corrected.assessment.status !== 'already' && !observationAssessment(corrected)) continue;
-        latest.set(key, { ...corrected, observedAt:report.updated_at, rowid:report.rowid });
+        latest.set(key, { ...corrected, observedAt, rowid:report.rowid });
       }
     }
   }
@@ -53,7 +54,8 @@ export function latestSearchObservations(db, jobs, accounts) {
   for (const report of reports.iterate()) {
     const groups = JSON.parse(report.body).filter(g => !g.account || !active.has(g.platform) || active.get(g.platform) === g.account);
     collectLatestSearch(latest, selected, groups, report);
-    if (latest.size === selected.size) break;
+    // A later batch in the same round need not have touched this job.
+    if (latest.size === selected.size && [...latest.values()].every(row=>row.observedAt >= report.updated_at)) break;
   }
   return latest;
 }

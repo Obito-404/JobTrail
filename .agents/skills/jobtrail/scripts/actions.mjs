@@ -2,13 +2,15 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { calendarDate, chinaDate, choice, historyKinds, linkedMetadata, now, platformId, requiredString, requiredWebUrl, setting, timestamp, transaction, webUrl } from './core.mjs';
 import { saveDraft } from './drafts.mjs';
+import { checkOutbound } from './outbound.mjs';
+import { checkApplicationScope } from './application-scope.mjs';
 import { activeAccounts, assertActiveAccount, currentResumeRow, effectivePrefs, manualApplyGrant, manualApplyStatus } from './profile.mjs';
 import { companyRule, currentApplicationCheck, listJobs, screen } from './listings.mjs';
 import { locationContext } from './locations.mjs';
 import { threadSettings } from './followups.mjs';
 import { listMessages } from './messages.mjs';
 import { upsertJobProgress, listPipeline } from './progress.mjs';
-import { listProgress } from './history.mjs';
+import { listProgress, pendingForJob } from './history.mjs';
 import { greetingVariant } from './greetings.mjs';
 import { applicationDecision } from './review-reasons.mjs';
 import { latestSearchObservation } from './round-reports.mjs';
@@ -19,7 +21,7 @@ import { readPlan, readState, resolveRunId } from './scheduler/state.mjs';
 import { actionType, recordActivity } from './scheduler/activity.mjs';
 
 // An initial chat can be the platform's only application entry point.
-function checkTarget(db, job, override, account) {
+function checkTarget(db, job, override, account, verifiedUnsent = false) {
   const preferences = effectivePrefs(db, override);
   const context = locationContext(db);
   const current = listJobs(db, job.platform, override, [job.id])[0];
@@ -30,8 +32,9 @@ function checkTarget(db, job, override, account) {
     throw new Error('公司已列入黑名单');
   }
   const observation = latestSearchObservation(db, current, account);
-  const check = currentApplicationCheck(current, observation, preferences, currentResumeRow(db)?.id);
+  const check = currentApplicationCheck(current, observation, preferences, currentResumeRow(db)?.id, { verifiedUnsent });
   const { decision } = check;
+  if (decision.status === 'already') throw new Error('搜索记录显示已处理，请先核对简历发送记录');
   if (decision.status === 'excluded') throw new Error('岗位不符合求职条件：' + (decision.reason || fit.reasons.join('、')));
   if (!decision.allowed) {
     const remaining = decision.reviewCategories.filter(label => !preferences.allowReviewCategories.includes(label) || label === '投递状态');
@@ -86,10 +89,12 @@ function directApplyGrant(db, input, action, runId, dispatchId) {
 }
 
 function prepareAction(db, input, runId, dispatchId) {
+  const outboundRevision = checkOutbound(db, dispatchId ? input.outboundRevision ?? null : undefined);
   const kind = choice(input.kind, ['apply','message','contact','resume_sent'], 'kind');
   const attachment = kind === 'resume_sent';
   const action = {
     kind,
+    outboundRevision,
     platform: platformId(input.platform),
     account: requiredString(input.account, '已核对的平台账号标识'),
     target: requiredString(kind === 'message' || attachment ? input.threadId : input.jobId, '岗位或会话 ID'),
@@ -140,9 +145,7 @@ function prepareAction(db, input, runId, dispatchId) {
   const newOpportunity = kind !== 'message' || (input.jobId && !/^(?:reply:|follow-up:)/.test(action.operation));
   if (newOpportunity) {
     const target = kind === 'message' || attachment ? input.jobId : action.target;
-    const unresolved = db.prepare(`SELECT id, status, evidence FROM actions WHERE platform=? AND account=? AND status='pending' AND id<>?
-      AND ((kind='apply' AND target=?) OR json_extract(body,'$.jobId')=?) ORDER BY id DESC LIMIT 1`)
-      .get(action.platform, action.account, dispatchId ?? 0, target, target);
+    const unresolved = pendingForJob(db,action.platform,action.account,target,dispatchId);
     if (unresolved) {
       recordActivity(db,runId,'duplicate',action.platform);
       return { ...unresolved, proceed:false };
@@ -245,12 +248,9 @@ function prepareAction(db, input, runId, dispatchId) {
     const row = db.prepare('SELECT body FROM jobs WHERE platform = ? AND job_id = ?').get(action.platform, attachment ? action.jobId : action.target);
     if (!row) throw new Error('先保存平台上确认的岗位详情');
     action.job = JSON.parse(row.body);
-    const { preferences, context, model, decision, current, already, hasDetail, ready } =
-      checkTarget(db, action.job, input.override, action.account);
+    const { preferences, context, model, decision, current, hasDetail, ready } =
+      checkTarget(db, action.job, input.override, action.account, Boolean(action.unsentEvidence));
     if (manualGrant) {
-      if (already && !action.unsentEvidence) {
-        throw new Error('搜索记录显示已处理，请先核对简历发送记录');
-      }
       if (!hasDetail) throw new Error('直接投递前须核实岗位正文');
       if (!ready) throw new Error('直接投递前须按当前简历和岗位重新评估，确认中高匹配');
     }
@@ -309,18 +309,13 @@ function prepareAction(db, input, runId, dispatchId) {
       action.matchedRole = matchedRole;
       action.currentRole = currentRole;
       action.matchEvidence = requiredString(input.matchEvidence, '岗位要求对应的简历经历');
-      const scope = { ...grant.scope, allowReviewCategories: grant.scope.allowReviewCategories ?? preferences.allowReviewCategories };
       if (!preferences.platforms.includes(action.platform)
-        || !applicationDecision(screen(action.job, preferences, currentRole, context), model, preferences).allowed
-        || !applicationDecision(screen(action.job, scope, matchedRole, context), model, scope).allowed) {
+        || !applicationDecision(screen(action.job, preferences, currentRole, context), model, preferences).allowed) {
         throw new Error('岗位须符合当前条件和已授权范围');
       }
-      const used = db.prepare(`
-        SELECT count(*) AS count FROM actions WHERE platform = ? AND account = ?
-        AND kind IN ('apply','contact') AND local_day = ? AND id <> ? AND status <> 'failed'
-        AND json_extract(body, '$.authorization') = 'standing'
-      `).get(action.platform, action.account, time.localDay, dispatchId ?? 0).count;
-      if (grant.maxPerDay !== null && used >= grant.maxPerDay) throw new Error('已达到该账号的每日投递上限');
+      checkApplicationScope(db,grant,action.job,model,preferences,context,{
+        role:matchedRole,account:action.account,day:time.localDay,dispatchId
+      });
       action.scope = grant.scope;
     }
   }

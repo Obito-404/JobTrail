@@ -7,6 +7,7 @@ import { nextSlot } from './clock.mjs';
 import { defaultHours, limits, traffic, usage } from './limits.mjs';
 import { intervals } from '../access/intervals.mjs';
 import { pendingReviews } from '../workflows/review.mjs';
+import { accountLimit, describeLimit } from '../application-scope.mjs';
 
 const defaultPlan = preferences => ({
   enabled: false, mode: 'observe', activeHours:{...defaultHours}, startAtLogin: false, platforms: preferences.platforms,
@@ -78,7 +79,10 @@ export function automationStatus(db, now = new Date()) {
   const items = pendingReviews(db,plan,now).filter(i=>!i.dismissed);
   const changed = config.platforms.filter(id => !profile.preferences.platforms.includes(id)
     || (plan?.config.enabled && accounts[id] !== plan.accounts[id]));
-  return { config, revision: plan?.revision ?? null, accountKey: key, choices, changed,
+  const applicationLimits = choices.map(({id,name})=>({
+    platform:id,name,summary:describeLimit(accountLimit(profile,id,accounts[id]))
+  })).filter(item=>item.summary);
+  return { config, revision: plan?.revision ?? null, accountKey: key, choices, changed, outbound:profile.outbound,applicationLimits,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     followupDays: profile.preferences.followupDays, maxFollowups: profile.preferences.maxFollowups,
     missing: [...profile.search.missing.filter(x => x !== '薪酬范围'), ...(!profile.resumes.some(hasResumeDocument) ? ['简历'] : [])],

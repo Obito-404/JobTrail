@@ -178,7 +178,10 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
             title:job.title, jobUrl:job.url, evidence:'本人在本地看板确认已投递' }], { insertOnly:true });
         } catch(error) { throw new MapError(error.message); }
       } else if (input.action === 'favorite' && typeof input.favorite === 'boolean') {
-        try { saveFavorite(db, input); }
+        try {
+          const change = saveFavorite(db, input);
+          if (input.compact === true) return { favorite:change };
+        }
         catch { throw new MapError('未能更新收藏，请刷新后重试。', 409); }
       } else if (input.action === 'block' && typeof input.blocked === 'boolean') {
         const row = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(input.platform, input.id);
@@ -272,7 +275,7 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
             try {
               await checkPlanLogin(input, check);
               const info = automationRequest(directory, input);
-              if (!Object.hasOwn(input,'intervals')) server.emit('plan-saved', input);
+              if (!Object.hasOwn(input,'intervals') && !Object.hasOwn(input,'setOutbound')) server.emit('plan-saved', input);
               return json(res, info);
             }
             catch (error) {

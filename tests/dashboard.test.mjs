@@ -24,14 +24,14 @@ const source = read('index.template.html');
 const root = source.slice(source.indexOf('<div id="app"'),source.indexOf('<script type="application/json"'));
 const emptyDir = join(tmpdir(),randomUUID());
 
-function loadBoard(snapshot, hash = '') {
+function loadBoard(snapshot, hash = '', fetch) {
   let component;
   const window = { scrollTo() {} };
   const document = { getElementById: () => ({ textContent: JSON.stringify(snapshot) }) };
   const Vue = { createApp(app) { component = app; return { component() { return this; }, mount() {} }; } };
   const location = { protocol:'http:', hash };
   const history = { replaceState(_state,_title,url) { location.hash = url.startsWith('#') ? url : ''; } };
-  const context = { window, document, Vue, location, history };
+  const context = { window, document, Vue, location, history, fetch };
   runInNewContext(read('chats.js'), context);
   runInNewContext(read('selection.js'), context);
   runInNewContext(read('nearby.js'), context);
@@ -58,6 +58,34 @@ export async function renderView(snapshot, view, overrides = {}) {
   return renderToString(app);
 }
 
+test('看板收藏局部更新正确的平台，暂停外发独立保存，取消恢复不发送请求',async()=>{
+  const job={platform:'boss',id:'same',company:'模拟企业'};
+  const snapshot={summary:{favorites:0},workplaceJobs:[{...job,platform:'liepin'},job]};
+  const {component,window}=loadBoard(snapshot,'',async(path,options)=>{
+    assert.equal(path,'./api/listing');
+    assert.ok(JSON.parse(options.body).compact);
+    return {ok:true,json:async()=>({favorite:{...job,favoriteAt:'now'}})};
+  });
+  const ctx={...component.data(),...component.methods};
+  await ctx.changeListing(job,'favorite');
+  assert.equal(ctx.snapshot.workplaceJobs[0].favoriteAt,undefined);
+  assert.equal(ctx.snapshot.workplaceJobs[1].favoriteAt,'now');
+  assert.equal(ctx.snapshot.summary.favorites,1);
+  ctx.automation={outbound:{paused:false,revision:null}};
+  let calls=0;
+  window.JobTrailProfileRequest=async(input,path)=>{
+    assert.equal(path,'/automation');
+    assert.equal(input.setOutbound.paused,true);
+    calls++;
+    return {outbound:{paused:true,revision:'v1'}};
+  };
+  await ctx.toggleOutbound();
+  assert.ok(ctx.automation.outbound.paused);
+  window.confirm=()=>false;
+  await ctx.toggleOutbound();
+  assert.equal(calls,1);
+});
+
 test('全新安装时不写数据库，doctor 本机模式列出四个平台', async () => {
   const result = await doctor(emptyDir,[],true);
   assert.equal(result.database.status,'missing');
@@ -72,6 +100,10 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   assert.equal(loadBoard(snapshot,'#automation').component.data().view,'automation');
   assert.match(await renderView({},'automation',{automation}),/保存并开启/);
   const html = await renderView(snapshot,'automation',{automation});
+  assert.match(html,/暂停所有外发/);
+  automation.outbound.paused=true;
+  assert.match(await renderView(snapshot,'progress',{automation,connected:true}),/所有外发已暂停.*恢复外发/s);
+  automation.outbound.paused=false;
   assert.match(html,/最近运行.*首次运行后.*运行日志.*AI 判断摘要/s);
   assert.doesNotMatch(html,/选择运行记录|class="activity-panel"/);
   assert.match(html,/aria-labelledby="allowed-hours auto-start-label".*检查间隔.*min="15"/s);
@@ -88,6 +120,10 @@ test('自动求职可直达，默认不发送，今天展示去重后的异常�
   assert.match(html,/Codex CLI.*重新检查.*仅保存.*保存并开启/s);
   assert.match(await renderView(snapshot,'automation',{connected:false}),/打开本机看板/);
   automation.config.enabled=true;
+  automation.config.jobs.apply=true;
+  automation.applicationLimits=[{platform:automation.config.platforms[0],name:'测试平台',summary:'上海 · 开发 · 该账号每天最多 3 次'}];
+  const limits=await renderView(snapshot,'automation',{automation});
+  assert.match(limits,/测试平台.*账号授权限制.*该账号每天最多 3 次/s);
   assert.match(await renderView(snapshot,'automation',{automation}),/暂停只影响这份计划.*求职偏好.*关闭手动搜岗直投.*停用其他求职外发任务.*撤销单独授予/s);
   automation.issues=['messages','interviews'].map(scope=>({platform:'boss',scope,reason:'请重新登录'}));
   assert.equal((await renderView(snapshot,'progress',{automation})).split('请重新登录').length,2);

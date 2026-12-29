@@ -93,15 +93,20 @@ export async function restoreStore(directory, { id, confirm }) {
     transaction(db, () => {
       // Registration belongs to this machine, never to the imported database.
       const localLogin = setting(db, 'loginLauncher', false);
+      const locallyPaused = setting(db,'outbound',null)?.paused;
       for (const table of tables) {
         db.exec('DELETE FROM main.' + table + '; INSERT INTO main.' + table + ' SELECT * FROM saved.' + table);
       }
       saveSetting(db, 'loginLauncher', localLogin);
+      // Importing an older backup must not lift a local pause or revive
+      // reservations prepared before the restore.
+      const paused = locallyPaused || setting(db,'outbound',null)?.paused || false;
+      saveSetting(db,'outbound',{paused,revision:randomUUID()});
       const hasTable = (schema, table) => db.prepare("SELECT 1 FROM " + schema + ".sqlite_schema WHERE name=? AND type='table'").get(table);
-      db.exec('DELETE FROM main.round_reports');
-        db.exec('DELETE FROM main.automation_events');
-        if (hasTable('saved','automation_events')) db.exec('INSERT INTO main.automation_events SELECT * FROM saved.automation_events');
-      if (hasTable('saved', 'round_reports')) db.exec('INSERT INTO main.round_reports SELECT * FROM saved.round_reports');
+      for (const table of ['round_reports','search_sessions','automation_events']) {
+        db.exec('DELETE FROM main.' + table);
+        if (hasTable('saved',table)) db.exec('INSERT INTO main.' + table + ' SELECT * FROM saved.' + table);
+      }
       if (hasTable('main', locations)) db.exec('DELETE FROM main.' + locations);
       if (hasTable('saved', locations)) {
         db.exec('CREATE TABLE IF NOT EXISTS main.' + locations + ' (id TEXT PRIMARY KEY, body TEXT NOT NULL)');

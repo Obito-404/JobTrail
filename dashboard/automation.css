@@ -143,6 +143,9 @@
 }
 .auto-today,.auto-warning { padding:14px var(--inset); border-radius:12px; margin-bottom:var(--gap); font-size:14px; }
 .auto-today { background:var(--tint); }
+.outbound-control > span:first-child { flex:1 1 310px; line-height:1.6; }
+.outbound-control > button { flex:none; }
+.outbound-control [role=alert] { flex-basis:100%; }
 .auto-warning { background:color-mix(in srgb,var(--waiting) 10%,var(--paper)); }
 @media(max-width:1050px) {
   .auto-page { --field-title:76px; }

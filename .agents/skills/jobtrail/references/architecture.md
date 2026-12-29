@@ -52,7 +52,7 @@ flowchart TD
 
 用 `scripts/core.mjs` 的 `openStore(DatabaseSync,实际数据目录,true)` 打开数据库，用完及时关闭。以下函数从 `scripts/workflows/browser.mjs` 导入。
 
-- `collectCandidates(page,db,{platform,account,roundId,runId,override,selectionLimit})` 采集当前搜索页并初筛。手动搜岗有临时条件时传同一份 `override`，看板任务省略。智联分栏页需逐条选择，核对右侧详情和左侧的公司、标题与链接。每次切换自动计入访问次数。手动默认处理当前页，看板默认最多切换 4 次。`selectionLimit:0` 只读当前选中项和已有链接。保留 `observed` 中的空编号，检查 `warning`、`unrecognized`，尚未核实的部分记为待办。
+- `collectCandidates(page,db,{platform,account,roundId,batchId,checkpoint,runId,selectionLimit})` 采集当前搜索页并初筛。传 `search-start` 返回的轮次和批次编号，临时条件在创建时绑定，程序自动累计统计并保存进度。智联分栏页需逐条选择，核对右侧详情和左侧的公司、标题与链接。每次切换自动计入访问次数。手动默认处理当前页，看板默认最多切换 4 次。`selectionLimit:0` 只读当前选中项和已有链接。检查 `warning`、`unrecognized`，尚未核实的部分记为待办。
 - 按 `detailIds` 调用 `collectCandidateDetail(page,db,{platform,account,id,runId})`。BOSS 列表若使用特殊字体，薪资以详情页可核实的数值为准。AI 负责条件语义、项目匹配和拟写回复。
 - `compareApplications(page,db,{platform,account,runId})` 只核对当前投递记录页。结果中 `filter` 是当前筛选，`observed` 是页内条数，`total` 是网站提供的累计数。`rows[].local` 依次区分已记录、待核实、未记录。每次翻页都重新读取，不能将累计数与可见行数的差额补成记录。合并前逐条复核 `proposed` 的公司、岗位、日期和成功凭据。遇到未知页面或不完整数据，保留缺口。
 

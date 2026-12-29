@@ -263,7 +263,7 @@
             <button v-if="pane!=='runs'" class="profile-link" @click="showHistory">查看日志</button>
           </p>
           <p v-else-if="info">{{ next }}</p>
-          <p v-if="enabled || info?.revision" class="auto-hint">暂停只影响这份计划。要完全停发，还需在<button type="button" class="profile-link" @click="$emit('navigate','preferences')">求职偏好</button>关闭手动搜岗直投，停用其他求职外发任务，并撤销单独授予的代投、回复和跟进权限。</p>
+          <p v-if="enabled || info?.revision" class="auto-hint">暂停只影响这份计划。「暂停所有外发」保留计划和授权。若要永久撤销，还需在<button type="button" class="profile-link" @click="$emit('navigate','preferences')">求职偏好</button>关闭手动搜岗直投，停用其他求职外发任务，并撤销单独授予的代投、回复和跟进权限。</p>
         </div>
         <div v-if="info" class="auto-nav" role="group" aria-label="自动求职页面">
           <button v-for="item in panes" :key="item.id" type="button" :aria-pressed="pane===item.id" @click="pane=item.id">
@@ -456,9 +456,14 @@
             </dl>
             <div class="auto-scope">
               <h3>{{form.mode==='review'?'发送前确认':'自动发送'}}</h3>
-              <p v-if="form.mode==='review'">在「今天」逐条确认后才会发送。</p>
+              <p v-if="info.outbound?.paused" class="auto-tip">外发已暂停。修改计划不会恢复外发。</p>
+              <p v-else-if="form.mode==='review'">在「今天」逐条确认后才会发送。</p>
               <p v-else-if="send.length">{{enabled && !dirty?'已授权':enabled?'保存后':'开启后'}}{{send.join('、')}}。</p>
               <p v-else>只同步和保存，不会发送简历或消息。</p>
+              <template v-if="form.jobs.enabled && (form.jobs.apply || form.mode==='review')">
+                <p v-for="limit in (info.applicationLimits || []).filter(item=>form.platforms.includes(item.platform))"
+                  :key="limit.platform" class="auto-tip">{{limit.name}} 投递和首次开聊还受账号授权限制。{{limit.summary}}</p>
+              </template>
             </div>
             <label v-if="info.supportsLogin" class="auto-login"><input type="checkbox" v-model="form.startAtLogin">登录系统后自动恢复</label>
             <p class="auto-hint">可关闭看板，请保持电脑唤醒。<template v-if="!form.startAtLogin">重启后需打开一次看板。</template>后台使用本机 Codex CLI 当前账号的额度。</p>

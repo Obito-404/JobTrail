@@ -18,7 +18,8 @@ const allowed = [
 // Never walk the working tree. Even ignored HTML snapshots can contain personal records.
 const files = new Set([
   'README.md','LICENSE','.gitignore','package.json','一键初始化.cmd','打开投递看板.cmd','一键初始化.command','打开投递看板.command',
-  skill + '/scripts/workflows/selected.mjs',
+  ...['workflows/selected.mjs','workflows/search.mjs','application-scope.mjs','outbound.mjs']
+    .map(name => skill + '/scripts/' + name),
   ...['setup.ps1','setup.sh','setup.mjs','os/windows.mjs','os/macos.mjs','os/index.mjs','os/install-ego.ps1','os/install-ego.sh']
     .map(name => skill + '/scripts/' + name),
   ...['setup','profile','dashboard','search','application','communication','commands','browser','schedule','architecture']

@@ -382,13 +382,19 @@ export function currentAssessment(job, observation, prefs, resumeId) {
 
 // A permitted unknown can qualify a current match, but a search report alone
 // cannot replace the saved resume assessment. Authorization is checked separately.
-export function currentApplicationCheck(job, observation, prefs, resumeId) {
+export function currentApplicationCheck(job, observation, prefs, resumeId, { verifiedUnsent = false } = {}) {
   const model = currentAssessment(job, observation, prefs, resumeId);
-  const decision = applicationDecision(job.screen, model, prefs);
+  const fit = applicationDecision(job.screen, model, prefs);
+  // A high match never clears earlier delivery evidence. Only a verified
+  // conversation with no resume sent can reopen a formal application.
+  const already = observation?.assessment.status === 'already' && !verifiedUnsent;
+  const decision = already && fit.status !== 'excluded'
+    ? { ...fit, status:'already', reason:observation.assessment.reason, allowed:false, reviewAllowed:false }
+    : fit;
   const hasDetail = typeof job.description === 'string' && !!job.description.trim();
   const ready = decision.allowed && hasDetail && !job.matchStale && ['high','medium'].includes(job.match?.level)
     && (model?.status === 'matched' || (model?.status === 'review' && decision.reviewAllowed));
-  return { model, decision, hasDetail, ready, already:observation?.assessment.status === 'already' };
+  return { model, decision, hasDetail, ready, already };
 }
 
 // Exclude timestamps and UI-only fields. Old assessments remain visible but

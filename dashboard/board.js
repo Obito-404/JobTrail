@@ -92,6 +92,7 @@
         navigation, period: 14, pointIndex: null,
         view: requestedView(), drafts:{resume:false,preferences:false,automation:false}, mode: 'records', filters: filters(), page: 0, pageSize: 20,
         automation:null, automationError:'', automationRequest:0, decisionPending:false, decisionNotice:'',
+        outboundBusy:false, outboundError:'',
         reviewLabels:{apply:'投递简历',greet:'首次开聊',reply:'回复 HR',followup:'跟进'},
         stages, stageFilters, recordStage, flags, results, moreFilters: false, detailItem: null, detailMode: 'records',
         saving: false, recordNotice: '', dimension: 'platform', insightLimit: 12, insightOrder: 'count',
@@ -347,6 +348,21 @@
         this.chooseView('catalog', scope);
         this.jobContext = { platform: platform ?? '', dateFrom: date, dateTo: date, dateSource, applicationFilter, reviewCategory };
       },
+      async toggleOutbound() {
+        if (this.outboundBusy || !this.automation?.outbound) return;
+        const {paused,revision}=this.automation.outbound;
+        if (paused && !window.confirm('按已有授权恢复投递、开聊、回复和跟进？旧的待执行确认需要重新批准。')) return;
+        this.outboundBusy=true;
+        this.outboundError='';
+        try {
+          const result=await window.JobTrailProfileRequest({setOutbound:{paused:!paused,revision}},'/automation');
+          this.updateAutomation(result);
+          this.decisionNotice='';
+        } catch(error) {
+          this.outboundError=error.message;
+          await this.loadAutomation();
+        } finally { this.outboundBusy=false; }
+      },
       async decideReview(item,decision) {
         if (this.decisionPending) return;
         this.decisionPending=true;
@@ -516,12 +532,18 @@
         this.recordNotice = '';
         this.listingNotice = '';
         try {
-          const input = action === 'favorite' ? { favorite: !job.favoriteAt } : { blocked: !job.blocked };
+          const input = action === 'favorite' ? { favorite: !job.favoriteAt, compact:true } : { blocked: !job.blocked };
           const res = await fetch('./api/listing', { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ platform, id, company, action, ...input }) });
           const snapshot = await res.json();
           if (!res.ok) throw new Error(snapshot.error);
-          this.snapshot = snapshot;
+          if (snapshot.favorite && action==='favorite') {
+            const card=this.snapshot.workplaceJobs.find(item=>item.platform===platform && item.id===id && item.company===company);
+            if (card) {
+              card.favoriteAt=snapshot.favorite.favoriteAt;
+              this.snapshot.summary.favorites=this.snapshot.workplaceJobs.filter(item=>item.favoriteAt).length;
+            } else await this.reloadDashboard(false);
+          } else this.snapshot = snapshot;
           this.listingNotice = action === 'favorite' ? (input.favorite ? '已加入我的收藏。' : '已取消收藏。')
             : (input.blocked ? '已设为不再推荐。' : '已恢复推荐。');
         } catch (error) { this.listingNotice = error.message || '未能保存，请稍后重试。'; }

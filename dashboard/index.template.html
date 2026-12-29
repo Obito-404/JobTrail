@@ -96,6 +96,15 @@
       <p v-if="loadError" class="status-line" role="alert">{{ loadError }}
         <button type="button" class="profile-link" @click="reloadDashboard">重试</button>
       </p>
+      <div v-if="connected && automation?.outbound && (automation.outbound.paused || view==='progress' || view==='automation')"
+        class="auto-today outbound-control" :class="{'auto-warning':automation.outbound.paused}" role="status">
+        <span v-if="automation.outbound.paused"><strong>所有外发已暂停</strong>　仍可搜岗、同步和保存草稿。恢复后，排队中的确认需重新批准。</span>
+        <span v-else><strong>外发按授权执行</strong>　可随时暂停本机 JobTrail 的投递、开聊、简历发送、回复和跟进。</span>
+        <button type="button" class="button" :disabled="outboundBusy" @click="toggleOutbound">
+          {{ outboundBusy ? '正在更新…' : automation.outbound.paused ? '恢复外发' : '暂停所有外发' }}
+        </button>
+        <span v-if="outboundError" role="alert" class="status-line error">{{outboundError}}</span>
+      </div>
       <resume-editor v-if="view==='resume' || drafts.resume" v-show="view==='resume'" :active="view==='resume'"
         :connected="connected" @draft="drafts.resume=$event" @saved="reloadDashboard"></resume-editor>
       <automation-panel ref="automationPage" v-if="view==='automation' || drafts.automation" v-show="view==='automation'"
@@ -316,7 +325,7 @@
               <blockquote v-if="r.text">{{ r.text }}</blockquote>
             </div>
             <div class="auto-buttons"><button class="button" :disabled="decisionPending" @click="decideReview(r,'dismiss')">跳过</button>
-              <button class="button primary" :disabled="decisionPending" @click="decideReview(r,'approve')">确认{{reviewLabels[r.kind]}}</button>
+              <button class="button primary" :disabled="decisionPending || outboundBusy || automation.outbound?.paused" @click="decideReview(r,'approve')">确认{{reviewLabels[r.kind]}}</button>
             </div>
           </article>
         </section>

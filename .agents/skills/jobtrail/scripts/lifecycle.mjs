@@ -69,15 +69,6 @@ function opportunity(job, row, application, prefs, { decision, ready, already })
   return step('jobs','assess','待评估');
 }
 
-// An "already" observation takes precedence in all read views. Only the
-// action workflow can resolve it with fresh proof that a resume was not sent.
-function listingCheck(job, search, prefs, resumeId) {
-  const check = currentApplicationCheck(job, search, prefs, resumeId);
-  if (!check.already || check.decision.status === 'excluded') return check;
-  const decision = { ...check.decision, status:'already', reason:search.assessment.reason, allowed:false, reviewAllowed:false };
-  return { ...check, decision, ready:false };
-}
-
 export function listCurrentJobs(db, platform, override, ids, favorites = false) {
   let jobs = listJobs(db, platform, override, ids);
   if (favorites) jobs = jobs.filter(job => job.favoriteAt).sort((a,b) => b.favoriteAt.localeCompare(a.favoriteAt));
@@ -88,7 +79,7 @@ export function listCurrentJobs(db, platform, override, ids, favorites = false) 
   return jobs.map(job => {
     const search = latest.get(jobKey(job.platform, job.id));
     if (!search) return job;
-    return { ...job, applicationCheck:listingCheck(job, search, prefs, resumeId).decision };
+    return { ...job, applicationCheck:currentApplicationCheck(job, search, prefs, resumeId).decision };
   });
 }
 
@@ -128,7 +119,7 @@ export function buildLifecycle({ jobs, pipeline, actions, resumeId }, details, p
       state = step('records', 'unknown', '进展待查');
     }
     const search = details.latestSearch.get(key);
-    const check = state ? null : listingCheck(job, search, prefs, resumeId);
+    const check = state ? null : currentApplicationCheck(job, search, prefs, resumeId);
     state ??= opportunity(job, row, application, prefs, check);
     if (state.group === 'jobs') {
       state.assessment = check.decision.status;
@@ -141,6 +132,14 @@ export function buildLifecycle({ jobs, pipeline, actions, resumeId }, details, p
   return { byListing, byRecord };
 }
 
+// Evaluating a job can remove it from the pool. Use a stable key instead
+// of advancing an offset into the shrinking assessment list.
+function compareCandidate(a,b) {
+  return Number(b.hasDetail)-Number(a.hasDetail) ||
+    (a.platform<b.platform ? -1 : a.platform>b.platform ? 1 : 0) ||
+    (a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
+}
+
 export function listOpportunities(db, platforms, input = {}) {
   const { limit = 20, offset = 0, phase, override = {}, all = false } = input;
   if (typeof all !== 'boolean') throw new Error('all 须为布尔值');
@@ -149,6 +148,12 @@ export function listOpportunities(db, platforms, input = {}) {
   }
   const order = ['ready', 'chat', 'verify', 'assess'];
   if (phase && !order.includes(phase)) throw new Error('请选择 ready、chat、verify 或 assess');
+  const paging = Object.hasOwn(input,'after');
+  const {after}=input;
+  if (paging && (phase!=='assess' || all || offset || (after!==null &&
+      (typeof after?.hasDetail!=='boolean' || typeof after.platform!=='string' || typeof after.id!=='string')))) {
+    throw new Error('按批复核请用 phase=assess 和上次返回的 nextAfter，首次传 after:null');
+  }
   const prefs = effectivePrefs(db, override);
   const selected = platforms.length ? platforms : prefs.platforms;
   const jobs = listJobs(db, null, override, []);
@@ -169,6 +174,13 @@ export function listOpportunities(db, platforms, input = {}) {
       hasDetail:check.hasDetail, reviewCategories:check.decision.reviewCategories,
       reasons:[...new Set([...job.screen.reasons, state.reason, check.decision.reason].filter(Boolean))],
       needsMatch:state.phase==='assess' && (!check.hasDetail || job.matchStale || !job.match || job.match.level==='review') });
+  }
+  if (paging) {
+    const remaining=rows.filter(row=>!after || compareCandidate(row,after)>0).sort(compareCandidate);
+    const page=remaining.slice(0,limit);
+    const last=page.at(-1);
+    const nextAfter=remaining.length>limit ? {platform:last.platform,id:last.id,hasDetail:last.hasDetail} : null;
+    return {counts,total:rows.length,rows:page,nextAfter};
   }
   rows.sort((a,b) => order.indexOf(a.phase) - order.indexOf(b.phase) || Number(!!b.url) - Number(!!a.url));
   return { counts, total:rows.length, rows:all ? rows : rows.slice(offset, offset + limit) };

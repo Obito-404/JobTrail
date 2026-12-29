@@ -7,7 +7,7 @@ import { publicJobUrl } from '../.agents/skills/jobtrail/scripts/job-links.mjs';
 import { chatKey } from '../.agents/skills/jobtrail/scripts/messages.mjs';
 import { workplacePlaces } from '../.agents/skills/jobtrail/scripts/locations.mjs';
 import { buildInsights, selectJobs } from '../.agents/skills/jobtrail/scripts/insights.mjs';
-import { dailyJobDetails, dailyRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
+import { dailyJobDetails } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
 import { buildLifecycle } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
 import { activeAccounts } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
@@ -119,8 +119,8 @@ function buildSnapshot(db) {
   const savedJobs = listJobs(db, undefined, {}, []);
   const jobs = new Map(savedJobs.map(job => [jobKey(job.platform, job.id), job]));
   const history = new Map(listHistory(db, undefined, undefined, []).map(event => [event.id, event]));
-  const pipeline = listPipeline(db, undefined, undefined, [], { includeUnlinked:true })
-    .filter(row => !row.messageOnly || jobs.has(jobKey(row.platform,row.jobId)));
+  const allThreads = listPipeline(db, undefined, undefined, [], { includeUnlinked:true });
+  const pipeline = allThreads.filter(row => !row.messageOnly || jobs.has(jobKey(row.platform,row.jobId)));
   const now = new Date();
   const prefs = effectivePrefs(db);
   const accounts = activeAccounts(db);
@@ -242,7 +242,7 @@ function buildSnapshot(db) {
     relatedRecords.set(id, related);
   }
   const sources = { history: [...history.values()], actions, pipeline, jobs: savedJobs, resumeId:currentResumeRow(db)?.id };
-  const details = dailyJobDetails(db, sources, accounts, true);
+  const details = dailyJobDetails(db, sources, accounts, true, day.format(now));
   const currentDetails = details.current ?? details;
   const { byListing: lifecycle, byRecord } = buildLifecycle(sources, currentDetails, prefs, accounts);
   for (const record of records) {
@@ -324,11 +324,11 @@ function buildSnapshot(db) {
     platformStats, records, events, interviews: interviews.sort(compareInterviews),
     interviewLabels: { ...interviewLabels, interview: '邀约待确认' },
     allowReviewCategories: prefs.allowReviewCategories,
-    dailyReport: dailyRoundReport(db, day.format(now), sources),
+    dailyReport: details.dailyReport,
     setup: { resume: Boolean(sources.resumeId), locations: !!prefs.locations.length,
       roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null || prefs.monthlyMaxCny != null, platforms: !!prefs.platforms.length },
     workplaceJobs, activityJobs,
-    ...buildInsights(db, savedJobs, pipeline, actions, prefs, now, selection),
+    ...buildInsights(db, savedJobs, pipeline, actions, prefs, now, selection, allThreads),
   };
 }
 

@@ -171,7 +171,7 @@ function companyReview(db, pipeline, jobs) {
 }
 
 export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePrefs(db), now = new Date(),
-  selection = selectJobs(jobs, pipeline, prefs, now, activeAccounts(db))) {
+  selection = selectJobs(jobs, pipeline, prefs, now, activeAccounts(db)), allThreads) {
   const byId = new Map(jobs.map(job => [jobKey(job.platform, job.id), job]));
   const day = chinaDate.format(now);
   const count = pred => pipeline.filter(pred).length;
@@ -182,7 +182,7 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
   }
   const recent = setting(db, 'lastSyncs', []).map(({ platform, checkedAt, status, scope, lastCompleteAt }) =>
     ({ platform, checkedAt, status, scope, lastCompleteAt }));
-  const unlinkedReview = listPipeline(db, null, null, [], { includeUnlinked: true })
+  const unlinkedReview = (allThreads ?? listPipeline(db, null, null, [], { includeUnlinked: true }))
     .filter(row => row.messageOnly && row.needsReply).length;
   const summary = {
     day, generatedAt: now.toISOString(), latest, syncs: recent,

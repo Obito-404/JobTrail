@@ -3,7 +3,8 @@ import { saveSetting, transaction } from '../core.mjs';
 import { readProfile } from '../profile.mjs';
 import { schedulePlan } from '../schedule.mjs';
 import { readPlan, readState, runTimeout } from './state.mjs';
-import { eligiblePlatforms, scopeFor } from './authorization.mjs';
+import { eligiblePlatforms, runScope } from './authorization.mjs';
+import { outboundStatus } from '../outbound.mjs';
 import { scopes } from './plan.mjs';
 import { currentSlot, slots } from './clock.mjs';
 import { beginRound, endRound, holdPlatform, holds, inWindow, limits, traffic, usage } from './limits.mjs';
@@ -141,7 +142,7 @@ function collectDue(state, plan, now) {
 
 export function runPrompt(profile, plan, run, selected = run.selected) {
   const { config } = plan;
-  const scope = scopeFor(config, run.tasks, selected, run.approvedKind);
+  const scope = runScope(profile,plan,run,selected);
   const prompt = schedulePlan(profile, scope, { dashboardRun:true }).prompt + '\n' + [
     '本轮来自看板自动求职。运行 ID 为 ' + run.id + '。每次 jobs.mjs 命令必须带 --run-id ' + run.id + '，从本 Skill 目录运行。',
     '请先读取当前工作目录的 SKILL.md 和 references/schedule.md。只执行本轮，禁止创建计划或改授权，按看板执行流程操作。',
@@ -151,9 +152,10 @@ export function runPrompt(profile, plan, run, selected = run.selected) {
     '每个平台分别用 sync-save 记录以下范围（无变化和失败也记录）' + JSON.stringify(run.scopes) + '。遇阻跳过继续其他平台。',
     run.scopes.includes('interviews') ? '同步并登记已确认的面试，不代替用户接受邀约。' : '本轮跳过面试同步和登记。',
     scope.send.includes('apply') ? '所有平台每日自动投递和主动开聊合计上限 ' + config.jobs.limit + '。' : '',
-    scope.tasks.includes('jobs') && !run.reviewId ? '按平台读取 opportunities 的 assess 全量清单，先核对已有详情，再处理缺项。每批新岗位逐条处理 detailIds 并用 search-report 的 matches 保存匹配，汇报剩余原因。' : '',
+    scope.tasks.includes('jobs') && !run.reviewId ? '按 references/search.md 分批复核本地机会，再用 search-start 或 search-status 增量搜岗。用 search-assess 保存本批核对结果，汇报剩余原因。' : '',
     scope.tasks.includes('messages') ? '拟好回复立即用 draft-save 保存原文及原因。获准且有原生编号的用 sendReply 直接登记、填入和点击，核验失败保留草稿，结果不明只核实。' : '',
-    scope.send.length ? '本轮已授权的动作在核对通过后直接登记、执行并核实，无需再次确认。遇阻说明具体原因，继续处理其他获准事项。' : '',
+    profile.outbound.paused ? '已暂停所有外发。仅搜岗、同步和保存草稿，不登记或点击，不自行恢复。' :
+      scope.send.length ? '本轮已授权的动作在核对通过后直接登记、执行并核实，无需再次确认。遇阻说明具体原因，继续处理其他获准事项。' : '',
     scope.send.includes('greet') ? '只对符合投递条件且没有历史的 BOSS 岗位按首次开聊流程处理。' : '不得主动新开聊。',
     run.reviewId ? '只执行用户已确认的一条操作。用 review-item 读取目标与原文，先核实页面，内容或对象变化立即跳过。禁止扩大范围。' :
       config.mode === 'review' ? '只准备候选及回复、跟进草稿，使用 review-save 保存给用户确认，严禁自动发送。' : '',
@@ -190,12 +192,13 @@ export function claimRun(db, now = new Date()) {
       t.after=new Date(earliest).toISOString();
       return currentSlot(plan.config,t,new Date(earliest));
     });
-    const item = inWindow(plan.config,now) && pendingReviews(db,plan,now).find(i=>i.approved && !i.dismissed && allowed(i.platform));
+    const outbound = outboundStatus(db);
+    const item = !outbound.paused && inWindow(plan.config,now) && pendingReviews(db,plan,now).find(i=>i.approved && !i.dismissed && allowed(i.platform));
     if (item) {
       const profile=readProfile(db);
       const job=jobDecision(item.kind);
       const run = {id:randomUUID(), revision:plan.revision, status:'running', startedAt:now.toISOString(),
-        reviewId:item.id, approvedKind:item.kind, tasks:[job?'jobs':'progress'], scopes:[job?'jobs':'messages'],
+        outboundRevision:outbound.revision, reviewId:item.id, approvedKind:item.kind, tasks:[job?'jobs':'progress'], scopes:[job?'jobs':'messages'],
         platforms:[item.platform], selected:eligiblePlatforms(profile,plan,[item.platform]), receipts:{},attempt:0};
       state.runs=[run,...state.runs.slice(0,49)];
       recordActivity(db,run.id,'start',null,run,now);
@@ -221,7 +224,7 @@ export function claimRun(db, now = new Date()) {
     const profile = readProfile(db);
     const selected = eligiblePlatforms(profile,plan,platforms);
     const run = { id:randomUUID(), revision:plan.revision, status:'running', startedAt:now.toISOString(),
-      tasks, scopes:scopes(plan.config,tasks), batch, platforms, selected, receipts:{}, attempt:Math.max(...batch.map(b=>b.attempt)) };
+      outboundRevision:outbound.revision, tasks, scopes:scopes(plan.config,tasks), batch, platforms, selected, receipts:{}, attempt:Math.max(...batch.map(b=>b.attempt)) };
     state.runs = [run, ...state.runs.slice(0, 49)];
     recordActivity(db,run.id,'start',null,run,now);
     beginRound(db,data,run,now);

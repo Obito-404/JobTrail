@@ -275,6 +275,11 @@ test('自动求职接口限制来源、校验表单，Skill 与看板共用同�
   assert.equal((await (await fetch(url,{headers})).json()).config.enabled,false);
   let wakeups=0;
   server.on('plan-saved',()=>wakeups++);
+  const stopped=await (await post({setOutbound:{paused:true}})).json();
+  assert.equal(stopped.outbound.paused,true);
+  assert.deepEqual(roundReport(directory,'outbound',{}),stopped.outbound);
+  assert.equal(roundReport(directory,'outbound-save',{...stopped.outbound,paused:false}).paused,false);
+  assert.equal(wakeups,0);
   const paced=await (await post({intervals:{revision:null,values:{pageSeconds:4,sendSeconds:18,jitterSeconds:3}}})).json();
   assert.equal(paced.config.enabled,false);
   assert.equal(paced.revision,null);
@@ -856,6 +861,23 @@ test('待核实投递遵循所有已选分类，明确不符或提交待核实�
   assert.equal(duplicate.id,pending.id);
   assert.equal(duplicate.proceed,false);
   assert.throws(()=>savePreferences(db,{allowReviewCategories:['投递状态']}),/允许投递的待核实条件/);
+});
+
+test('命令行跨进程恢复增量搜岗、保存匹配和结算',t=>{
+  const {db,directory}=fixture(t);
+  saveActiveAccount(db,{...base,evidence:'测试'});
+  savePreferences(db,{platforms:['boss'],roles:['开发'],locations:['东莞']});
+  const cv=saveResume(db,directory,resume);
+  const start=roundReport(directory,'search-start',{});
+  const batch={...base,roundId:start.round.id,batchId:start.nextBatchId};
+  const result=roundReport(directory,'search-batch',{...batch,jobs:[listing]});
+  assert.deepEqual(result.detailIds,[listing.id]);
+  assert.deepEqual(roundReport(directory,'search-status',{roundId:batch.roundId}).next.detailIds,[listing.id]);
+  const report=roundReport(directory,'search-assess',{...batch,matches:[{id:listing.id,resumeId:cv.id,
+    role:'开发',level:'high',strengths:['知识库'],reason:'有落地经验',advice:'优先'}]});
+  assert.equal(report.total.final.matched,1);
+  assert.ok(roundReport(directory,'search-finish',{roundId:batch.roundId}).finished);
+  assert.equal(jobs(db)[0].match.level,'high');
 });
 
 test('找新机会先检查本账号已处理、历史待确认及当前列表条件，保留可继续找的岗位', t => {
