@@ -19,7 +19,7 @@
 1. 用 `automation` 检查看板计划，暂停已启用的计划。核对并停用[独立宿主任务](#既有-codex-宿主计划)中涉及求职外发的任务。
 2. 读取完整 `profile`。若 `manualApply.mode` 为 `direct`，即使有暂停原因或当前没有授权平台，也用 `manual-apply-save --input -` 传 `{"mode":"skip"}`，关闭手动搜岗直投。
 3. 逐项检查 `applyGrants`、`replyGrants`、`followupGrants`。按每条记录的 `platform` 和 `account` 调用 `grant-save`，分别传对应的 `kind`（`apply`、`reply` 或 `followup`）及 `enabled:false`。
-4. 复查计划、宿主任务、`profile` 和未核实的 `actions`。确认没有点击、没有其他执行者时才记为未提交。已尝试的动作只核对回执。明确报告未能核实或停用的项目。
+4. 复查计划、宿主任务、`profile` 和`pending` 清单。确认没有点击、没有其他执行者时才记为未提交。已尝试的动作只核对回执。明确报告未能核实或停用的项目。
 
 ## 看板和对话共用一份计划
 
@@ -35,7 +35,7 @@
 
 收到看板运行 ID 时，先读本目录的 `SKILL.md`，以下每条 `jobs.mjs` 命令都追加 `--run-id <本轮ID>`。定时执行期间不管理计划、不改授权、不切账号。读取 `schedule-plan` 与 `profile`，以返回的本轮范围和账号为准。看板勾选并启用的发送类型只在本轮生效，无需写 `grant-save`。已有更窄的账号投递范围与额度继续生效，见 `automation.applicationLimits`。独立授权不能启用本轮未授权动作。
 
-单条确认按[确认模式与首次开聊](#确认模式与首次开聊)只处理指定目标。普通轮次按下文「到时执行」操作。每完成一个平台立即保存数据。查进展用 `messages-save`、`chat-save`、`progress-save`，只对最新未处理来信回复。开启面试登记时 BOSS 优先核对个人中心的面试列表，用 `boss-interviews-save`，其他已明确约定时间并能唯一关联的用 `interview-save`。仅有意向、时间冲突或需用户确认时留在待办，绝不代为接受。找岗先按[本地机会池](search.md#本地机会池)读 `opportunities --platform <平台>`，复核未投岗位与仅开聊的会话，预留新增搜索的访问次数。每个平台按[增量搜岗](search.md#分批搜岗与本地检查)执行，续查仅限同一计划及范围。投递另用 `apply-report`，统计 ID 使用运行 ID 加平台和类型。
+单条确认按[确认模式与首次开聊](#确认模式与首次开聊)只处理指定目标。普通轮次先用 `pending` 列出本轮平台和账号内的待核实操作，按[原编号核对](application.md#动作登记)，不重新发送。找岗轮次核对投递和首次开聊，进展轮次核对会话里的招呼、消息和简历附件。再按下文「到时执行」操作。每完成一个平台立即保存数据。查进展用 `messages-save`、`chat-save`、`progress-save`，只对最新未处理来信回复。开启面试登记时 BOSS 优先核对个人中心的面试列表，用 `boss-interviews-save`，其他已明确约定时间并能唯一关联的用 `interview-save`。仅有意向、时间冲突或需用户确认时留在待办，绝不代为接受。找岗先按[本地机会池](search.md#本地机会池)读 `opportunities --platform <平台>`，复核未投岗位与仅开聊的会话，预留新增搜索的访问次数。每个平台按[增量搜岗](search.md#分批搜岗与本地检查)执行，续查仅限同一计划及范围。投递另用 `apply-report`，统计 ID 使用运行 ID 加平台和类型。
 
 每个平台对提示中要求的每个范围（`jobs`、`messages`、`interviews`）分别执行 `sync-save --input -`，无变化也记录。输入形如 `{"platform":"boss","account":"已核对账号","scope":"messages","checkedAt":"带时区的当前 ISO 时间","status":"complete","note":"已核对最新来信"}`。未完整核对用 `partial`，需登录用 `login`，需人工验证用 `blocked`，其他失败用 `failed`。记录后跳过该项、继续其余平台，不等待用户在线。未核实发送保留 pending，不能补发。每轮仅执行一次，不创建额外调度。
 

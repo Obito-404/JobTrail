@@ -55,7 +55,7 @@ description: 使用 JobTrail 管理本地求职档案和看板，按偏好搜岗
 
 1. **本轮指示优先**。只看、先别投、只写草稿等限制立即生效，不登记、不点击对应动作。只投指定岗位或本轮放宽条件时，按明确范围执行，不重复确认，不修改长期偏好或独立计划。
 2. 手动搜岗或投递先读 `profile --brief`，按[手动搜岗后的投递方式](references/application.md#手动搜岗后的投递方式)区分本轮明确授权和已保存的直投偏好。看板外发须有本轮运行 ID 授权，同时遵守更窄的账号限制，独立宿主任务还需核对 `send` 和账号授权。要求停发时区分[暂停计划、暂停所有外发与撤销授权](references/schedule.md#暂停计划与完全停发)。
-3. 外发先读[发送前核对](references/application.md#发送前核对)及[动作登记](references/application.md#动作登记)。仅本次 `reserve` 返回 `proceed:true` 才用 `clickReserved` 执行一次，再用 `finish` 核实。回执不明留 `pending`，只核实，不补点。
+3. 外发先读[发送前核对](references/application.md#发送前核对)及[动作登记](references/application.md#动作登记)。仅本次 `reserve` 返回 `proceed:true` 才用 `clickReserved` 执行一次，再用 `finish` 核实。回执不明时用 `pending` 查原动作 ID，只核实，不补点。
 4. **手动单次明确授权**且无运行 ID 才可按[现场核对](references/application.md#手动现场核对)传 `manual`，由助手根据页面核对智联额外条款或缺少原生编号的会话。对象、操作或授权存疑时停止该项。所有 `standing` 和定时任务（含看板单条确认）严格校验，禁止转成手动执行。
 5. **猎聘「聊一聊」可能直接发信，禁止当作导航。** 猎聘与 BOSS 平台默认招呼均须本轮明确授权，按[动作选择](references/application.md#动作选择)登记开聊。点击后不补发。
 

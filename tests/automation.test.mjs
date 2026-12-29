@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import {
   openStore, readProfile, saveActiveAccount, savePreferences, saveResume, saveJobs, saveMatches, saveMessages,
   reserveAction, finishAction, listHistory, listPipeline, syncHistory, saveJobProgress, saveGrant, saveCompany,
-  validateDispatch, listActions,
+  validateDispatch, listActions, pendingActions,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { automationStatus, claimRun, finishRun, runContext, saveAutomation } from '../.agents/skills/jobtrail/scripts/automation.mjs';
 import { workerStatus } from '../.agents/skills/jobtrail/scripts/scheduler/launcher.mjs';
@@ -119,7 +119,7 @@ test('本批匹配与搜岗报告一并保存，失败回滚，重复提交不�
 });
 
 test('草稿独立于发信记录，预占失败、点击超时与最终回执分别显示',async t=>{
-  const {db,dir}=fixture(t);
+  const {db,dir,config}=fixture(t);
   saveMessages(db,[message]);
   const input={...account,kind:'message',threadId:'thread',operation:'reply:q',text:'项目介绍',authorization:'standing'};
   saveDraft(db,{...input,reason:'待核对'});
@@ -135,6 +135,13 @@ test('草稿独立于发信记录，预占失败、点击超时与最终回执�
   await assert.rejects(clickReserved(page,db,{id,label:'发送'}),/timeout/);
   assert.equal(listDrafts(db)[0].status,'pending');
   assert.match(listDrafts(db)[0].reason,/timeout/);
+  const [pending]=pendingActions(db,{thread:'thread'});
+  assert.equal(pending.threadId,'thread');
+  assert.equal(needsAttention(db,'boss','demo',{config},new Date()),true);
+  assert.equal(pending.stage,'attempted');
+  assert.match(pending.hint,/原会话/);
+  assert.doesNotMatch(JSON.stringify(pending),/项目介绍|timeout|reply:q/);
+  assert.deepEqual(pendingActions(db,{thread:'other'}),[]);
   assert.equal(reserveAction(db,input).proceed,false);
   finishAction(db,{id,status:'verified',evidence:'已发出'});
   assert.equal(listDrafts(db).length,0);
@@ -478,6 +485,7 @@ test('BOSS 会话附件仅限指定来信和当前原件，两次点击各一次
     const click=label=>clickReserved(page,db,{id,label,manual});
     await assert.rejects(click('确定'),/会话、来信或附件/);
     await click('发简历');
+    assert.equal(pendingActions(db)[0].stage,'attachment');
     await assert.rejects(click('发简历'),/已尝试/);
     assert.throws(()=>finishAction(db,{id,status:'verified',evidence:'仅弹窗'}),/附件发送确认/);
     t.mock.timers.tick(35000);
@@ -490,6 +498,7 @@ test('BOSS 会话附件仅限指定来信和当前原件，两次点击各一次
       continue;
     }
     await click('确定');
+    assert.equal(pendingActions(db)[0].stage,'attempted');
     await assert.rejects(click('确定'),/已尝试/);
     assert.equal(page.clicks,2);
     assert.equal(dailyRoundReport(db).apply.total.pending,1);
@@ -691,7 +700,9 @@ test('临时方向的匹配只在相应方向、简历和岗位仍一致时生�
 
 test('实际点击抛错仍为待核实，不允许再次点击',async t=>{
   const {db,cv}=fixture(t);
-  const {id}=reserveAction(db,{...account,kind:'apply',jobId:'job',resumeId:cv.id,authorization:'selected',onlineResumeVersion:'v1'});
+  const request={...account,kind:'apply',jobId:'job',resumeId:cv.id,authorization:'selected',onlineResumeVersion:'v1'};
+  const {id}=reserveAction(db,request);
+  assert.equal(pendingActions(db)[0].stage,'reserved');
   const page=dispatchPage({href:'https://www.zhipin.com/job_detail/job.html'},null,'投递简历');
   page.click=async()=>{page.clicks++;throw new Error('timeout');};
   const click=()=>clickReserved(page,db,{id,label:'投递简历'});
@@ -699,6 +710,38 @@ test('实际点击抛错仍为待核实，不允许再次点击',async t=>{
   await assert.rejects(click(),/已尝试/);
   assert.equal(page.clicks,1);
   assert.equal(db.prepare('SELECT status FROM actions WHERE id=?').get(id).status,'pending');
+  const failure={id,status:'failed',evidence:'超时，未找到结果'};
+  assert.throws(()=>finishAction(db,failure),/platformRejected/);
+  assert.throws(()=>finishAction(db,{...failure,platformRejected:'true'}),/platformRejected/);
+  const [pending]=pendingActions(db);
+  assert.equal(pending.stage,'attempted');
+  assert.ok(pending.attemptedAt);
+  assert.match(pending.hint,/原岗位的投递记录/);
+  const duplicate=reserveAction(db,request);
+  assert.equal(duplicate.proceed,false);
+  assert.equal(duplicate.id,id);
+  finishAction(db,{id,status:'verified',evidence:'已在投递列表核实'});
+  assert.equal(finishAction(db,failure).status,'verified');
+  assert.deepEqual(pendingActions(db),[]);
+  assert.equal(reserveAction(db,request).proceed,false);
+  assert.equal(page.clicks,1);
+});
+
+test('平台明确拒绝可结束已尝试的操作，待核实列表限定本轮账号和任务',async t=>{
+  const {db,id:runId,input}=jobRun(t);
+  const {id}=reserveAction(db,input,runId);
+  const context=runContext(db,runId);
+  assert.deepEqual(pendingActions(db,{},context).map(row=>row.id),[id]);
+  assert.equal(needsAttention(db,'boss','demo',context.plan,new Date()),false);
+  assert.deepEqual(pendingActions(db,{}, {...context,scope:{...context.scope,tasks:['messages']}}),[]);
+  assert.deepEqual(pendingActions(db,{}, {...context,plan:{accounts:{boss:'other'}}}),[]);
+  assert.throws(()=>pendingActions(db,{}, {...context,run:{reviewId:'one'}}),/单条确认/);
+  const page=dispatchPage({href:'https://www.zhipin.com/job_detail/job.html'},null,'投递简历');
+  await clickReserved(page,db,{id,runId,label:'投递简历'});
+  const result=finishAction(db,{id,status:'failed',platformRejected:true,evidence:'页面明确提示投递被拒绝'});
+  assert.equal(result.status,'failed');
+  assert.equal(listActions(db,'boss','demo',[])[0].body.platformRejected,true);
+  assert.deepEqual(pendingActions(db),[]);
 });
 
 test('只看机会不因本地旧来信反复启动模型，半自动仅对新内容拟稿',t=>{

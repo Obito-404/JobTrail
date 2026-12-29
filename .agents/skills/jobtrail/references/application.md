@@ -24,7 +24,7 @@
 1. 核对本轮指示、账号及授权，重新打开或复用实际岗位页、原会话。只投指定编号时沿用刚展示的对应关系。投递前核实岗位、投递状态和实际使用的简历版本。已有操作先核对历史。已开聊的岗位按[机会池](search.md#本地机会池)核实尚未发简历的依据，不能重复开聊。
 2. 新操作先 `reserve`，仅本次 `proceed:true` 允许一次执行。手动单次明确指定用 `selected`，其他授权用 `standing`。用户要求按独立持续授权处理时，逐项核对 `grant-save` 授予的账号和类型。看板任务含半自动单条确认按[本轮授权](schedule.md#确认模式与首次开聊)执行。
 3. 在[受控平台页](browser.md)调用 `scripts/workflows/browser.mjs` 的 `clickReserved`。仅手动单次明确授权且无运行 ID 时按[现场核对](#手动现场核对)传 `manual`。其他操作都用 `clickReserved(page,db,{id,label,runId})` 严格核验唯一控件，会话还需核实选中对象、末条非系统消息原生 ID 和方向。自动首次开聊仅限获准的 BOSS，要求唯一可见招呼预览与授权原文一致。无法核实时留草稿，禁止绕过检查或切换为手动执行。
-4. 若核验拦截且动作已标为 `failed`，直接报告未提交。对仍为 `pending` 的动作，只有确定未点击且没有其他执行者尝试，或有平台失败凭据时才用 `finish` 记为 `failed`。已尝试点击后断网、超时、仅打开窗口或结果不明，保留 `pending`，只核实原页，不重复点。已发消息另用 `messages-save` 保存实际内容和时间。
+4. 核验拦截且动作已标为 `failed` 时，直接报告未提交。点击超时、断网、仅打开窗口或找不到回执时，保留 `pending`，按[动作登记](#动作登记)核实原操作，不重复点。已发消息另用 `messages-save` 保存实际内容和时间。
 
 ## 动作选择
 
@@ -106,7 +106,13 @@ await clickReserved(page, db, {id, label:"立即沟通", manual:{account, jobId,
 
 自动跟进授权示例为 `{"kind":"followup","platform":"boss","account":"主账号","enabled":true}`。使用 `authorization:"standing"` 和 `operation:"follow-up:<最后一条我方消息 ID>"`，仅限已满足长期跟进间隔和次数的会话，需先在线核对末条消息。仅授权本轮或指定会话时用 `selected`。
 
-拿到 `proceed: true` 后执行一次。随后用 `finish` 写 `id`、`status`、`evidence`。平台确认使用 `verified`，平台明确拒绝或已确知未提交使用 `failed`，结果仍不明确使用 `pending`。确认投递后，有可核实日期或时间时可写 `eventDate`、`eventAt` 和 `dateLabel`。核实时用原动作 ID，历史同步可证实原投递并保留原简历版本。
+拿到 `proceed:true` 后执行一次。用 `finish` 写原动作 `id`、`status` 和实际核对依据 `evidence`。确认成功用 `verified`，有可核实日期或时间时可写 `eventDate`、`eventAt` 和 `dateLabel`。历史同步也可证实原投递并保留原简历版本。
+
+中断后先用 `pending --platform boss --account 账号` 查原动作，按需加 `--job 岗位ID` 或 `--thread 会话ID`。用 `actions` 补查原文和凭据。核对账号、目标和尝试时间后再写回结果。
+
+- `reserved` 表示已登记，未记录点击。确认确实未点击且没有其他执行者操作时，才可用 `failed` 结束登记。
+- `attachment` 表示已尝试打开附件弹窗。先核对原会话，只在同一次获准的发送流程中按原 ID 核对并确认一次。不得重开弹窗或重复发简历。
+- `attempted` 表示已尝试点击。结果不明用 `pending`，继续保留原动作。只有页面明确拒绝本次操作才用 `failed`，已尝试点击的动作同时传 `platformRejected:true`，在 `evidence` 写明平台拒绝的依据。超时、空白页和未找到记录都不能据此标记失败。
 
 ## 本轮投递统计
 

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openStore, saveActiveAccount, savePreferences, saveResume, listJobs } from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { openStore, saveActiveAccount, savePreferences, saveResume, saveJobs, listJobs } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { saveRoundReport, dailyRoundReport } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
 import { listOpportunities } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
 import { saveMatches } from '../.agents/skills/jobtrail/scripts/listings.mjs';
@@ -45,6 +45,28 @@ test('本地复核优先读已有详情，上一批移出机会池后继续下�
   const last=query(next.nextAfter);
   assert.equal(last.rows[0].id,'a');
   assert.equal(last.nextAfter,null);
+});
+
+test('恢复搜岗只提示读取本批列表之后保存的新鲜详情，仍须逐项评估',t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const {dir,db,input,handles,cv}=fixture(t);
+  const batch={...input,jobs:[job('a'),job('b'),job('c')]};
+  saveSearchBatch(db,batch);
+  t.mock.timers.tick(1000);
+  saveJobs(db,[{platform:'boss',id:'b',description:'已打开并核实的岗位详情'},
+    {platform:'boss',id:'c',description:'   '}]);
+  db.close();
+  const reopened=openStore(DatabaseSync,dir,true);
+  handles.push(reopened);
+  const status=searchStatus(reopened,input);
+  assert.deepEqual(status.next.savedDetailIds,['b']);
+  assert.deepEqual(status.next.visitIds,['a','c']);
+  assert.equal(status.remaining,3);
+  assert.equal(status.total.final.matched,0);
+  t.mock.timers.tick(24*60*60_000);
+  assert.deepEqual(searchStatus(reopened,input).next.visitIds,['a','b','c']);
+  assessSearch(reopened,{...input,matches:[match('a',cv.id),match('b',cv.id)],blocked:[{id:'c',reason:'无正文'}]});
+  assert.equal(searchStatus(reopened,input).next,null);
 });
 
 test('恢复备份同时回到相应批次，不能解除本机的外发暂停',async t=>{

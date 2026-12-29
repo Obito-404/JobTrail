@@ -62,8 +62,9 @@ export function latestSearchObservations(db, jobs, accounts) {
 
 // Recheck the same live evidence both when collecting and when saving a round.
 // A saved match establishes freshness, but later reviews still apply.
-export function cachedAssessments(db, jobs, accounts, prefs, resumeId) {
-  const fresh = jobs.filter(job => !job.matchStale && reusableMatch(job, prefs, resumeId));
+export function cachedAssessments(db, jobs, accounts, prefs, resumeId, initialFor) {
+  const now = Date.now();
+  const fresh = jobs.filter(job => reusableMatch(job, prefs, resumeId, now, initialFor?.(job.id)));
   const latest = latestSearchObservations(db, fresh, accounts);
   return new Map(fresh.map(job => {
     const row = latest.get(JSON.stringify([job.platform, job.id]));

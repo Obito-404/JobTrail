@@ -17,7 +17,7 @@
 找工作先运行 `node scripts/jobs.mjs opportunities --input -`，传 `{"phase":"assess","limit":20,"after":null}`。默认用偏好平台，也可重复指定 `--platform`。先核对完整 JD，再补缺项。每批保存后把 `nextAfter` 原样传给下一次的 `after`，返回 `null` 时结束。这样已处理的岗位离开队列也不会跳过下一批。仅查看时仍可用 `limit` 和 `offset` 或 `all:true`。列表标题已明确违反排除条件时，按实际标题记录低匹配依据并跳过详情。缺 JD 的岗位不能直接投递。`reasons` 说明具体阻塞，`needsMatch` 标识仍需匹配。
 
 - `ready` 对应看板「可投递」。岗位详情齐全，有当前简历的中高匹配结论。硬条件和最新有效评估中若有缺项，必须全部获准，按 `reviewCategories` 说明。用 `jobs` 按平台和 ID 读详情。该分组只说明岗位资格，仍需核对[本次授权](application.md#手动搜岗后的投递方式)、当前页面、账号、有效性、历史和实际简历。
-- chat 为已有沟通但没有确认发过简历。先查 pipeline、actions、chats，再核对原会话及当前岗位。verify 先核实历史操作和回执。已有动作凭据用 history-save 或原动作 finish。入口写「继续沟通」时，先核对原会话，避免重复发信。
+- chat 为已有沟通但没有确认发过简历。先查 pipeline、actions、chats，再核对原会话及当前岗位。verify 先用 `pending` 查原动作 ID 和核对提示。已有动作凭据用 history-save 或原动作 finish。入口写「继续沟通」时，先核对原会话，避免重复发信。
 - 已核实同账号、同岗位只有沟通，原会话和岗位页均确认尚未发简历，且有可用的正式投递入口时，按授权在 apply 的 reserve 里填 unsentEvidence，写明当前页面和会话的具体依据。半自动流程在 review-save 和单条确认时也核对这一项。需要有效的中高匹配，已拒绝、归档、已发过、待确认或进面试的岗位跳过。只允许正式投递，禁止重复首次开聊。没有确认凭据时继续留待核对。
 - assess 用当前简历比对 JD，按高、中、低或待核实逐条用 match-save 保存。优先核对缺项的原文、福利标签和公司卡片。实际没有披露的条件单独列明。先完成本批评估再开下一批，结束时复查仍未评估的岗位和原因。结束后单独汇报本地机会复核、实际发送和剩余数量，线上找岗统计只记实际搜到的岗位。
 
@@ -44,6 +44,8 @@
 
 仅打开 `detailIds` 中的岗位。已处理、待核实的历史动作、明确排除、本轮重复及有效缓存由程序处理。曾收录、此前明确失败或同公司其他岗位仍可参与筛选。用 `collectCandidateDetail` 采集或 `jobs-save` 补录详情，再用 `jobs` 读取最新 JD 和硬条件。实际投递前仍需核对并登记。
 
+列表可跳过重复匹配的前提是详情和分析都在 24 小时内，简历、岗位内容、求职方向和文字要求均未变。只改薪资门槛等硬条件时，程序重算筛选结果。新保存的中高匹配在当前列表和详情都通过时仍可复用。列表关键信息不全时先查详情，低匹配、待核实及旧版记录沿用严格检查。已有投递和回执待核实仍优先处理。
+
 每批核对后立即用 `search-assess --input -` 保存。沿用本批编号，按需分次提交，成功后只处理剩余岗位。下面是示例，实际依据必须来自当前岗位和简历。
 
 ```json
@@ -60,7 +62,7 @@
 
 - 长期偏好用 `matches`（同 `match-save`），与统计一起提交。临时条件只用 `assessments`，每项填 `id,status,reason`，不改写长期匹配。每个岗位每次只进一个列表。
 - `assessments.status` 为 `matched`、`excluded`、`review` 或 `already`。`review` 可传 `reviewCategories`（作息、薪资、学历、地点与距离、公司条件、岗位匹配、投递状态、其他）。详情页有既往投递或沟通凭据时，用 `already` 记录依据并补录历史。无法核对的填 `blocked`，不要编造匹配。结束前可在原批次补交已核实的结果。
-- 中断后用 `search-status` 查未完成的轮次。用 `--input -` 传 `{"roundId":"原编号"}` 查 `lastBatch.checkpoint`、`next` 和 `blocked`。先重新核对身份、页面，再按 `next.platform`、`next.batchId` 和 `next.detailIds` 处理剩余项。已保存的详情先在本地读。账号、偏好、简历或计划变化时另起一轮，恢复搜岗不授予外发权限。
+- 中断后用 `search-status` 查未完成的轮次。用 `--input -` 传 `{"roundId":"原编号"}` 查 `lastBatch.checkpoint`、`next` 和 `blocked`。按 `next.platform` 和 `next.batchId` 处理 `next.detailIds`。其中 `next.savedDetailIds` 是本批列表采集后保存且距今不到 24 小时的详情，先用 `jobs` 本地读取。`next.visitIds` 仍需核对身份和页面后查看。两组都要用 `search-assess` 记录结果。账号、偏好、简历或计划变化时另起一轮，恢复搜岗不授予外发权限。
 
 ## 本轮找岗统计
 

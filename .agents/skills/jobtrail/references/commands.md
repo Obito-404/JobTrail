@@ -42,7 +42,8 @@
 | `progress [--reply waiting\|replied\|unchecked] [--kind apply\|contact\|resume_sent] [--platform 51job] [--company 公司名]` | 按动作和回复状态查询本地进度。支持 `--account` 和 `--job`。 |
 | `progress-save` | 写入新核实的岗位或会话主状态和已读未回标记。返回本轮有变化的记录。 |
 | `pipeline [--stage 进展]` | 按当前进展 `currentStage` 查岗位和已读标记。支持 `--platform`、`--account`、`--job`、`--thread` 和 `--company`。 |
-| `reserve`、`finish` | 登记一次外部动作，再写回平台结果。 |
+| `reserve`、`finish` | 登记一次外部动作，再用原 ID 写回结果。已尝试点击后，只有平台明确拒绝才传 `platformRejected:true` 记失败。 |
+| `pending [--platform 51job] [--account 主账号] [--job <ID>] [--thread <ID>]` | 只读待核实动作，列出原编号、目标、时间、阶段和[核对方法](application.md#动作登记)。不含消息正文、简历和操作凭据。 |
 | `apply-report` | 按本轮目标和实际动作 ID 汇总各平台投递结果。提供 `roundId` 和 `revision` 时保存当日统计，无 ID 时只读。输入见[本轮投递统计](application.md#本轮投递统计)。 |
 | `actions [--platform 51job] [--account 主账号] [--job <ID>]` | 读取动作、确认状态与凭据。 |
 | `messages-save`、`messages [--platform 51job] [--account 主账号] [--thread <会话ID>]` | 按平台、账号、会话和消息 ID 保存并读取可见消息。 |

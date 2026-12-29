@@ -111,7 +111,8 @@ export function searchGroups(db, input) {
     const jobs = unique.length ? listJobs(db, platform, override, unique) : [];
     const stored = new Map(jobs.map(job => [job.id, job]));
     const candidates = jobs.filter(job => recorded.get(jobKey(platform,job.id))?.check?.status === 'cached');
-    const cache = cachedAssessments(db, candidates, activeAccounts(db), prefs, resumeId);
+    const cache = cachedAssessments(db, candidates, activeAccounts(db), prefs, resumeId,
+      id => recorded.get(jobKey(platform,id)).check.initial);
     const rows = unique.map(id => {
       const key = jobKey(platform, id);
       const job = recorded.has(key) ? stored.get(id) : null;

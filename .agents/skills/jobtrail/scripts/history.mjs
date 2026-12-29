@@ -8,16 +8,62 @@ export function pendingForJob(db,platform,account,jobId,excludeId) {
     .get(platform,account,excludeId ?? 0,jobId,jobId);
 }
 
-export function listActions(db, platform, account, jobIds) {
+export function listActions(db, platform, account, jobIds, {pendingOnly = false} = {}) {
   const ids = JSON.stringify(jobIds);
   return db?.prepare(`
     SELECT id, body, status, evidence, created_at, updated_at FROM actions
     WHERE (? IS NULL OR platform = ?) AND (? IS NULL OR account = ?)
+    ${pendingOnly ? "AND status='pending'" : ''}
     AND (? = '[]' OR (kind = 'apply' AND target IN (SELECT value FROM json_each(?)))
     OR json_extract(body, '$.jobId') IN (SELECT value FROM json_each(?)))
     ORDER BY id DESC
   `).all(platform ?? null, platform ?? null, account ?? null, account ?? null, ids, ids, ids)
     .map(row => ({ ...row, body: JSON.parse(row.body) })) ?? [];
+}
+
+// Keep the board and the CLI consistent without copying private action payloads.
+export function actionRecovery(action) {
+  if (!action.dispatchedAt) return {
+    stage:'reserved', label:'已登记，待核实', attemptedAt:null,
+    hint:'未记录点击。先核对原页面和执行进度，确认无人执行且确实未点击后，才能结束这次登记。',
+  };
+  if (action.kind === 'resume_sent' && !action.confirmedAt) return {
+    stage:'attachment', label:'附件待确认', attemptedAt:action.dispatchedAt,
+    hint:'已尝试打开附件确认框。核对原会话的附件记录和当前弹窗，不要重复点击「发简历」。',
+  };
+  const check = {
+    apply:'原岗位的投递记录', contact:'原岗位对应会话的首条招呼',
+    message:'原会话的发信记录', resume_sent:'原会话的附件发送记录',
+  }[action.kind];
+  return { stage:'attempted', label:'已尝试，待核实', attemptedAt:action.confirmedAt ?? action.dispatchedAt,
+    hint:'只核对' + check + '。未找到回执时保留待核实，不要重复发送。' };
+}
+
+// Opening a chat can be verified from either the job or its conversation.
+const conversationKinds = ['contact','message','resume_sent'];
+export function hasPendingConversation(db, platform, account) {
+  return !!db.prepare(`SELECT 1 FROM actions WHERE platform=? AND account=? AND status='pending'
+    AND kind IN (SELECT value FROM json_each(?)) LIMIT 1`).get(platform,account,JSON.stringify(conversationKinds));
+}
+
+export function pendingActions(db, {platform, account, job, thread} = {}, context) {
+  if (context?.run.reviewId) throw new Error('单条确认只核对 review-item 指定的目标');
+  const items = [];
+  for (const {id, body:action, created_at:createdAt} of listActions(db,platform,account,job ?? [],{pendingOnly:true})) {
+    const {kind} = action;
+    const jobAction = kind === 'apply' || kind === 'contact';
+    const threadId = jobAction ? null : action.target;
+    if (thread && thread !== threadId) continue;
+    if (context) {
+      const {tasks,platforms} = context.scope;
+      if (!platforms.includes(action.platform) || context.plan.accounts[action.platform] !== action.account) continue;
+      const inScope = (tasks.includes('jobs') && jobAction) || (tasks.includes('messages') && conversationKinds.includes(kind));
+      if (!inScope) continue;
+    }
+    items.push({ id, platform:action.platform, account:action.account, kind, createdAt,
+      jobId:kind === 'apply' ? action.target : action.jobId ?? null, threadId, ...actionRecovery(action) });
+  }
+  return items;
 }
 
 export function threadLinks(db) {

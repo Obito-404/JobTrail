@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import {
   openStore, saveActiveAccount, savePreferences, saveManualApply, saveResume, saveJobs, saveMatches,
-  listActions, reserveAction, transaction, validateDispatch,
+  listActions, listJobs, reserveAction, transaction, validateDispatch,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { listOpportunities } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
 import { saveFavorite } from '../.agents/skills/jobtrail/scripts/listings.mjs';
@@ -66,6 +66,76 @@ const strictBounds = {
   allowReviewCategories:['薪资','公司条件','作息'],
 };
 const crossing = {minEmployees:50,maxEmployees:150};
+
+test('硬条件独立重算，满足新门槛的岗位复用分析，投递前再次检查最新门槛', t => {
+  const {db,match,check,reserve}=fixture(t,{monthlyMinCny:10000});
+  const read=()=>listJobs(db,job.platform,{},[job.id])[0];
+  match();
+  const original=read().match;
+  t.mock.timers.tick(1000);
+  savePreferences(db,{monthlyMinCny:11000});
+  check('ready');
+  const sparse=saveSearchBatch(db,{...account,jobs:[{id:job.id,title:job.title,company:job.company}]});
+  assert.deepEqual(sparse.detailIds,[job.id]);
+  const batch=saveSearchBatch(db,{...account,jobs:[job]});
+  assert.deepEqual(batch.detailIds,[]);
+  assert.equal(batch.reused[0].status,'matched');
+  const report=saveRoundReport(db,'search',{roundId:'reuse',observed:{zhaopin:[job.id]},receipts:batch.receipts});
+  assert.equal(report.total.final.matched,1);
+  assert.deepEqual(read().match,original);
+  savePreferences(db,{monthlyMinCny:13000});
+  assert.equal(read().matchStale,false);
+  assert.equal(read().screen.status,'excluded');
+  assert.equal(saveSearchBatch(db,{...account,jobs:[job]}).reused.length,0);
+  assert.throws(reserve,/薪资下限不足/);
+  savePreferences(db,{monthlyMinCny:10500});
+  const {id}=reserve();
+  const [{body}]=listActions(db,job.platform,account.account,[job.id]);
+  savePreferences(db,{monthlyMinCny:13000});
+  assert.throws(()=>transaction(db,()=>validateDispatch(db,id,body)),/薪资下限不足/);
+});
+
+test('语义条件、岗位事实或分析时效变化会停止复用，旧版与非正向结论仍严格检查',t=>{
+  const {db,match,resumeId}=fixture(t,{monthlyMinCny:10000});
+  const read=()=>listJobs(db,job.platform,{},[job.id])[0];
+  match();
+  for (const change of [{roles:['产品经理']},{required:['带团队']},{preferred:['会日语']}]) {
+    assert.equal(listJobs(db,job.platform,change,[job.id])[0].matchStale,true);
+  }
+  saveJobs(db,[{...job,workScheduleEvidence:'周末双休',workSchedule:'double_weekend'}]);
+  assert.equal(read().matchStale,true);
+  match();
+  t.mock.timers.tick(24*60*60_000);
+  assert.deepEqual(saveSearchBatch(db,{...account,jobs:[job]}).detailIds,[job.id]);
+  match();
+  db.prepare("UPDATE jobs SET body=json_remove(body,'$.match.contentBasis') WHERE job_id=?").run(job.id);
+  assert.equal(read().matchStale,false);
+  savePreferences(db,{monthlyMinCny:11000});
+  assert.equal(read().matchStale,true);
+  for (const level of ['review','low']) {
+    saveMatches(db,[{...job,role:job.title,level,resumeId,strengths:[],reason:'需进一步核实',advice:'暂缓'}]);
+    assert.equal(read().matchStale,false);
+    savePreferences(db,{monthlyMinCny:level==='review'?10000:11000});
+    assert.equal(read().matchStale,true);
+  }
+});
+
+test('改筛选条件不覆盖已有投递或待核实记录，公司人数跨界仍须拦截',t=>{
+  const {db,match,report,reserve}=fixture(t,{monthlyMinCny:10000});
+  saveJobs(db,[{...job,companySize:crossing}]);
+  match();
+  savePreferences(db,strictBounds);
+  assert.equal(listOpportunities(db,[]).counts.ready,0);
+  assert.throws(reserve,/公司人数/);
+  savePreferences(db,{companySize:null});
+  report('uncertain','review',['投递状态']);
+  savePreferences(db,{monthlyMinCny:11000});
+  assert.equal(listOpportunities(db,[]).counts.ready,0);
+  assert.throws(reserve,/投递状态|核实/);
+  report('already','already');
+  savePreferences(db,{monthlyMinCny:10000});
+  assert.throws(reserve,/已处理|已有|核对/);
+});
 
 test('人数跨界不能被公司条件放行，列表、缓存、报告、机会池和投递登记一致', t => {
   const {db,match,check,reserve,resumeId} = fixture(t, strictBounds);

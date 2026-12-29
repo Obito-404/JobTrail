@@ -444,7 +444,7 @@
                 <td data-label="平台">{{ platforms[row.platform] || row.platform }}<small>{{ row.city || '城市未标注' }}<template v-if="row.distanceKm != null"> · {{ row.distanceKm.toFixed(1) }} km</template></small></td>
                 <td data-label="动作">{{ mode === 'records' ? contact(row) : eventKind(row) }}</td>
                 <td :data-label="mode === 'records' ? '进展' : '结果'">
-                  <span v-if="mode === 'events'" class="pill" :class="row.result">{{ results[row.result] }}</span>
+                  <span v-if="mode === 'events'" class="pill" :class="row.result">{{ row.recovery?.label ?? results[row.result] }}</span>
                   <template v-else>
                     <span class="pill" :class="recordStage(row)">{{ interviewLabels[recordStage(row)] || stages[recordStage(row)] }}</span>
                     <button class="edit-record-stage" type="button" @click="openRecord(row)">{{row.interview||row.currentStage==='interview'?'查看面试':'查看沟通'}}</button>
@@ -520,8 +520,13 @@
         </div>
         <h3 v-if="detailEvents.length">操作记录</h3>
         <div class="event-line" v-for="event in detailEvents" :key="event.id">
-          <time>{{ formatDate(event.date, event.at) }}</time>
-          <div><strong>{{ eventKind(event) }}</strong> <span class="pill" :class="event.result">{{ results[event.result] }}</span><p v-if="event.proof">{{ event.proof }}</p></div>
+          <time v-if="event.recovery?.attemptedAt">尝试于 {{ pretty(event.recovery.attemptedAt) }}</time>
+          <time v-else-if="event.recovery && event.loggedAt">登记于 {{ pretty(event.loggedAt) }}</time>
+          <time v-else>{{ formatDate(event.date, event.at) }}</time>
+          <div><strong>{{ eventKind(event) }}</strong> <span class="pill" :class="event.result">{{ event.recovery?.label ?? results[event.result] }}</span>
+            <p v-if="event.recovery">操作 #{{ event.id }} · {{ event.recovery.hint }}</p>
+            <p v-if="event.proof">{{ event.proof }}</p>
+          </div>
         </div>
       </div>
     </dialog>

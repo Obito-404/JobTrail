@@ -745,6 +745,17 @@ test('按平台和动作打开投递明细，保留只开聊、已读未回与�
   assert.doesNotMatch(history,/智能产品经理/);
 });
 
+test('待核实列表和操作详情展示核实阶段、原编号与处理提示',async()=>{
+  const snapshot=readSnapshot(emptyDir);
+  const row={id:197,platform:'boss',kind:'apply',title:'工程师',result:'pending',
+    recovery:{label:'已尝试，待核实',hint:'只核对原岗位的投递记录。',attemptedAt:'2026-01-01T12:30:00Z'}};
+  snapshot.events=[row];
+  const html=await renderView(snapshot,'records',{mode:'events',detailMode:'events',detailItem:row});
+  assert.match(html,/已尝试，待核实/);
+  assert.match(html,/尝试于/);
+  assert.match(html,/操作 #197 · 只核对原岗位的投递记录/);
+});
+
 test('未回复岗位单列，已发简历总数仍能打开包含归档的完整明细', () => {
   const snapshot = readSnapshot(emptyDir);
   snapshot.summary.unanswered = 1;

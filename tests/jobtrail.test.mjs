@@ -573,6 +573,27 @@ test('已授权代投只登记一次，已确认投递保留简历与独立读�
   assert.equal(listHistory(db,null,null,[]).length,1);
 });
 
+test('pending 命令与看板展示同一条核实指引，隐藏简历和操作正文',t=>{
+  const {db,directory}=fixture(t);
+  saveJobs(db,[listing]);
+  const cv=saveResume(db,directory,resume);
+  const {id}=reserveAction(db,{...thread,kind:'apply',authorization:'selected',resumeId:cv.id,onlineResumeVersion:'私有简历版本'});
+  const pending=(...flags)=>roundReport(directory,'pending',{},null,flags);
+  const [item]=pending('--platform','boss','--account','A','--job','job');
+  assert.equal(item.id,id);
+  assert.equal(item.jobId,'job');
+  assert.equal(item.stage,'reserved');
+  assert.doesNotMatch(JSON.stringify(item),/私有简历版本|部署知识库|resumeId/);
+  assert.deepEqual(pending('--account','B'),[]);
+  assert.deepEqual(pending('--job','other'),[]);
+  const event=readSnapshot(directory).events.find(row=>row.id===id);
+  assert.equal(event.recovery.hint,item.hint);
+  assert.equal(event.recovery.account,undefined);
+  finishAction(db,{id,status:'failed',evidence:'核实未点击'});
+  assert.deepEqual(pending(),[]);
+  assert.equal(readSnapshot(directory).events.find(row=>row.id===id).recovery,undefined);
+});
+
 test('同岗位的正式投递回执待核实时，即使聊天发过简历也暂停跟进，核实后恢复',t=>{
   const {db,directory}=fixture(t);
   saveJobs(db,[listing]);

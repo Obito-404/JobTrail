@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { nonnegativeInteger, now, platformId, requiredString, stringList, transaction } from '../core.mjs';
 import { activeAccounts, currentResumeRow, effectivePrefs } from '../profile.mjs';
+import { listJobs, recentDetail } from '../listings.mjs';
 import { searchGroups, summarizeSearch } from '../search-report.mjs';
 import { writeSearchResults } from '../round-reports.mjs';
 import { runContext } from '../scheduler/authorization.mjs';
@@ -106,7 +107,24 @@ export function searchStatus(db,input={},runId) {
     if (input.roundId != null) throw new Error('找不到增量搜岗任务');
     return {open:[]};
   }
-  if (input.roundId != null) return describe(load(db,input,runId));
+  if (input.roundId != null) {
+    const state=load(db,input,runId);
+    const result=describe(state);
+    if (result.next) {
+      // Saving a detail and submitting its assessment are separate operations.
+      // Only a detail checked after this list observation can save a revisit.
+      const {platform,detailIds}=result.next;
+      const group=state.groups.find(g=>g.platform===platform);
+      const listed=new Map(group.rows.map(row=>[row.id,Date.parse(row.observedAt)]));
+      const jobs=listJobs(db,platform,state.session.override,detailIds);
+      const time=Date.now();
+      const saved=new Set(jobs.filter(job=>recentDetail(job,time) && Date.parse(job.detailCheckedAt)>listed.get(job.id))
+        .map(job=>job.id));
+      result.next.savedDetailIds=detailIds.filter(id=>saved.has(id));
+      result.next.visitIds=detailIds.filter(id=>!saved.has(id));
+    }
+    return result;
+  }
   const run=context(db,runId);
   const open=[];
   const rows=db.prepare(`SELECT s.round_id,s.body,r.updated_at FROM search_sessions s

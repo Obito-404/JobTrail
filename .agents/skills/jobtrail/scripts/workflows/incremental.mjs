@@ -1,5 +1,6 @@
 import { saveSetting, transaction } from '../core.mjs';
 import { listPipeline } from '../progress.mjs';
+import { hasPendingConversation } from '../history.mjs';
 import { recordSync } from '../repair.mjs';
 import { runContext } from '../scheduler/authorization.mjs';
 import { readState } from '../scheduler/state.mjs';
@@ -13,7 +14,7 @@ const auditAfter = 2 * 60 * 60_000;
 // Only skip a full read after a successful, account-bound baseline. Local work
 // can become due without any visible change on the platform.
 export function needsAttention(db, platform, account, plan, now) {
-  if (db.prepare("SELECT 1 FROM actions WHERE platform=? AND account=? AND status='pending' LIMIT 1").get(platform,account)) return true;
+  if (hasPendingConversation(db,platform,account)) return true;
   const {mode, progress} = plan.config;
   const review = mode === 'review';
   if (!review && !progress.reply && !progress.followup) return false;

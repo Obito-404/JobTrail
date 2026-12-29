@@ -403,6 +403,14 @@ export function finishAction(db, input) {
     if (!current) throw new Error('动作记录不存在');
     if (current.status !== 'pending') return { id: input.id, status: current.status };
     const action = JSON.parse(current.body);
+    // A click may have reached the platform even when the browser timed out.
+    // Releasing this reservation makes a new send possible.
+    if (status === 'failed' && action.dispatchedAt) {
+      if (input.platformRejected !== true) {
+        throw new Error('已尝试点击，只有平台明确拒绝才可用 platformRejected:true 标记失败。结果不明保留 pending，只核对原动作。');
+      }
+      action.platformRejected = true;
+    }
     if (action.kind === 'resume_sent' && status === 'verified' && !action.confirmedAt) {
       throw new Error('请先完成附件发送确认，已有发送记录请通过 history-save 核实');
     }
@@ -415,7 +423,7 @@ export function finishAction(db, input) {
       db.prepare("UPDATE actions SET target=?, operation='' WHERE id=?").run(verified.target,input.id);
     }
     db.prepare('UPDATE actions SET body = ?, status = ?, evidence = ?, updated_at = ? WHERE id = ?')
-      .run(verified ? JSON.stringify(verified) : current.body, status, evidence, checkedAt, input.id);
+      .run(JSON.stringify(verified ?? action), status, evidence, checkedAt, input.id);
     if (verified?.kind === 'apply') {
       const { platform, account, target, threadId } = verified;
       const replied = listProgress(db, platform, account, [target], { replyStatus: 'replied' }).length > 0;

@@ -100,7 +100,8 @@ function writeBatch(db,input,runId,priorRows) {
   const context = locationContext(db);
   for (const job of jobs) checks.set(job.id, screenListing(job, observed.get(job.id), prefs, context));
   const candidates = jobs.filter(job => checks.get(job.id).status === 'detail');
-  const cached = cachedAssessments(db, candidates, [{platform,account}], prefs, currentResumeRow(db)?.id);
+  const cached = cachedAssessments(db, candidates, [{platform,account}], prefs, currentResumeRow(db)?.id,
+    id => checks.get(id).initial);
   const reused = [];
   for (const [id, assessment] of cached) {
     if (assessment.status === 'already') checks.set(id, assessment);

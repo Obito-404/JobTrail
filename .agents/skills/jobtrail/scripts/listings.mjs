@@ -336,8 +336,7 @@ export function listJobs(db, platform, override, jobIds) {
     const job = JSON.parse(row.body);
     const fit = screen(job, prefs, undefined, context);
     const matchStale = Boolean(job.match && (job.match.resumeId !== resumeId ||
-      job.match.basis !== matchBasis(job, prefs) ||
-      (job.match.reuseBasis && !sameMatchInputs(job, savedPrefs)) ||
+      !sameAssessmentInputs(job, prefs, savedPrefs) ||
       (fit.salaryRangeMatches && ['low', 'review'].includes(job.match.level) && obsoleteSalaryReason(job.match.reason))));
     const item = { ...job, firstSeen: row.first_seen, lastSeen: row.last_seen, matchStale, screen: fit };
     return { ...item, applicationCheck: applicationDecision(fit, savedMatchAssessment(item), prefs) };
@@ -397,16 +396,30 @@ export function currentApplicationCheck(job, observation, prefs, resumeId, { ver
   return { model, decision, hasDetail, ready, already };
 }
 
-// Exclude timestamps and UI-only fields. Old assessments remain visible but
-// are not reused until their full set of inputs has been recorded.
+// All facts used by a detailed review, excluding capture times and UI state.
+function detailFacts(job) {
+  return [job.availability?.status,job.district,job.workSchedule,job.workScheduleEvidence,job.monthlyMaxCny,
+    job.companyProfile,job.workplaceCoordinates?.map(({lat,lng,crs})=>[lat,lng,crs])];
+}
+
+function contentBasis(job, base) {
+  return createHash('sha256').update(JSON.stringify([base,...detailFacts(job)])).digest('hex');
+}
+
+// A positive resume comparison survives changes to hard filters, which screen()
+// rechecks on every read. Older and negative assessments can mix in filter reasons.
+function sameAssessmentInputs(job, prefs, savedPrefs) {
+  const base = matchBasis(job, prefs);
+  if (job.match.contentBasis) return job.match.contentBasis === contentBasis(job, base);
+  return job.match.basis === base && (!job.match.reuseBasis || sameMatchInputs(job, savedPrefs));
+}
+
 function reuseBasis(job, prefs, legacy = false) {
   const { greeting, followupDays, maxFollowups, ...criteria } = prefs;
   // Review permissions affect action eligibility, not the resume/JD comparison.
   // Keep the key in place for compatibility with existing default profiles.
   if (!legacy) criteria.allowReviewCategories = [];
-  return createHash('sha256').update(JSON.stringify([matchBasis(job,prefs),criteria,
-    job.availability?.status,job.district,job.workSchedule,job.workScheduleEvidence,job.monthlyMaxCny,
-    job.companyProfile,job.workplaceCoordinates?.map(({lat,lng,crs})=>[lat,lng,crs])])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([matchBasis(job,prefs),criteria,...detailFacts(job)])).digest('hex');
 }
 
 function sameMatchInputs(job, prefs) {
@@ -415,11 +428,23 @@ function sameMatchInputs(job, prefs) {
     || (prefs.allowReviewCategories?.length > 0 && saved === reuseBasis(job, prefs, true));
 }
 
-export function reusableMatch(job, prefs, resumeId, now=Date.now()) {
+function recent(value, now) {
+  const age = now - Date.parse(value);
+  return age >= 0 && age < 24*60*60_000;
+}
+
+export function recentDetail(job, now) {
+  return typeof job.description === 'string' && !!job.description.trim() && recent(job.detailCheckedAt, now);
+}
+
+export function reusableMatch(job, prefs, resumeId, now=Date.now(), initial) {
   const match = job.match;
-  if (!match || match.resumeId!==resumeId || !job.description || job.availability?.status==='closed') return null;
-  const age = now - Math.min(Date.parse(match.assessedAt),Date.parse(job.detailCheckedAt));
-  if (!(age>=0 && age<24*60*60_000) || !sameMatchInputs(job,prefs)) return null;
+  if (!match || job.matchStale || match.resumeId!==resumeId || job.availability?.status==='closed') return null;
+  if (!recent(match.assessedAt, now) || !recentDetail(job, now)) return null;
+  // After a preference change, require both the current listing and the stored
+  // detail to pass before skipping the detail visit. Sparse cards need a recheck.
+  const screened = initial === 'eligible' && job.screen?.status === 'eligible' && match.contentBasis && job.matchStale === false;
+  if (!screened && !sameMatchInputs(job,prefs)) return null;
   return savedMatchAssessment(job);
 }
 
@@ -446,6 +471,9 @@ export function writeMatches(db, inputs, runId) {
        reason: requiredString(input.reason, '匹配依据'), advice: requiredString(input.advice, '建议'),
        role: requiredString(input.role, '岗位方向'), basis: matchBasis(job, prefs), reuseBasis:reuseBasis(job,prefs), assessedAt: new Date().toISOString(),
      };
+     if (['high','medium'].includes(job.match.level)) {
+       job.match.contentBasis = contentBasis(job, job.match.basis);
+     }
      if (job.match.level === 'review') {
        const categories = stringList(input.reviewCategories ?? ['岗位匹配'], '匹配待核实分类');
        job.match.reviewCategories = [...new Set(categories.map(label=>choice(label, reviewCategoryLabels, '待核实原因分类')))];

@@ -12,7 +12,7 @@ import { buildLifecycle } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs
 import { activeAccounts } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
 import {
-  currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
+  actionRecovery, currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { platforms } from '../.agents/skills/jobtrail/scripts/platforms.mjs';
 import { savedMatchAssessment } from '../.agents/skills/jobtrail/scripts/listings.mjs';
@@ -195,6 +195,7 @@ function buildSnapshot(db) {
       city: record?.city ?? job?.location ?? action.job?.location ?? null,
       url: publicJobUrl(known?.jobUrl ?? action.jobUrl) ?? record?.url ?? publicJobUrl(job?.url ?? action.job?.url),
       proof: proof(row.evidence),
+      ...(row.status === 'pending' ? { recovery:actionRecovery(action) } : {}),
     };
     if (record) {
       record.city ??= event.city;

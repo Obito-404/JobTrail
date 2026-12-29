@@ -160,6 +160,7 @@ export function runPrompt(profile, plan, run, selected = run.selected) {
     run.reviewId ? '只执行用户已确认的一条操作。用 review-item 读取目标与原文，先核实页面，内容或对象变化立即跳过。禁止扩大范围。' :
       config.mode === 'review' ? '只准备候选及回复、跟进草稿，使用 review-save 保存给用户确认，严禁自动发送。' : '',
     run.attempt ? '本轮是补查。先核实未确认的动作，不可直接重发。' : '',
+    !run.reviewId ? '先用 pending 查看本轮范围内未核实的操作。按原 ID 核对平台记录，结果不明保留 pending，禁止重发。' : '',
   ].filter(Boolean).join('\n');
   return { id: run.id, prompt };
 }

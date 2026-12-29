@@ -13,7 +13,7 @@ import { resolveRunId } from './scheduler/state.mjs';
 import { readActivity, recordActivity, reportStep } from './scheduler/activity.mjs';
 import { pendingReviews, saveReview } from './workflows/review.mjs';
 import {
-  choice, finishAction, historyKinds, listActions, listHistory, listMessages, listPipeline, listProgress,
+  choice, finishAction, historyKinds, listActions, pendingActions, listHistory, listMessages, listPipeline, listProgress,
   openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, saveGrant, saveManualApply,
   saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
 } from './store.mjs';
@@ -43,7 +43,7 @@ const writers = new Set([
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
 const readers = new Set(['profile', 'automation', 'intervals','run-log', 'review-item', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
-  'summary', 'outbound', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'opportunities', 'prefs-preview', 'resume-versions',
+  'summary', 'outbound', 'pending', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'opportunities', 'prefs-preview', 'resume-versions',
   'chats', 'drafts', 'greeting-draft', 'resume-text', 'search-report', 'search-status', 'apply-report', 'interviews']);
 
 function jsonInput(file) {
@@ -333,6 +333,7 @@ async function main() {
         thread: values.thread,
       });
       case 'actions': return listActions(db, platform, values.account, values.job ?? []);
+      case 'pending': return pendingActions(db, {...values, platform}, context);
       case 'messages-save': return saveMessages(db, input,runId);
       case 'messages': return listMessages(db, platform, values.account, values.thread);
     }
