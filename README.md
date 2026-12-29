@@ -210,6 +210,7 @@ npm run package
 <summary>演示与发布检查</summary>
 
 - `node scripts/demo.mjs` 使用虚构数据启动看板，禁用后台执行。
+- `node scripts/check-lifecycle.mjs` 在临时数据库中验证同一岗位从搜岗、投递、跟进、两轮面试到入职的流程，另测拒绝、归档等分支。招聘平台与时间均为模拟。加 `--json` 可输出各阶段的记录。
 - `node scripts/check-package.mjs` 验证解压、依赖安装、看板接口和简历编辑器。
 - `node scripts/check-skill.mjs` 在临时用户目录验证独立技能的首次安装和复查。
 
