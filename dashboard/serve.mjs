@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { companyRule, effectivePrefs, listPipeline, openStore, saveFavorite, syncHistory } from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { companyRule, effectivePrefs, listPipeline, openStore, saveFavorite, syncHistory, transaction } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { saveThreadSettings, setArchived, setClarifying } from '../.agents/skills/jobtrail/scripts/followups.mjs';
 import { saveCompany } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { InterviewError, saveInterview } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
@@ -23,7 +23,7 @@ import {
 
 export const dashboardPort = 47680;
 export const databaseIdentity = directory => createHash('sha256').update(directory).digest('hex').slice(0, 20);
-export const dashboardIdentity = databaseIdentity(import.meta.url);
+export const dashboardIdentity = databaseIdentity(import.meta.url + '#revision-1');
 
 // Bundle only when the editor is opened. All code and fonts stay on this
 // machine, and the offline statistics snapshot needs no editor runtime.
@@ -116,8 +116,9 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
   const map = createMapService(directory);
   let places = new Map();
 
-  function dashboard() {
-    const snapshot = readSnapshot(directory);
+  function dashboard(since, day) {
+    const snapshot = readSnapshot(directory,since,day);
+    if (!snapshot) return null;
     places = new Map(snapshot.workplaceJobs.flatMap(job =>
       job.places.map(place => [place.id, { ...place, city: job.city }])));
     return snapshot;
@@ -130,9 +131,14 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
     return place;
   }
 
-  function changeRecord(input) {
+  function edit(work) {
     const db = openStore(DatabaseSync, directory, true);
-    try {
+    try { return transaction(db,()=>work(db)); }
+    finally { db.close(); }
+  }
+
+  function changeRecord(input) {
+    edit(db=>{
       const item = listPipeline(db, null, null, [], {includeUnlinked:true}).find(row => recordKey(row) === input.key);
       if (!item) throw new MapError('这条记录已变化，请刷新后重试。', 409);
       if (input.action === 'handled' && item.threadId && item.needsReply) {
@@ -152,7 +158,7 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
       } else {
         throw new MapError('请核对所选公司或会话。');
       }
-    } finally { db.close(); }
+    });
     return dashboard();
   }
 
@@ -160,8 +166,7 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
     if (typeof input.platform !== 'string' || typeof input.id !== 'string' || !input.company) {
       throw new MapError('请选择本地岗位。');
     }
-    const db = openStore(DatabaseSync, directory, true);
-    try {
+    const compact = edit(db=>{
       if (input.action === 'applied') {
         const saved = db.prepare('SELECT body FROM jobs WHERE platform=? AND job_id=?').get(input.platform, input.id);
         const job = saved && JSON.parse(saved.body);
@@ -192,14 +197,12 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
         if (input.blocked && rule?.mode !== 'blocked') saveCompany(db, { name: job.company, mode: 'blocked' });
         if (!input.blocked && rule?.mode === 'blocked') saveCompany(db, { name: rule.name, mode: 'remove' });
       } else throw new MapError('请核对收藏或屏蔽操作。');
-    } finally { db.close(); }
-    return dashboard();
+    });
+    return compact ?? dashboard();
   }
 
   function changeInterview(input) {
-    const db = openStore(DatabaseSync, directory, true);
-    let saved;
-    try {
+    const saved = edit(db=>{
       const keys = input.recordKeys ?? (input.recordKey ? [input.recordKey] : []);
       if (!Array.isArray(keys) || keys.some(k=>typeof k !== 'string') || new Set(keys).size !== keys.length) {
         throw new InterviewError('请选择有效的投递记录。');
@@ -212,8 +215,8 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
         const savedJob = row.jobId && jobs.get(row.platform,row.jobId);
         return { ...row, city: savedJob ? JSON.parse(savedJob.body).location : null };
       });
-      saved = saveInterview(db, input, sources);
-    } finally { db.close(); }
+      return saveInterview(db, input, sources);
+    });
     return { ...dashboard(), savedInterviewId: saved.id };
   }
 
@@ -310,7 +313,11 @@ export function createDashboardServer(directory, { execute, checkLogin, watchPla
 
       if (req.method === 'GET') {
         if (path === '/api/health') return json(res, { app: 'jobtrail-dashboard', database: databaseIdentity(directory), dashboard:dashboardIdentity });
-        if (path === '/api/dashboard') return json(res, dashboard());
+        if (path === '/api/dashboard') {
+          const snapshot = dashboard(url.searchParams.get('since'),url.searchParams.get('day'));
+          if (!snapshot) return res.writeHead(204).end();
+          return json(res,snapshot);
+        }
         if (path === '/api/map') return json(res, map.state());
         if(path==='/resume-document.mjs'){
           editorBundle??=editorScript().catch(error=>{editorBundle=null;throw error;});

@@ -13,9 +13,9 @@ import { resolveRunId } from './scheduler/state.mjs';
 import { readActivity, recordActivity, reportStep } from './scheduler/activity.mjs';
 import { pendingReviews, saveReview } from './workflows/review.mjs';
 import {
-  choice, finishAction, historyKinds, listActions, pendingActions, listHistory, listMessages, listPipeline, listProgress,
+  choice, dataRevision, finishAction, historyKinds, listActions, pendingActions, listHistory, listMessages, listPipeline, listProgress,
   openStore, platformId, progressStages, readProfile, replyStatuses, requiredString, saveGrant, saveManualApply,
-  saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory,
+  saveJobProgress, saveJobs, saveMessages, savePreferences, saveResume, syncHistory, transaction,
 } from './store.mjs';
 import { activeAccounts, resumeVersion, resumeVersions, restoreResume, saveActiveAccount, saveCompany } from './profile.mjs';
 import { saveFavorite, saveMatches } from './listings.mjs';
@@ -43,7 +43,7 @@ const writers = new Set([
   'progress-save', 'company-save', 'match-save', 'thread-save', 'sync-save', 'favorite-save', 'resume-restore', 'chat-save', 'boss-interviews-save',
 ]);
 const readers = new Set(['profile', 'automation', 'intervals','run-log', 'review-item', 'schedule-plan', 'jobs', 'actions', 'history', 'progress', 'pipeline', 'messages',
-  'summary', 'outbound', 'pending', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'opportunities', 'prefs-preview', 'resume-versions',
+  'summary', 'revision', 'outbound', 'pending', 'analytics', 'repair-plan', 'followups', 'inbox', 'favorites', 'opportunities', 'prefs-preview', 'resume-versions',
   'chats', 'drafts', 'greeting-draft', 'resume-text', 'search-report', 'search-status', 'apply-report', 'interviews']);
 
 function jsonInput(file) {
@@ -147,6 +147,8 @@ async function main() {
   const db = openStore(DatabaseSync, directory, writing);
   const [platform] = selected;
   try {
+    // All reads in one CLI response see the same committed SQLite snapshot.
+    if (!writing) db?.exec('BEGIN');
     const context = runId && command !== 'finish' ? runContext(db, runId) : null;
     if (context) {
       if (platform && !context.scope.platforms.includes(platform)) throw new Error('平台不在本轮计划内');
@@ -166,6 +168,7 @@ async function main() {
       }
     }
     switch (command) {
+      case 'revision': return {dataRevision:dataRevision(db)};
       case 'automation': return automationStatus(db);
       case 'outbound': return outboundStatus(db);
       case 'outbound-save': return saveOutbound(db,input);
@@ -195,14 +198,12 @@ async function main() {
       }
       case 'schedule-plan': {
         if (platform) throw new Error('定时任务请用 --input 中的 platforms 指定平台');
-        db?.exec('BEGIN');
         return context ? schedulePlan(context.profile, context.scope, {dashboardRun:true}) : schedulePlan(readProfile(db), input);
       }
       case 'profile': {
         if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('本轮条件应为 JSON 对象');
-        db?.exec('BEGIN');
         if (context && !values.brief) return context.profile;
-        return readProfile(db, values.input ? input : undefined, { brief:values.brief });
+        return readProfile(db, values.input ? input : undefined, { brief:values.brief, editable:!context });
       }
       case 'greeting-draft': return greetingDraft(db,input);
       case 'draft-save': {
@@ -211,7 +212,6 @@ async function main() {
         return saveDraft(db,input);
       }
       case 'drafts': {
-        db?.exec('BEGIN');
         const platforms = context ? context.scope.platforms : [platform];
         return platforms.filter(id=>!platform || id===platform).flatMap(id=>
           listDrafts(db,id,context?.plan.accounts[id] ?? values.account,values.thread));
@@ -223,23 +223,19 @@ async function main() {
           .map(({messages,...meta})=>values.thread ? {...meta,messages} : meta);
       }
       case 'prefs-preview': {
-        db?.exec('BEGIN');
         const { before, after, search, exclusions } = previewSelection(db, input);
         return { before, after, search, exclusions };
       }
       case 'search-report': {
         if (savingReport) return saveRoundReport(db, 'search', input, runId);
-        db?.exec('BEGIN');
         return searchReport(db, input);
       }
       case 'apply-report': {
         if (savingReport) return saveRoundReport(db, 'apply', input);
-        db?.exec('BEGIN');
         return applyReport(db, input);
       }
       case 'favorites':
       case 'jobs':
-        db?.exec('BEGIN');
         return listCurrentJobs(db, platform, input, values.job ?? [], command === 'favorites');
       case 'favorite-save': return saveFavorite(db, input);
       case 'resume-text': {
@@ -273,9 +269,11 @@ async function main() {
       case 'thread-save': return saveThreadSettings(db, input);
       case 'sync-save': return recordSync(db, input, runId);
       case 'interview-save': {
-        const result=registerInterview(db,input);
-        recordActivity(db,runId,'interview',input.platform);
-        return result;
+        return transaction(db,()=>{
+          const result=registerInterview(db,input);
+          recordActivity(db,runId,'interview',input.platform);
+          return result;
+        });
       }
       case 'boss-interviews-save': return syncBossInterviews(db, input,runId);
       case 'interviews': return readInterviews(db).filter(entry=>!platform||entry.platform===platform||entry.platformAppointments?.some(row=>row.platform===platform));
@@ -288,16 +286,19 @@ async function main() {
         }).filter(t => values.account || !standards.has(t.platform) || standards.get(t.platform) === t.account)
           .filter(t => command === 'inbox' ? t.needsReply : t.followupReady);
       }
-      case 'prefs-save': return savePreferences(db, input);
+      case 'prefs-save': {
+        const {versions,...changes} = input;
+        return savePreferences(db,changes,versions ?? null);
+      }
       case 'manual-apply-save': {
-        if (!input || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'mode')) {
-          throw new Error('请只传入投递方式 mode，按当前求职平台和已核实账号保存');
+        if (!input || Object.keys(input).some(k=>!['mode','versions'].includes(k)) || !Object.hasOwn(input, 'mode')) {
+          throw new Error('请传入投递方式 mode 和 profile 返回的 versions');
         }
-        return saveManualApply(db, input.mode);
+        return saveManualApply(db,input.mode,input.versions ?? null);
       }
       case 'resume-save': {
         requiredString(input.content, '已确认的简历正文');
-        return saveResume(db, directory, input);
+        return saveResume(db,directory,{...input,currentId:input.currentId ?? null});
       }
       case 'grant-save': return saveGrant(db, input);
       case 'account-save': return saveActiveAccount(db, input);
@@ -306,13 +307,11 @@ async function main() {
       case 'search-batch': return saveSearchBatch(db, input,runId);
       case 'search-assess': return assessSearch(db, input,runId);
       case 'search-status':
-        db?.exec('BEGIN');
         return searchStatus(db, input,runId);
       case 'search-finish': return finishSearch(db, input,runId);
       case 'opportunities': {
         if (context && (context.run.reviewId || !context.scope.tasks.includes('jobs') || !context.scope.platforms.length || input.override ||
             selected.some(id => !context.scope.platforms.includes(id)))) throw new Error('请按本轮找岗范围读取机会池');
-        db?.exec('BEGIN');
         return listOpportunities(db, selected.length ? selected : context?.scope.platforms ?? [], input);
       }
       case 'reserve': return await reserveForExecution(db,input,runId);
@@ -346,6 +345,7 @@ try {
   const result = await main();
   process.stdout.write(JSON.stringify(result, null, 2) + '\n');
 } catch (error) {
-  process.stdout.write(JSON.stringify({ error: error.message }) + '\n');
+  process.stdout.write(JSON.stringify({ error: error.message,
+    ...(error.conflicts ? {status:error.status,conflicts:error.conflicts} : {}) }) + '\n');
   process.exitCode = 1;
 }

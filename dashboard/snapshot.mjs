@@ -6,13 +6,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { publicJobUrl } from '../.agents/skills/jobtrail/scripts/job-links.mjs';
 import { chatKey } from '../.agents/skills/jobtrail/scripts/messages.mjs';
 import { workplacePlaces } from '../.agents/skills/jobtrail/scripts/locations.mjs';
-import { buildInsights, selectJobs } from '../.agents/skills/jobtrail/scripts/insights.mjs';
+import { readOverview } from '../.agents/skills/jobtrail/scripts/insights.mjs';
+import { nextFollowupChange } from '../.agents/skills/jobtrail/scripts/followups.mjs';
 import { dailyJobDetails } from '../.agents/skills/jobtrail/scripts/round-reports.mjs';
 import { buildLifecycle } from '../.agents/skills/jobtrail/scripts/lifecycle.mjs';
-import { activeAccounts } from '../.agents/skills/jobtrail/scripts/profile.mjs';
 import { interviewEnded, interviewGroup, interviewLabels, interviewStatuses, readInterviews } from '../.agents/skills/jobtrail/scripts/interviews.mjs';
 import {
-  actionRecovery, currentResumeRow, effectivePrefs, listActions, listHistory, listJobs, listPipeline, openStore, progressStages,
+  actionRecovery, dataRevision, listHistory, openStore, progressStages,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
 import { platforms } from '../.agents/skills/jobtrail/scripts/platforms.mjs';
 import { savedMatchAssessment } from '../.agents/skills/jobtrail/scripts/listings.mjs';
@@ -115,16 +115,10 @@ function compareInterviews(a, b) {
   return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
 }
 
-function buildSnapshot(db) {
-  const savedJobs = listJobs(db, undefined, {}, []);
-  const jobs = new Map(savedJobs.map(job => [jobKey(job.platform, job.id), job]));
+function buildSnapshot(db, now) {
+  const {sources,selection,report} = readOverview(db,now);
+  const {jobs:savedJobs,byId:jobs,pipeline,actions,prefs,accounts} = sources;
   const history = new Map(listHistory(db, undefined, undefined, []).map(event => [event.id, event]));
-  const allThreads = listPipeline(db, undefined, undefined, [], { includeUnlinked:true });
-  const pipeline = allThreads.filter(row => !row.messageOnly || jobs.has(jobKey(row.platform,row.jobId)));
-  const now = new Date();
-  const prefs = effectivePrefs(db);
-  const accounts = activeAccounts(db);
-  const selection = selectJobs(savedJobs, pipeline, prefs, now, accounts);
   const byJob = new Map();
   const byThread = new Map();
   const latest = {};
@@ -175,7 +169,6 @@ function buildSnapshot(db) {
     }
   }
 
-  const actions = listActions(db, undefined, undefined, []);
   const events = actions.map(row => {
     const action = row.body;
     const known = history.get(row.id);
@@ -242,7 +235,7 @@ function buildSnapshot(db) {
     related.push(row);
     relatedRecords.set(id, related);
   }
-  const sources = { history: [...history.values()], actions, pipeline, jobs: savedJobs, resumeId:currentResumeRow(db)?.id };
+  sources.history = [...history.values()];
   const details = dailyJobDetails(db, sources, accounts, true, day.format(now));
   const currentDetails = details.current ?? details;
   const { byListing: lifecycle, byRecord } = buildLifecycle(sources, currentDetails, prefs, accounts);
@@ -321,7 +314,8 @@ function buildSnapshot(db) {
     });
   }
   return {
-    generatedAt: new Date().toISOString(), savedJobs: savedJobs.length, latest,
+    generatedAt: now.toISOString(), refreshAt: nextFollowupChange(sources.allThreads,prefs,now),
+    savedJobs: savedJobs.length, latest,
     platformStats, records, events, interviews: interviews.sort(compareInterviews),
     interviewLabels: { ...interviewLabels, interview: '邀约待确认' },
     allowReviewCategories: prefs.allowReviewCategories,
@@ -329,15 +323,20 @@ function buildSnapshot(db) {
     setup: { resume: Boolean(sources.resumeId), locations: !!prefs.locations.length,
       roles: !!prefs.roles.length, salary: prefs.monthlyMinCny != null || prefs.monthlyMaxCny != null, platforms: !!prefs.platforms.length },
     workplaceJobs, activityJobs,
-    ...buildInsights(db, savedJobs, pipeline, actions, prefs, now, selection, allThreads),
+    ...report,
   };
 }
 
-export function readSnapshot(directory) {
+export function readSnapshot(directory, since, previousDay) {
   const db = openStore(DatabaseSync, directory, false);
   try {
     db?.exec('BEGIN');
-    const snapshot = buildSnapshot(db);
+    // Compare and read in the same transaction so a concurrent commit can
+    // never be acknowledged by the browser before its rows are visible.
+    const revision = dataRevision(db);
+    const now = new Date();
+    const unchanged = revision !== 'legacy' && since === revision && (previousDay == null || previousDay === day.format(now));
+    const snapshot = unchanged ? null : {dataRevision:revision,...buildSnapshot(db,now)};
     db?.exec('COMMIT');
     return snapshot;
   } finally {

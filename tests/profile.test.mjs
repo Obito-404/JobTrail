@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -14,8 +14,9 @@ import { extractPdfText } from '../dashboard/resume-pdf.mjs';
 import {
   openStore, saveResume, readProfile, savePreferences, saveSetting, saveJobs, reserveAction,
   finishAction, listJobs, saveMatches, saveCompany, syncHistory, saveChat, greetingDraft,
-  saveActiveAccount, setting, manualApplyGrant,
+  dataRevision, saveActiveAccount, saveMessages, setting, manualApplyGrant, transaction,
 } from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { backupStore, restoreStore } from '../.agents/skills/jobtrail/scripts/backup.mjs';
 
 const draft = { id: null, label: '测试简历', content: '工作经历\n负责知识库试点', facts: ['支持内部检索'] };
 const listing = { platform:'boss',id:'1',company:'测试公司',title:'开发',location:'深圳',monthlyMinCny:12000 };
@@ -45,6 +46,135 @@ async function http(t, directory) {
   });
   return { get, post, origin, send: (path, body) => post(body, origin, path) };
 }
+
+function client(directory) {
+  const script=fileURLToPath(new URL('../.agents/skills/jobtrail/scripts/jobs.mjs',import.meta.url));
+  const env={...process.env,JOBTRAIL_DATA_DIR:directory};
+  delete env.JOBTRAIL_RUN_ID;
+  return (cmd,input,expected=0)=>{
+    const args=['--no-warnings',script,cmd,'--data-dir',directory];
+    if(input!==undefined)args.push('--input','-');
+    const result=spawnSync(process.execPath,args,{env,input:JSON.stringify(input),encoding:'utf8',windowsHide:true});
+    assert.equal(result.status,expected,result.stderr||result.stdout);
+    return JSON.parse(result.stdout);
+  };
+}
+
+test('聊天与网页共用字段版本，异字段可合并，同字段双向拦截且简历不被部分覆盖',async t=>{
+  const {directory,db}=fixture(t);
+  const cli=client(directory);
+  const {get,post}=await http(t,directory);
+  const original=saveResume(db,directory,draft);
+  const initial=cli('profile');
+  const page=await (await get()).json();
+  assert.deepEqual(page.versions,initial.versions);
+  const update=await post({preferences:{roles:['工程师']},versions:page.versions,
+    resume:{...draft,id:original.id,content:'新的项目经历'}});
+  assert.equal(update.status,200);
+  const saved=await update.json();
+  const stale=cli('prefs-save',{roles:['旧方向'],locations:['广州'],versions:initial.versions},1);
+  assert.deepEqual(stale.conflicts,['roles']);
+  assert.equal(stale.status,409);
+  assert.deepEqual(readProfile(db).preferences.locations,[]);
+  assert.equal(cli('prefs-save',{roles:['无版本']},1).status,409);
+  assert.equal(cli('resume-save',{...draft,currentId:original.id},1).status,409);
+  assert.equal(cli('resume-save',draft,1).status,409);
+  cli('prefs-save',{locations:['深圳'],versions:initial.versions});
+  const cv=cli('resume-save',{...draft,currentId:saved.resume.id,content:'更新后的项目经历'});
+  const latest=await (await get()).json();
+  assert.equal(latest.resume.id,cv.id);
+  assert.deepEqual(latest.preferences.locations,['深圳']);
+  assert.deepEqual(latest.preferences.roles,['工程师']);
+  const conflict=await post({versions:saved.versions,preferences:{locations:['杭州']},resume:saved.resume});
+  assert.equal(conflict.status,409);
+  assert.deepEqual((await conflict.json()).conflicts,['locations','resume']);
+  assert.deepEqual((await (await get()).json()).preferences,latest.preferences);
+  const info=cli('profile');
+  assert.deepEqual(info.versions,latest.versions);
+  assert.equal(info.resumes[0].content,latest.resume.content);
+});
+
+test('聊天不能沿用换号前的直投资格或在清空下限时覆盖网页新改的薪酬上限',async t=>{
+  const {db,directory}=fixture(t);
+  const cli=client(directory);
+  const {get,post}=await http(t,directory);
+  const account=id=>saveActiveAccount(db,{platform:'boss',account:id,label:'同名账号',evidence:'已核实'});
+  account('a');
+  cli('prefs-save',{roles:['开发'],locations:['深圳'],platforms:['boss'],monthlyMinCny:12000});
+  const {versions}=cli('profile');
+  assert.equal((await post({versions,preferences:{monthlyMaxCny:20000}})).status,200);
+  assert.deepEqual(cli('prefs-save',{versions,monthlyMinCny:0},1).conflicts,['monthlyMaxCny']);
+  const before=cli('profile');
+  account('b');
+  assert.deepEqual(cli('manual-apply-save',{mode:'direct',versions:before.versions},1).conflicts,['manualApply']);
+  assert.equal(cli('manual-apply-save',{mode:'direct'},1).status,409);
+  assert.equal(manualApplyGrant(db,'boss','b'),null);
+  const fresh=await (await get()).json();
+  assert.equal(fresh.preferences.monthlyMaxCny,20000);
+  cli('manual-apply-save',{mode:'direct',versions:fresh.versions});
+  assert.equal((await (await get()).json()).preferences.manualApply,'direct');
+  assert.ok(manualApplyGrant(db,'boss','b'));
+});
+
+test('数据版本与提交原子生效，回滚和后台心跳不刷新，备份恢复不能复用旧快照',async t=>{
+  const {db,directory}=fixture(t);
+  const {get}=await http(t,directory);
+  const read=async()=> (await get('/api/dashboard')).json();
+  const check=before=>get('/api/dashboard?since='+before.dataRevision+'&day='+before.summary.day);
+  const before=await read();
+  assert.equal((await check(before)).status,204);
+  assert.equal((await get('/api/dashboard?since='+before.dataRevision+'&day=2000-01-01')).status,200);
+  saveSetting(db,'workerLease',{time:Date.now()});
+  assert.equal(dataRevision(db),before.dataRevision);
+  const other=openStore(DatabaseSync,directory);
+  try {
+    assert.throws(()=>transaction(db,()=>{
+      savePreferences(db,{roles:['将回滚']});
+      assert.notEqual(dataRevision(db),before.dataRevision);
+      assert.equal(dataRevision(other),before.dataRevision);
+      throw new Error('模拟中断');
+    }),/模拟中断/);
+  } finally {other.close();}
+  assert.equal((await check(before)).status,204);
+  const backup=await backupStore(directory);
+  const cli=client(directory);
+  cli('prefs-save',{roles:['开发']});
+  const after=await (await check(before)).json();
+  assert.equal(after.setup.roles,true);
+  assert.equal(after.dataRevision,cli('revision').dataRevision);
+  assert.equal((await check(after)).status,204);
+  await restoreStore(directory,{id:backup.id,confirm:true});
+  const restored=await (await check(after)).json();
+  assert.equal(restored.setup.roles,false);
+  assert.notEqual(restored.dataRevision,before.dataRevision);
+});
+
+test('首次打开空看板不建库，后台首次写入后可读，关联岗位的聊天和统计口径一致',async t=>{
+  const {directory}=fixture(t,false);
+  const {get}=await http(t,directory);
+  const cli=client(directory);
+  const empty=await (await get('/api/dashboard')).json();
+  assert.equal(empty.dataRevision,'empty');
+  assert.equal(openStore(DatabaseSync,directory),null);
+  const db=openStore(DatabaseSync,directory,true);
+  try {
+    savePreferences(db,{platforms:['boss'],locations:['深圳'],roles:['开发']});
+    saveJobs(db,[listing]);
+    saveMessages(db,[{platform:'boss',account:'test',jobId:listing.id,threadId:'thread',id:'a',
+      direction:'incoming',text:'模拟招呼',sentAt:new Date().toISOString()}]);
+  } finally {db.close();}
+  const live=await (await get('/api/dashboard?since=empty&day='+empty.summary.day)).json();
+  assert.equal(live.records.length,1);
+  assert.equal(live.workplaceJobs[0].tracked,true);
+  const {generatedAt,...summary}=cli('summary');
+  assert.deepEqual({...live.summary,generatedAt:undefined},{...summary,generatedAt:undefined});
+  assert.deepEqual(live.effectiveness,cli('analytics'));
+  assert.equal(cli('prefs-preview',{}).after.untracked,0);
+  const pool=cli('opportunities');
+  assert.equal(pool.counts.ready,0);
+  assert.equal(pool.rows[0].phase,'chat');
+  assert.equal(live.workplaceJobs[0].lifecycle.phase,pool.rows[0].phase);
+});
 
 test('独立偏好页不返回简历或版本，提交偏好不保存简历草稿',async t=>{
   const {db,directory}=fixture(t);
@@ -287,7 +417,7 @@ test('本轮搜岗与网页共用初筛，临时调整和跨会话保存分别�
   assert.deepEqual(cli('profile').search, original.search);
   assert.deepEqual((await (await get()).json()).search, original.search);
 
-  cli('prefs-save', temporary);
+  cli('prefs-save', {...temporary,versions:original.versions});
   const saved = await (await get()).json();
   assert.deepEqual(saved.search, round.search);
   const updated = await send('/api/profile', { preferences: { locations: ['深圳'] }, versions: saved.versions });

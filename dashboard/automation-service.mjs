@@ -31,6 +31,7 @@ export function automationRequest(directory, input) {
     } else if (input?.resumePlatform) resumePlatform(db,input);
     else if (input?.decision) decideReview(db,input);
     else if (input !== undefined) return saveAutomation(db,input);
+    db?.exec('BEGIN');
     return automationStatus(db);
   });
   return { ...info, cliAvailable:Boolean(codexPath()), worker:workerStatus(directory), supportsLogin:Boolean(loginHandler) };

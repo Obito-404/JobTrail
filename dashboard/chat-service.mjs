@@ -53,21 +53,16 @@ export function readPendingChat(directory,key) {
 export function updatePendingChat(directory,input) {
   const db = openStore(DatabaseSync,directory,true);
   try {
-    function current() {
-      const result = pendingChat(db,input.key);
-      if (!input.messageKey || messageKey(result.thread)!==input.messageKey) {
+    transaction(db,()=>{
+      const {thread,candidates} = pendingChat(db,input.key);
+      if (!input.messageKey || messageKey(thread)!==input.messageKey) {
         throw new ProfileError('有更新的来信，请重新查看。',409);
       }
-      return result;
-    }
-    if (input.action==='handled') {
-      const {thread} = current();
-      saveThreadSettings(db,{...thread,handledId:thread.latestMessageId});
-      return;
-    }
-    if (input.action!=='link') throw new ProfileError('请选择处理方式。');
-    transaction(db,()=>{
-      const {thread,candidates} = current();
+      if (input.action==='handled') {
+        saveThreadSettings(db,{...thread,handledId:thread.latestMessageId});
+        return;
+      }
+      if (input.action!=='link') throw new ProfileError('请选择处理方式。');
       const record = candidates.find(r=>recordKey(r)===input.recordKey);
       if (!record) throw new ProfileError('请选择同平台、同账号且尚未关联会话的投递。',409);
       upsertJobProgress(db,{platform:record.platform,account:record.account,

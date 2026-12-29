@@ -7,13 +7,14 @@
 | 命令 | 用途与输入 |
 |---|---|
 | `doctor [--platform 51job] [--local]` | 本机依赖、浏览器、简历和偏好检查。默认检查前程无忧、BOSS 直聘、猎聘和智联招聘。登录检测范围与实际搜岗、投递范围分开。可重复传入 `--platform` 限定范围，`--local` 仅检查本机。读取 `platforms[].login` 的实际结果，按[登录状态核实](browser.md#登录状态核实)处理。 |
-| `profile [--brief] [--input file.json]` | `--brief` 返回 `outbound` 外发状态、偏好、[手动直投状态](profile.md#手动搜岗后) `manualApply`、本轮条件、住址配置标记和当前简历名称与 ID。`search` 是本轮条件摘要和缺项，可用 `--input` 临时覆盖。完整模式另含简历内容、账号和独立授权。`resumes` 返回当前一份或空列表。 |
-| `prefs-save` | 持久化合并偏好，传入这次明确要长期修改的字段。只传要改的字段。 |
-| `prefs-preview` | 只读试算本地岗位。返回本轮条件、修改前后数量和主要排除原因。输入格式同 `prefs-save`。 |
+| `profile [--brief] [--input file.json]` | `--brief` 返回 `outbound` 外发状态、偏好、[手动直投状态](profile.md#手动搜岗后) `manualApply`、本轮条件、住址配置标记和当前简历名称与 ID。`search` 是本轮条件摘要和缺项，可用 `--input` 临时覆盖。完整模式另含简历内容、账号和独立授权。`resumes` 返回当前一份或空列表。手动读取时同时返回 `versions` 和 `dataRevision`。 |
+| `revision` | 只读本机业务数据版本 `dataRevision`，与看板快照一致。仅比较是否相同，不能用于替代写入版本或判断先后。 |
+| `prefs-save` | 只传长期修改的字段和原 `profile.versions`，两者放在同一层。仅首次创建偏好可以省略版本。不同字段按最新值合并。 |
+| `prefs-preview` | 只读试算本地岗位。传偏好字段，省略 `versions`。返回本轮条件、修改前后数量和主要排除原因。 |
 | `resume-text` | 读取当前简历正文，或从当前 PDF 原件提取文字。传 `{"file":"PDF 的绝对路径"}` 可先提取新文件。结果供核对和编辑，未读出文字的页码在 `unreadablePages`。 |
-| `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，有原件时另传绝对路径 `file`。 |
+| `resume-save` | 将用户确认的简历保存为当前简历并返回 `id`。传 `label`、`content` 和 `facts`，同时传 `currentId`，取原 `profile.resumes[0].id`，无简历用 `null`。有原件时另传绝对路径 `file`。 |
 | `resume-versions`、`resume-restore` | 列出本地历史版本、预览指定内容，或确认后切换唯一的当前简历。 |
-| `manual-apply-save` | 长期设置[手动搜岗后的投递方式](application.md#手动搜岗后的投递方式)。传 `{"mode":"skip"}` 只筛选，或 `{"mode":"direct"}` 授权已选平台当前核实的账号直投。兼容 `{"mode":"ask"}`，默认只筛选。仅本次的指令不写入。 |
+| `manual-apply-save` | 长期设置[手动搜岗后的投递方式](application.md#手动搜岗后的投递方式)。传 `mode` 和原 `profile.versions`。`skip` 只筛选，`direct` 授权已选平台当前核实的账号直投。兼容 `ask`，默认只筛选。仅本次的指令不写入。 |
 | `grant-save` | 按平台和账号分别设置持续代投 `apply`、自动回复 `reply`、主动跟进 `followup`，省略 kind 时为代投。暂停时指定同样的类型和账号，传 `enabled: false`。 |
 | `automation` | 读取看板的[自动求职](schedule.md)计划、可选平台、账号变更、下次时间、异常和最近运行。 |
 | `intervals` | 读取手动和自动共用的 `values`、版本 `revision`、默认值与范围 `fields`。只读本机数据。 |

@@ -1,6 +1,6 @@
 import { chinaDate, employerKey, setting } from './core.mjs';
-import { listActions } from './history.mjs';
-import { activeAccounts, describeSearch, effectivePrefs } from './profile.mjs';
+import { jobSources } from './lifecycle.mjs';
+import { activeAccounts, describeSearch, effectivePrefs, validatedPreferences } from './profile.mjs';
 import { listJobs } from './listings.mjs';
 import { startingSalary } from './salary.mjs';
 import { listPipeline } from './progress.mjs';
@@ -82,11 +82,10 @@ function counts(rows) {
 }
 
 export function previewSelection(db, changes) {
-  const prefs = effectivePrefs(db, changes);
-  const pipeline = listPipeline(db, null, null, []);
+  const prefs = validatedPreferences(db,changes);
+  const {jobs,pipeline,accounts,prefs:stored} = jobSources(db);
   const now = new Date();
-  const accounts = activeAccounts(db);
-  const current = selectJobs(listJobs(db, null, {}, []), pipeline, effectivePrefs(db), now, accounts);
+  const current = selectJobs(jobs,pipeline,stored,now,accounts);
   const rows = Object.keys(changes).length
     ? selectJobs(listJobs(db, null, changes, []), pipeline, prefs, now, accounts) : current;
   const scoped = rows.filter(row => row.inScope);
@@ -230,6 +229,14 @@ export function buildInsights(db, jobs, pipeline, actions, prefs = effectivePref
     salary: breakdown('salary'), copy } };
 }
 
+export function readOverview(db, now = new Date()) {
+  const sources = jobSources(db);
+  const {jobs,pipeline,actions,prefs,accounts,allThreads} = sources;
+  const selection = selectJobs(jobs,pipeline,prefs,now,accounts);
+  const report = buildInsights(db,jobs,pipeline,actions,prefs,now,selection,allThreads);
+  return {sources,selection,report};
+}
+
 export function insights(db) {
-  return buildInsights(db, listJobs(db, null, {}, []), listPipeline(db, null, null, []), listActions(db, null, null, []));
+  return readOverview(db).report;
 }

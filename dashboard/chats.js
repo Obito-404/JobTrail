@@ -4,6 +4,7 @@
   async function request(key,param='key',body=null) {
     const path = './api/profile/chats' + (key ? '?'+param+'=' + encodeURIComponent(key) : '');
     const options = {headers:{'X-JobTrail-Profile':'1'},cache:'no-store'};
+    if (!body && typeof AbortSignal!=='undefined' && AbortSignal.timeout) options.signal=AbortSignal.timeout(15000);
     if(body){
       options.method='POST';
       options.headers['Content-Type']='application/json';
@@ -39,6 +40,26 @@
     },
     methods: {
       time(value) { return value ? clock.format(new Date(value)) : ''; },
+      async syncSaved() {
+        if (!this.$refs.dialog.open) return;
+        if (this.fetching || this.loading || this.saving) return false;
+        const seq=this.seq, key=this.active?.key;
+        const all=await request();
+        const thread=key && all.find(item=>item.key===key);
+        const [pending,messages]=thread ? await Promise.all([
+          thread.unlinkedReview ? request(key,'pending') : null,request(key),
+        ]) : [];
+        if (seq!==this.seq || this.saving || !this.$refs.dialog.open) return false;
+        this.threads=all;
+        if (!thread) {
+          if (key) this.back();
+          return;
+        }
+        if (this.pending?.messageKey!==pending?.messageKey) this.record='';
+        this.active=thread;
+        this.messages=messages;
+        this.pending=pending;
+      },
       async open(key,scope='') {
         this.clear();
         this.scope=scope;

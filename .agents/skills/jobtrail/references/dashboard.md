@@ -4,6 +4,8 @@
 
 用 `doctor --local` 返回的 `dashboard.path` 定位看板目录。若 `dashboard.status` 为 `needs_install`，按[安装与复查](setup.md)的看板范围征得同意后安装并复查。进入看板目录运行 `node start.mjs --summary`。命令读取本地数据库，输出看板网址和按平台统计的 JSON。Windows 可双击项目根目录下的「打开投递看板.cmd」，macOS 用「打开投递看板.command」。`node update.mjs --summary` 可刷新本地静态快照 `dashboard/index.html`，页面源码保存在 `dashboard/index.template.html`。需要指定数据目录时追加 `--data-dir`。
 
+连接本机服务时，前台看板每 5 秒检查本地变更，切回页面时立即检查。自动求职页单独更新计划和执行状态。简历和偏好正在编辑时保留草稿，同一项发生冲突时不会覆盖。直接打开 `dashboard/index.html` 只显示生成时的离线快照。刷新看板只读本机记录，不会访问招聘平台。
+
 「偏好 → [手动搜岗后](profile.md#手动搜岗后)」设置用户主动找岗时是否直投。「自动求职」`#automation` 单独管理定时任务。用户要求停发时区分[暂停计划与完全停发](schedule.md#暂停计划与完全停发)。
 
 看板与技能按[同一规则](profile.md#偏好与档案)筛选。薪资按招聘月薪下限判断。公司人数与必选范围仅部分重叠时，在「全部岗位 → 待核实 → 仍需核实」查看，不进入「可投递」。允许「公司条件」不明也不放行这类岗位。

@@ -89,6 +89,7 @@
       return {
         snapshot: { ...defaults, ...JSON.parse(document.getElementById('jobtrail-data').textContent) },
         connected: location.protocol !== 'file:', loadError: '', refreshing: false, expandedTasks: {},
+        checking:false, refreshRequested:false, viewsRevision:null, lastPlanCheck:0,
         navigation, period: 14, pointIndex: null,
         view: requestedView(), drafts:{resume:false,preferences:false,automation:false}, mode: 'records', filters: filters(), page: 0, pageSize: 20,
         automation:null, automationError:'', automationRequest:0, decisionPending:false, decisionNotice:'',
@@ -108,15 +109,16 @@
       if (this.view==='automation') this.loadAutomation();
       else this.reloadDashboard();
       if (this.connected) {
-        this.autoTimer = setInterval(() => { if (!document.hidden) this.loadAutomation(); }, 20000);
-        document.addEventListener('visibilitychange',this.loadAutomation);
+        this.autoTimer = setInterval(this.pollDashboard,5000);
+        document.addEventListener('visibilitychange',this.pollDashboard);
       }
       if (location.hash === '#chats') this.$refs.chats?.open();
     },
     beforeUnmount() {
       window.removeEventListener('hashchange', this.readView);
-      document.removeEventListener('visibilitychange',this.loadAutomation);
+      document.removeEventListener('visibilitychange',this.pollDashboard);
       clearInterval(this.autoTimer);
+      this.connected = false;
     },
     computed: {
       autoProblem() {
@@ -385,31 +387,72 @@
       },
       async loadAutomation() {
         if (!this.connected || document.hidden) return;
+        this.lastPlanCheck = Date.now();
         const request = ++this.automationRequest;
         try {
           const info = await window.JobTrailProfileRequest(null,'/automation');
           if (this.automationRequest !== request) return;
-          const last = info.runs[0];
-          const refresh = this.automation && last && (last.finishedAt !== this.automation.runs[0]?.finishedAt ||
-            JSON.stringify(last.receipts)!==JSON.stringify(this.automation.runs[0]?.receipts));
           this.updateAutomation(info);
-          if (refresh && !this.refreshing && this.view!=='automation') this.reloadDashboard(false);
         } catch {
           if (this.automationRequest === request) this.automationError = '无法读取自动求职计划，请重新打开本地看板。';
         }
       },
-      async reloadDashboard(includeAutomation = true) {
-        if (!this.connected || this.refreshing) return;
-        this.refreshing = true;
+      pollDashboard(event) {
+        if (!this.connected || document.hidden) return;
+        if (this.view==='automation') return this.loadAutomation();
+        if (this.saving || this.$refs?.interviews?.saving || this.$refs?.chats?.saving) return;
+        return this.reloadDashboard(Boolean(event) || Date.now()-this.lastPlanCheck>=20000,true);
+      },
+      async syncOpenViews() {
+        const revision = this.snapshot.dataRevision;
+        if (!revision || (revision!=='legacy' && this.viewsRevision===revision)) return;
+        const panels = ['profile','resume','chats','map'].map(key=>this.$refs?.[key]).filter(Boolean);
+        const done = await Promise.all(panels.map(panel=>panel.syncSaved?.()));
+        if (!done.includes(false)) this.viewsRevision=revision;
+      },
+      async reloadDashboard(includeAutomation = true, conditional = false) {
+        if (!this.connected) return;
+        if (this.checking) {
+          if (!conditional) this.refreshRequested=true;
+          return;
+        }
+        this.checking = true;
+        this.refreshing = !conditional;
         if (includeAutomation) this.loadAutomation();
+        const before = this.snapshot;
         try {
-          const response = await fetch('./api/dashboard');
+          const expired = before.refreshAt && Date.now()>=Date.parse(before.refreshAt);
+          const query = conditional && !expired && before.dataRevision
+            ? '?since='+encodeURIComponent(before.dataRevision)+'&day='+encodeURIComponent(before.summary.day) : '';
+          const response = await fetch('./api/dashboard'+query,{cache:'no-store',
+            signal:typeof AbortSignal!=='undefined' && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined});
           if (!response.ok) throw new Error();
-          this.snapshot = await response.json();
+          const snapshot = response.status===204 ? null : await response.json();
+          // A save can complete while the GET is in flight. Never roll it back
+          // in memory or replace a pending edit with a background response.
+          if (!this.connected || before!==this.snapshot || this.saving) return;
+          if (snapshot) {
+            if (!includeAutomation && snapshot.dataRevision!==before.dataRevision) this.loadAutomation();
+            const detail = this.detailItem;
+            if (detail && this.$refs?.detailDialog?.open) {
+              const current = this.detailMode==='records' ? snapshot.records.find(r=>r.key===detail.key)
+                : snapshot.events.find(e=>e.id===detail.id && e.platform===detail.platform);
+              if (!current) this.$refs.detailDialog.close();
+              this.detailItem=current ?? null;
+            }
+            this.snapshot = snapshot;
+          }
+          await this.syncOpenViews();
           this.loadError = '';
         } catch {
-          this.loadError = '无法刷新看板数据，请重新启动看板后刷新。';
-        } finally { this.refreshing = false; }
+          this.loadError = '本地数据暂时无法刷新，已保留当前内容，稍后自动重试。';
+        } finally {
+          this.refreshing = this.checking = false;
+          if (this.refreshRequested) {
+            this.refreshRequested=false;
+            this.reloadDashboard();
+          }
+        }
       },
       rate(value) { return value == null ? '—' : (value * 100).toFixed(1) + '%'; },
       go(id){
@@ -541,7 +584,8 @@
             const card=this.snapshot.workplaceJobs.find(item=>item.platform===platform && item.id===id && item.company===company);
             if (card) {
               card.favoriteAt=snapshot.favorite.favoriteAt;
-              this.snapshot.summary.favorites=this.snapshot.workplaceJobs.filter(item=>item.favoriteAt).length;
+              const favorites=this.snapshot.workplaceJobs.filter(item=>item.favoriteAt).length;
+              this.snapshot={...this.snapshot,summary:{...this.snapshot.summary,favorites}};
             } else await this.reloadDashboard(false);
           } else this.snapshot = snapshot;
           this.listingNotice = action === 'favorite' ? (input.favorite ? '已加入我的收藏。' : '已取消收藏。')

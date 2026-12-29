@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import gcoord from 'gcoord';
-import { openStore } from '../.agents/skills/jobtrail/scripts/store.mjs';
+import { openStore, setting, saveSetting as writeSetting } from '../.agents/skills/jobtrail/scripts/store.mjs';
 
 const HOME = 'dashboardHome';
 const AMAP_KEY = 'dashboardAmapKey';
@@ -24,11 +24,6 @@ function point(value) {
     throw new MapError('请选择有效的地图位置。');
   }
   return { lat, lng };
-}
-
-function setting(db, name) {
-  const row = db?.prepare('SELECT body FROM settings WHERE name = ?').get(name);
-  return row ? JSON.parse(row.body) : null;
 }
 
 function pointsExist(db) {
@@ -84,6 +79,7 @@ export function createMapService(directory, { request = fetch } = {}) {
   function withDatabase(write, work) {
     const db = openStore(DatabaseSync, directory, write);
     try {
+      if (!write) db?.exec('BEGIN');
       return work(db);
     } finally {
       db?.close();
@@ -95,14 +91,11 @@ export function createMapService(directory, { request = fetch } = {}) {
   }
 
   function saveSetting(name, value) {
-    withDatabase(true, db => db.prepare(
-      'INSERT INTO settings (name, body) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET body = excluded.body',
-    ).run(name, JSON.stringify(value)));
+    withDatabase(true, db => writeSetting(db,name,value));
   }
 
   function savePoint(id, value, replace = true) {
     return withDatabase(true, db => {
-      db.exec('CREATE TABLE IF NOT EXISTS dashboard_workplace_locations (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
       const write = replace
         ? 'ON CONFLICT(id) DO UPDATE SET body = excluded.body'
         : 'ON CONFLICT(id) DO NOTHING';
@@ -132,7 +125,7 @@ export function createMapService(directory, { request = fetch } = {}) {
   return {
     state() {
       return withDatabase(false, db => ({
-        home: setting(db, HOME),
+        home: setting(db, HOME, null),
         keyConfigured: Boolean(currentKey(db)),
         points: pointsExist(db) ? Object.fromEntries(db.prepare(
           'SELECT id, body FROM dashboard_workplace_locations',

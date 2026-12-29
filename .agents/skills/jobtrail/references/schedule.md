@@ -17,7 +17,7 @@
 **完全停发并撤销授权**时，先暂停所有外发，再在管理对话中逐项处理。即使计划已暂停，也要检查其余各项。
 
 1. 用 `automation` 检查看板计划，暂停已启用的计划。核对并停用[独立宿主任务](#既有-codex-宿主计划)中涉及求职外发的任务。
-2. 读取完整 `profile`。若 `manualApply.mode` 为 `direct`，即使有暂停原因或当前没有授权平台，也用 `manual-apply-save --input -` 传 `{"mode":"skip"}`，关闭手动搜岗直投。
+2. 读取完整 `profile`。若 `manualApply.mode` 为 `direct`，即使有暂停原因或当前没有授权平台，也用 `manual-apply-save --input -` 传 `mode:"skip"` 和原 `profile.versions`，关闭手动搜岗直投。
 3. 逐项检查 `applyGrants`、`replyGrants`、`followupGrants`。按每条记录的 `platform` 和 `account` 调用 `grant-save`，分别传对应的 `kind`（`apply`、`reply` 或 `followup`）及 `enabled:false`。
 4. 复查计划、宿主任务、`profile` 和`pending` 清单。确认没有点击、没有其他执行者时才记为未提交。已尝试的动作只核对回执。明确报告未能核实或停用的项目。
 

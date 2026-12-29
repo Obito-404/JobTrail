@@ -41,7 +41,7 @@
     emits:['saved','draft'],
     data(){
       return {
-        source:null, resume:emptyResume(), pdfDraft:null, loading:false, saving:false, extracting:false,
+        source:null, resume:emptyResume(), pdfDraft:null, loading:false, saving:false, extracting:false, externalUpdate:false,
         error:'',notice:'',conflicts:[],historyId:'',historical:null,historyError:'',historySeq:0,
         savedTypography:null,style:defaultLayout(''),layout:null,rendering:false,renderError:'',timer:null,sequence:0,exporting:false,
         mountEditor:null,editor:null,paper:{content:'',format:[],sections:[]},cursor:{kind:'body',index:0},
@@ -95,7 +95,10 @@
       filename(){return (this.resume.label.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g,'-').replace(/\.pdf$/i,'').slice(0,120) || '简历')+'.pdf';},
     },
     watch:{
-      resumeChanged(value){this.$emit('draft',value);this.notice='';},
+      resumeChanged(value){
+        this.$emit('draft',value);this.notice='';
+        if(!value && this.externalUpdate)this.syncSaved().catch(error=>{this.error=error.message;});
+      },
       pdfInput(){this.queueLayout();},
       busy(value){this.editor?.setEditable(!value);},
       active(value){if(!value)this.menu='';},
@@ -125,6 +128,19 @@
           e.preventDefault();this.review();
         }
       },
+      async syncSaved(){
+        if(this.busy || this.exporting)return false;
+        if(!this.source)return;
+        const source=this.source;
+        const profile=await request();
+        if(this.disposed || this.busy || this.exporting || source!==this.source)return false;
+        if(profile.resume?.id===source.resume?.id){
+          this.externalUpdate=false;
+          this.source.history=profile.history;
+        }else if(this.resumeChanged || this.pdfDraft){
+          this.externalUpdate=true;
+        }else await this.fill(profile);
+      },
       async load(){
         if(this.busy)return;
         if(this.resumeChanged && !window.confirm('重新读取将放弃当前简历草稿，继续吗？'))return;
@@ -139,6 +155,7 @@
         }finally{this.loading=false;}
       },
       async fill(profile,keep=false){
+        this.externalUpdate=false;
         this.source=profile;
         this.resume=clone(profile.resume||emptyResume());
         this.pdfDraft=null;this.error='';this.conflicts=[];this.notice='';
@@ -401,6 +418,9 @@
           <button v-if="!editor || conflicts.length" class="profile-link" @click="load">重新读取</button>
         </p>
         <p v-else-if="notice" class="cv-notice" role="status">{{notice}}</p>
+        <p v-if="externalUpdate" class="status-line" role="status">本机有新版简历。当前草稿已保留，请先复制需要的内容。
+          <button class="profile-link" @click="load">重新读取</button>
+        </p>
         <template v-if="source">
           <div class="cv-ribbon" role="group" aria-label="简历编辑工具" @mousedown="$event.target.closest('button') && $event.preventDefault()">
             <div class="cv-pop" v-if="!outline">

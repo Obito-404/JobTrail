@@ -101,6 +101,7 @@
     const options = input === undefined ? {} : {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
     };
+    if (input===undefined && typeof AbortSignal!=='undefined' && AbortSignal.timeout) options.signal=AbortSignal.timeout(15000);
     const response = await fetch('./api/map' + (action ? '/' + action : ''), options);
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || '本地位置保存失败。');
@@ -206,6 +207,15 @@
       scope() { this.limit = 20; this.$nextTick(this.fitLocations); },
     },
     methods: {
+      async syncSaved() {
+        if (this.saving || this.batch) return false;
+        const previous = this.points;
+        const data = await request();
+        if (this.saving || this.batch || previous!==this.points) return false;
+        this.home=data.home;
+        this.points=data.points;
+        this.keyConfigured=data.keyConfigured;
+      },
       createMap() {
         const region = this.cities.some(city => /东莞|广州|深圳|佛山|惠州/.test(city));
         const map = L.map(this.$refs.mapContainer, { zoomAnimation: false, fadeAnimation: false, minZoom: 4, maxZoom })

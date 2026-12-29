@@ -1,5 +1,7 @@
 # 简历与偏好
 
+编辑前读 `profile --brief`，编辑简历正文时用完整 `profile`。`prefs-save` 与 `manual-apply-save` 在 JSON 顶层加入这次读取的 `versions` 对象。下文的偏好示例仅列变更字段。`resume-save` 另传当前简历 ID `currentId`，没有当前简历时传 `null`。写入返回 409 时，本次修改没有保存。保留草稿，重读档案并核对 `conflicts` 列出的冲突项。不得直接替换版本号重试或覆盖其他入口的修改。
+
 ## 手动搜岗后
 
 看板「偏好」与 `profile --brief` 共用本地档案。向用户说明[搜岗后的投递方式](application.md#手动搜岗后的投递方式)、已授权平台 `manualApply.platforms`，以及存在的 `manualApply.pausedReason`。缺少求职方向或工作地点时，直投会暂停，补齐后原授权可恢复。

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { normalizeGreeting } from './greetings.mjs';
 import { outboundStatus } from './outbound.mjs';
-import { choice, companySizePreference, defaultPrefs, educationChoices, educationLabels, employerKey, formatCompanySize, nonnegativeInteger, platformId, requiredString, requiredWebUrl, saveSetting, setting, stringList, timestamp, transaction } from './core.mjs';
+import { choice, companySizePreference, dataRevision, defaultPrefs, educationChoices, educationLabels, employerKey, formatCompanySize, nonnegativeInteger, platformId, requiredString, requiredWebUrl, saveSetting, setting, stringList, timestamp, transaction } from './core.mjs';
 import { platforms } from './platforms.mjs';
 import { legacyWeekendMode, normalizeWorkSchedule, workScheduleLabels } from './work-schedule.mjs';
 import { interviewCompanyRules, interviewExclusions } from './interviews.mjs';
@@ -52,8 +52,8 @@ export function manualApplyGrant(db, platform, account) {
   return { scope, maxPerDay:null, revision };
 }
 
-export function saveManualApply(db, mode) {
-  return transaction(db, () => writeManualApply(db, mode));
+export function saveManualApply(db, mode, versions) {
+  return editProfile(db,{preferences:{manualApply:mode},versions}).manualApply;
 }
 
 // The preferences editor calls this inside the same write as its filter edits.
@@ -117,10 +117,24 @@ function resumeSummary(db) {
   return row ? [{ id:row.id, label:JSON.parse(row.body).label }] : [];
 }
 
-export function readProfile(db, override, { brief = false } = {}) {
+// Both editors use the same tokens. Ignore account probe times, but bind a
+// direct-apply authorization to the accounts and conditions actually reviewed.
+export function profileFields(db) {
   const preferences = effectivePrefs(db);
+  const accounts = activeAccounts(db).map(({platform,account,label})=>({platform,account,label}))
+    .sort((a,b)=>a.platform.localeCompare(b.platform));
+  const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const versions = Object.fromEntries(Object.entries(preferences).map(([key,value])=>[key,digest(value)]));
+  versions.manualApply = digest([setting(db,'manualApply',null),accounts,preferences]);
+  return {preferences,accounts,versions};
+}
+
+export function readProfile(db, override, { brief = false, editable = false } = {}) {
+  const fields = editable ? profileFields(db) : null;
+  const preferences = fields?.preferences ?? effectivePrefs(db);
   const summary = {
     preferences,
+    ...(editable ? {versions:fields.versions,dataRevision:dataRevision(db)} : {}),
     outbound: outboundStatus(db),
     manualApply: manualApplyStatus(db, preferences),
     search: describeSearch(override ? effectivePrefs(db, override) : preferences),
@@ -264,12 +278,63 @@ export function describeSearch(prefs) {
   };
 }
 
-export function savePreferences(db, changes) {
+export function validatedPreferences(db, changes) {
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes) ||
+      Object.keys(changes).some(key=>!Object.hasOwn(defaultPrefs,key))) throw new Error('包含不支持的偏好字段');
+  if (changes.greeting !== undefined && (!changes.greeting || typeof changes.greeting !== 'object' ||
+      Array.isArray(changes.greeting) || Object.keys(changes.greeting).some(k=>!['style','template'].includes(k)))) {
+    throw new Error('请检查招呼设置');
+  }
+  if (changes.companies !== undefined) {
+    if (!Array.isArray(changes.companies)) throw new Error('请检查公司名单。');
+    const names = new Set();
+    for (const entry of changes.companies) {
+      const name = employerKey(requiredString(entry?.name,'公司名'));
+      if (names.has(name)) throw new Error('公司名单中有重名项，请合并后保存。');
+      names.add(name);
+    }
+  }
+  if (['followupDays','maxFollowups'].some(k=>Object.hasOwn(changes,k) && changes[k]==null)) {
+    throw new Error('请填写跟进间隔和次数，或将次数设为 0 暂停跟进。');
+  }
+  return effectivePrefs(db,changes);
+}
+
+// Compare and merge under the same write lock. Only submitted fields compete.
+// The optional projection lets a web save return the exact version it committed.
+export function editProfile(db, {preferences = {},versions,resume,currentId}, project) {
   return transaction(db, () => {
-    const prefs = effectivePrefs(db, changes);
-    saveSetting(db, 'preferences', prefs);
-    return prefs;
+    const {manualApply,...filters} = preferences;
+    const keys = Object.keys(preferences);
+    // These legacy shortcuts also replace a second field in effectivePrefs.
+    if (filters.monthlyMinCny===0 && !keys.includes('monthlyMaxCny')) keys.push('monthlyMaxCny');
+    if (keys.includes('doubleWeekend') && !keys.includes('schedule')) keys.push('schedule');
+    const conflicts = [];
+    // A first CLI import has no previous settings. Decide this under the lock.
+    const initial = versions === null && !Object.hasOwn(preferences,'manualApply') && !setting(db,'preferences',null);
+    if (keys.length && versions !== undefined && !initial) {
+      const current = profileFields(db).versions;
+      for (const key of keys) if (versions?.[key] !== current[key]) conflicts.push(key);
+    }
+    const previous = resume ? currentResumeRow(db) : null;
+    if (resume && currentId !== undefined && currentId !== (previous?.id ?? null)) conflicts.push('resume');
+    if (conflicts.length) throw Object.assign(new Error('其他窗口或聊天已修改同一项，本次没有覆盖。请重新读取 profile。'),
+      {status:409,conflicts});
+    const result = {};
+    if (Object.keys(filters).length) {
+      result.preferences = validatedPreferences(db,filters);
+      saveSetting(db,'preferences',result.preferences);
+    }
+    if (Object.hasOwn(preferences,'manualApply')) result.manualApply = writeManualApply(db,manualApply);
+    if (resume) result.resume = activateResume(db,resume(previous));
+    return project ? project(db) : result;
   });
+}
+
+export function savePreferences(db, changes, versions) {
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes) || !Object.keys(changes).length ||
+      Object.hasOwn(changes,'manualApply')) throw new Error('请提交要修改的偏好，直投方式用 manual-apply-save');
+  return editProfile(db,{preferences:changes,versions}).preferences;
 }
 
 export function resumeText(input) {
@@ -282,13 +347,34 @@ export function resumeText(input) {
   return resume;
 }
 
+// Editing the active text keeps its layout and attachment provenance. The
+// original file is unusable for submission after an unverified text change.
+export function reviseResume(previous, next, fromPdf) {
+  if (!previous) return next;
+  const original = JSON.parse(previous.body);
+  if (!next.format && original.format && original.content === next.content) next.format = original.format;
+  if (!next.typography && original.typography) next.typography = original.typography;
+  if (original.file && !next.file) {
+    for (const key of ['file','originalName','sha256']) next[key] = original[key];
+    const matches = fromPdf?.id === previous.id && !fromPdf.unreadablePages.length && fromPdf.content === next.content.trim();
+    if (original.fileOutdated || (original.content !== next.content && !matches)) next.fileOutdated = true;
+  }
+  return next;
+}
+
 export function saveResume(db, directory, input) {
   const resume = resumeText(input);
   if (!resume.content && !input.file) throw new Error('提供用户已确认的简历正文或原件');
+  let content;
   if (input.file) {
     if (!isAbsolute(input.file) || !statSync(input.file).isFile()) throw new Error('使用简历原件的绝对文件路径');
-    const content = readFileSync(input.file);
-    const checksum = createHash('sha256').update(content).digest('hex');
+    content = readFileSync(input.file);
+    resume.sha256 = createHash('sha256').update(content).digest('hex');
+  }
+  return editProfile(db,{currentId:input.currentId,resume:previous=>{
+    if (!input.file) return input.currentId ? reviseResume(previous,resume) : resume;
+    // Publish a new attachment only after the version has been checked.
+    const checksum = resume.sha256;
     const folder = join(directory, 'resumes');
     mkdirSync(folder, { recursive: true });
     const attachment = join(folder, checksum + extname(input.file));
@@ -304,9 +390,8 @@ export function saveResume(db, directory, input) {
     }
     resume.file = attachment;
     resume.originalName = basename(input.file);
-    resume.sha256 = checksum;
-  }
-  return transaction(db, () => activateResume(db, resume));
+    return resume;
+  }}).resume;
 }
 
 // Caller owns the transaction so a web edit can commit the resume and preferences together.

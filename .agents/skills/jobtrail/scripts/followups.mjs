@@ -77,6 +77,20 @@ export function setClarifying(db, row, enabled) {
   saveSetting(db, 'clarify:' + interviewTarget(row), enabled ? row.stageCheckedAt : null);
 }
 
+const dayMs = 86400000;
+
+// A waiting thread can become due or auto-archive without a database write.
+// This threshold is measured from the last send, not from local midnight.
+export function nextFollowupChange(rows, prefs, now) {
+  let next = Infinity;
+  for (const row of rows) {
+    if (!row.threadId || !row.lastOutboundAt || row.interview || !['waiting','talking'].includes(row.stage)) continue;
+    const due = Date.parse(row.lastOutboundAt) + prefs.followupDays * dayMs;
+    if (due > now && due < next) next = due;
+  }
+  return next === Infinity ? null : new Date(next).toJSON();
+}
+
 export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = prefs) {
   const flags = threadSettings(db, entry);
   const messages = group?.messages ?? [];
@@ -115,7 +129,7 @@ export function threadFacts(db, group, entry, job, prefs, time, savedPrefs = pre
     || (lastOutboundAt && lastOutboundAt > (entry.readCheckedAt ?? ''));
   const readWithoutReply = needsReply ? false : readChanged ? null : entry.readWithoutReply;
   const ambiguous = (group?.jobs.size ?? 0) > 1 || (entry.jobId && group?.jobs.size && !group.jobs.has(entry.jobId));
-  const days = lastOutboundAt ? Math.floor((time - Date.parse(lastOutboundAt)) / 86400000) : null;
+  const days = lastOutboundAt ? Math.floor((time - Date.parse(lastOutboundAt)) / dayMs) : null;
   const canFollow = !entry.interview && ['waiting', 'talking'].includes(entry.stage);
   // Derive the archive on read so later replies or corrected observations reopen just this application.
   const lastFollowupAt = followups.map(item => item.eventAt).sort().at(-1);

@@ -140,6 +140,17 @@ function compareCandidate(a,b) {
     (a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
 }
 
+// A chat tied to a saved listing already counts as tracked. Keep completely
+// unlinked messages in the inbox, outside the opportunity and conversion counts.
+export function jobSources(db, override = {}) {
+  const jobs = listJobs(db,null,override,[]);
+  const byId = new Map(jobs.map(job => [jobKey(job.platform,job.id),job]));
+  const allThreads = listPipeline(db,null,null,[],{override,includeUnlinked:true});
+  const pipeline = allThreads.filter(row=>!row.messageOnly || byId.has(jobKey(row.platform,row.jobId)));
+  return {jobs,byId,allThreads,pipeline,prefs:effectivePrefs(db,override),accounts:activeAccounts(db),
+    actions:listActions(db,null,null,[]),resumeId:currentResumeRow(db)?.id};
+}
+
 export function listOpportunities(db, platforms, input = {}) {
   const { limit = 20, offset = 0, phase, override = {}, all = false } = input;
   if (typeof all !== 'boolean') throw new Error('all 须为布尔值');
@@ -154,12 +165,9 @@ export function listOpportunities(db, platforms, input = {}) {
       (typeof after?.hasDetail!=='boolean' || typeof after.platform!=='string' || typeof after.id!=='string')))) {
     throw new Error('按批复核请用 phase=assess 和上次返回的 nextAfter，首次传 after:null');
   }
-  const prefs = effectivePrefs(db, override);
+  const sources = jobSources(db,override);
+  const {jobs,prefs,accounts} = sources;
   const selected = platforms.length ? platforms : prefs.platforms;
-  const jobs = listJobs(db, null, override, []);
-  const sources = { jobs, resumeId:currentResumeRow(db)?.id, pipeline: listPipeline(db, null, null, [], { override, includeUnlinked:true }),
-    actions: listActions(db, null, null, []) };
-  const accounts = activeAccounts(db);
   const { byListing } = buildLifecycle(sources, dailyJobDetails(db, sources, accounts), prefs, accounts);
   const counts = { ready:0, chat:0, verify:0, assess:0 };
   const rows = [];

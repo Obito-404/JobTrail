@@ -41,7 +41,7 @@ function loadBoard(snapshot, hash = '', fetch) {
   runInNewContext(read('activity.js'), context);
   runInNewContext(read('automation.js'), context);
   runInNewContext(read('board.js'), context);
-  return { component, window, location };
+  return { component, window, location, document };
 }
 
 export async function renderView(snapshot, view, overrides = {}) {
@@ -57,6 +57,98 @@ export async function renderView(snapshot, view, overrides = {}) {
   app.component('chat-panel', window.JobTrailChats);
   return renderToString(app);
 }
+
+test('看板自动检查数据版本，隐藏时停查，未变化时不替换，失败后恢复且不覆盖新保存',async()=>{
+  const snapshot={dataRevision:'a',summary:{day:'2026-12-31'}};
+  const calls=[];
+  let next;
+  const {component,document}=loadBoard(snapshot,'',path=>{calls.push(path);return next();});
+  const ctx={...component.data(),...component.methods,lastPlanCheck:Date.now(),loadAutomation(){},$refs:{}};
+  const original=ctx.snapshot;
+  document.hidden=true;
+  await ctx.pollDashboard();
+  assert.equal(calls.length,0);
+  document.hidden=false;
+  next=()=>({ok:true,status:204});
+  await ctx.pollDashboard({type:'visibilitychange'});
+  assert.equal(calls[0],'./api/dashboard?since=a&day=2026-12-31');
+  assert.equal(ctx.snapshot,original);
+  next=()=>{throw Error('offline');};
+  await ctx.pollDashboard();
+  assert.match(ctx.loadError,/自动重试/);
+  assert.equal(ctx.snapshot,original);
+  let refreshed=0;
+  ctx.$refs.profile={syncSaved(){refreshed++;}};
+  const changed={...snapshot,dataRevision:'b'};
+  next=()=>({ok:true,status:200,json:()=>changed});
+  await ctx.pollDashboard();
+  assert.equal(ctx.loadError,'');
+  assert.equal(ctx.snapshot,changed);
+  assert.equal(refreshed,1);
+  let finish;
+  next=()=>new Promise(resolve=>{finish=resolve;});
+  const pending=ctx.pollDashboard();
+  await ctx.pollDashboard();
+  assert.equal(calls.length,4);
+  ctx.snapshot={...snapshot,dataRevision:'c'};
+  finish({ok:true,status:200,json:()=>changed});
+  await pending;
+  assert.equal(ctx.snapshot.dataRevision,'c');
+  ctx.connected=false;
+  await ctx.pollDashboard();
+  assert.equal(calls.length,4);
+});
+
+test('跟进在同一天到期时，即使版本没变也会重新获取计算结果', async()=>{
+  const initial={dataRevision:'same',summary:{day:'2026-12-31',followupReady:0},refreshAt:'2000-01-01T07:30:00Z'};
+  const updated={...initial,summary:{...initial.summary,followupReady:1},refreshAt:null};
+  const calls=[];
+  const {component}=loadBoard(initial,'',async path=>{
+    calls.push(path);
+    return path.includes('?') ? {ok:true,status:204} : {ok:true,status:200,json:async()=>updated};
+  });
+  const ctx={...component.data(),...component.methods,loadAutomation(){},$refs:{}};
+  await ctx.pollDashboard();
+  assert.equal(ctx.snapshot.summary.followupReady,1);
+  await ctx.pollDashboard();
+  assert.deepEqual(calls,['./api/dashboard','./api/dashboard?since=same&day=2026-12-31']);
+});
+
+test('后台读取期间开始编辑时保留草稿，未编辑时更新简历、偏好和已打开的会话',async()=>{
+  let finish;
+  const {window}=loadBoard({},'',()=>new Promise(resolve=>{finish=data=>resolve({ok:true,json:()=>data});}));
+  const source={versions:{roles:'old'},resume:{id:'old'}};
+  const latest={versions:{roles:'new'},resume:{id:'new'}};
+  const prefs={source,schedulePreview(){},fill(p){this.source=p;}};
+  const syncing=window.JobTrailProfile.methods.syncSaved.call(prefs);
+  prefs.dirty=true;
+  finish(latest);
+  await syncing;
+  assert.equal(prefs.source,source);
+  assert.equal(prefs.externalUpdate,true);
+  prefs.dirty=false;
+  const clean=window.JobTrailProfile.methods.syncSaved.call(prefs);
+  finish(latest);
+  await clean;
+  assert.equal(prefs.source,latest);
+  const cv={source,fill(p){this.source=p;}};
+  const reading=window.JobTrailResume.methods.syncSaved.call(cv);
+  cv.resumeChanged=true;
+  finish(latest);
+  await reading;
+  assert.equal(cv.source,source);
+  assert.equal(cv.externalUpdate,true);
+  cv.resumeChanged=false;
+  const reload=window.JobTrailResume.methods.syncSaved.call(cv);
+  finish(latest);
+  await reload;
+  assert.equal(cv.source,latest);
+  const chat=loadBoard({},'',async path=>({ok:true,json:()=>path.includes('?')?[{text:'新消息'}]:[{key:'t'}]}));
+  const open={active:{key:'t'},$refs:{dialog:{open:true}},query:'模拟',seq:1};
+  await chat.window.JobTrailChats.methods.syncSaved.call(open);
+  assert.equal(open.messages[0].text,'新消息');
+  assert.equal(open.query,'模拟');
+});
 
 test('看板收藏局部更新正确的平台，暂停外发独立保存，取消恢复不发送请求',async()=>{
   const job={platform:'boss',id:'same',company:'模拟企业'};

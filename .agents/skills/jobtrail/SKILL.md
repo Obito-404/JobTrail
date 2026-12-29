@@ -27,7 +27,7 @@ description: 使用 JobTrail 管理本地求职档案和看板，按偏好搜岗
 每个会话首次执行业务命令前先只读检查。扩大范围或组件异常时再查。Windows 执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Inspect`，macOS 执行 `sh scripts/setup.sh --inspect`。核心范围追加 `-CoreOnly` 或 `--core-only`，看板范围追加 `-DashboardOnly` 或 `--dashboard-only`。即使没有 Node.js 也从这里开始。
 
 - 就绪后使用返回的 `nodePath`、`egoPath`，路径按系统正确引用。缺失、阻塞或用户只同意部分安装时读[安装与复查](references/setup.md)。只安装用户同意范围内的缺项，自动复查并继续原任务。安装不授权登录、外发、开启计划或自启动。
-- 仅本地任务不访问招聘平台。只需偏好或简历名称时用 `profile --brief`，需要简历事实、平台账号或授权时才读完整 `profile`。网页保存或换号后重读，避免用旧值覆盖。
+- 仅本地任务不访问招聘平台。只需偏好或简历名称时用 `profile --brief`，需要简历事实、平台账号或授权时才读完整 `profile`。长期修改前先读 `profile`。`prefs-save`、`manual-apply-save` 随改动传回原 `versions`，`resume-save` 传原 `resumes[0].id` 为 `currentId`，首次保存用 `null`。遇到 409 时保留草稿并对比最新值，不要直接用新版本号覆盖。
 - 直接唤醒或首次执行在线任务时，先预告实际范围。本机就绪后运行 `doctor`，按[登录状态核实](references/browser.md#登录状态核实)处理，`unknown` 仅复查该平台一次。默认核对前程无忧、BOSS 直聘、猎聘和智联招聘。本轮点名平台用可重复的 `--platform`。只查本机可用 `doctor --local`。
 - 登录核对不会同步消息。按偏好及本轮要求确定实际搜岗平台，新档案默认只搜前程无忧。在线操作核对实际身份与 `profile.activeAccounts`，首次确认或换号按[平台账号](references/commands.md#平台账号)保存。无需登录本轮不用的平台。
 - 所有在线任务先读[平台操作](references/browser.md)和[访问保护](references/schedule.md#访问保护)。用 ego-browser，逐平台串行，导航用 `visitPage`，翻页、切换会话或加载更多前用 `access-step`。内置保护的采集入口不重复计数，不自行叠加等待。手动不传运行 ID。遇登录、验证、限流停止对应平台，其他平台继续。每个实际核对范围用 `sync-save` 如实记录。

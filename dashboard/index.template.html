@@ -105,7 +105,7 @@
         </button>
         <span v-if="outboundError" role="alert" class="status-line error">{{outboundError}}</span>
       </div>
-      <resume-editor v-if="view==='resume' || drafts.resume" v-show="view==='resume'" :active="view==='resume'"
+      <resume-editor ref="resume" v-if="view==='resume' || drafts.resume" v-show="view==='resume'" :active="view==='resume'"
         :connected="connected" @draft="drafts.resume=$event" @saved="reloadDashboard"></resume-editor>
       <automation-panel ref="automationPage" v-if="view==='automation' || drafts.automation" v-show="view==='automation'"
         :info="automation" :connected="connected" :active="view==='automation'" :load-error="automationError"

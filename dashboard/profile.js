@@ -23,6 +23,7 @@
   async function request(data, path = '') {
     const headers = { 'X-JobTrail-Profile': '1' };
     const options = { headers, cache: 'no-store' };
+    if (!data && typeof AbortSignal!=='undefined' && AbortSignal.timeout) options.signal=AbortSignal.timeout(15000);
     if(path==='/import-pdf'){
       headers['Content-Type']='application/pdf';
       options.method='POST';
@@ -71,7 +72,7 @@
     data() {
       return {
         source: null, prefs: {}, pending: {}, salaryMode: 'unset', overviewMode: true,
-        loading: false, saving: false, error: '', notice: '', conflicts: [],
+        loading: false, saving: false, error: '', notice: '', conflicts: [], externalUpdate:false,
         preview: null, previewError: '', previewTimer: null, previewSeq: 0, previewing: false,
         degrees, companyModes, titles, reviewHints, manualApplyModes, reauthorizeManualApply:false,
       };
@@ -253,7 +254,10 @@
         }
       },
       screeningInput() { this.schedulePreview(); },
-      dirty(value) { this.$emit('draft', value); },
+      dirty(value) {
+        this.$emit('draft',value);
+        if (!value && this.externalUpdate) this.syncSaved().catch(error=>{this.error=error.message;});
+      },
       updateCount() { if (this.dirty) this.notice = ''; },
     },
     mounted() {
@@ -277,6 +281,7 @@
         if (this.dirty && !this.saving && !this.$el.querySelector('dialog[open]')) this.review();
       },
       fill(profile) {
+        this.externalUpdate = false;
         this.source = profile;
         this.fillPreferences(profile.preferences);
         this.error = '';
@@ -335,6 +340,20 @@
         const { followupDays, maxFollowups, greeting, manualApply } = this.prefs;
         this.fillPreferences({ ...this.source.preferences, followupDays, maxFollowups, greeting, manualApply });
         this.notice = '已退出本次试算，正在显示已保存的条件。';
+      },
+      async syncSaved() {
+        if (this.saving || this.loading) return false;
+        const source = this.source;
+        const profile = await request(null,'/preferences');
+        if (this.saving || this.loading || source!==this.source) return false;
+        const changed = !source || different(source.versions,profile.versions) || source.homeLabel!==profile.homeLabel;
+        if (!changed) {
+          this.externalUpdate=false;
+          this.schedulePreview();
+        } else if (this.dirty) {
+          this.externalUpdate=true;
+          this.schedulePreview();
+        } else this.fill(profile);
       },
       async load() {
         if (this.dirty && !window.confirm('重新读取会丢弃本页未保存的修改，确定继续吗？')) return;
@@ -486,6 +505,9 @@
             <template v-if="conflicts.length">发生冲突的项目为{{ conflicts.map(k => titles[k]).join('、') }}。请保留需要的草稿，再重新读取。</template>
           </p>
           <p class="profile-saved" role="status" v-else-if="notice">{{ notice }}</p>
+          <p v-if="externalUpdate" role="status" class="status-line">其他窗口已更新偏好，已保留当前草稿。保存时会检查冲突。
+            <button class="profile-link" @click="load">重新读取</button>
+          </p>
           <p v-if="manualGrantSummary && !manualPauseReason" class="profile-saved manual-grant" role="status">保存后可直接投递的账号　{{ manualGrantSummary }}</p>
           <p v-else-if="manualChangeNotice" class="status-line" role="status">{{ manualChangeNotice }}</p>
         </div>

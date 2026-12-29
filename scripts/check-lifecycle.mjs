@@ -103,12 +103,11 @@ async function board(endpoint = 'dashboard', input, expect = 200) {
     assert.equal(health.database, databaseIdentity(dir));
     const r = await fetch(
       origin + '/api/' + endpoint,
-      input
-        ? { method: 'POST', headers: { origin, 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
-        : {}
+      { headers: { origin, 'X-JobTrail-Profile': '1', 'Content-Type': 'application/json' },
+        ...(input ? { method: 'POST', body: JSON.stringify(input) } : {}) }
     );
-    const data = await r.json();
-    assert.equal(r.status, expect, endpoint + ' ' + JSON.stringify(data.error));
+    const data = r.status === 204 ? null : await r.json();
+    assert.equal(r.status, expect, endpoint + ' ' + JSON.stringify(data?.error));
     return data;
   } finally {
     await new Promise((ok) => server.close(ok));
@@ -180,6 +179,9 @@ const progress = (stage, evidence, readWithoutReply = false) =>
 let recordKey, meetingId;
 async function check(title, group, phase, detail = '') {
   const snap = await board();
+  assert.equal(snap.dataRevision, read('revision').dataRevision, title);
+  assert.deepEqual(snap.summary, read('summary'), title);
+  await board('dashboard?since=' + snap.dataRevision + '&day=' + snap.summary.day, undefined, 204);
   assert.equal(snap.workplaceJobs.length, 1);
   const card = snap.workplaceJobs[0];
   assert.equal(card.id, target.jobId);
@@ -242,18 +244,26 @@ try {
   mkdirSync(main);
   cli('account-save', { ...account, label: 'demo', evidence: '模拟账号' });
   cli('prefs-save', {
+    versions: read('profile', '--brief').versions,
     roles: ['软件工程师'],
     locations: ['上海'],
     platforms: ['boss'],
     monthlyMinCny: 11000,
-    followupDays: 3,
-    maxFollowups: 1,
   });
+  const editor = await board('profile/preferences');
+  assert.equal(editor.preferences.monthlyMinCny, 11000);
+  await board('profile/preferences', { versions: editor.versions, preferences: { followupDays: 3, maxFollowups: 1 } });
+  const current = read('profile', '--brief');
+  assert.equal(current.preferences.maxFollowups, 1);
   const cv = cli('resume-save', {
+    currentId: current.resumes[0]?.id ?? null,
     label: '演示工程师简历',
     content: '用 Node.js 实现 SQLite 数据同步和自动化测试。',
     facts: ['Node.js 开发', 'SQLite 数据同步'],
   });
+  const saved = await board('profile');
+  assert.equal(saved.resume.id, cv.id);
+  assert.equal(saved.dataRevision, read('revision').dataRevision);
   assert.equal(read('outbound').paused, false);
   assert.equal(read('opportunities').total, 0);
   results.stages.push({
@@ -362,6 +372,17 @@ try {
     await board('record', { action: 'archive', key: row.key, messageKey: row.messageKey, archived: true });
     await check('主动归档', 'ended', 'archived', '在看板结束当前沟通。');
   });
+  at(4, '09:00');
+  const waiting = await board();
+  const dueAt = Date.parse(waiting.refreshAt);
+  assert.equal(waiting.summary.followupReady, 0);
+  assert.equal(dueAt, Date.parse(waiting.records[0].sentAt) + 3 * 86400000);
+  mock.timers.setTime(dueAt);
+  const onTime = await board();
+  assert.equal(onTime.dataRevision, waiting.dataRevision);
+  assert.equal(onTime.summary.day, waiting.summary.day);
+  assert.equal(onTime.summary.followupReady, 1);
+  assert.equal(onTime.refreshAt, null);
   at(4);
   const due = read('followups');
   assert.equal(due.length, 1);

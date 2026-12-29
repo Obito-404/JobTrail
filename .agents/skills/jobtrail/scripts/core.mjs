@@ -23,6 +23,35 @@ export const replyStatuses = ['waiting', 'replied', 'unchecked'];
 export const progressStages = ['waiting', 'talking', 'interview', 'rejected'];
 export const employerKey = name => name?.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
+// Content revisions belong to the database, not to a process or connection.
+// A trigger runs in the writer's transaction, including on imports and restores.
+// Scheduler heartbeats, counters and logs have their own live status endpoint.
+function installRevisions(db) {
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='data_revision'").get()) return;
+  transaction(db, () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS data_revision (id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL);
+      INSERT OR IGNORE INTO data_revision VALUES (1,hex(randomblob(16)));
+    `);
+    for (const table of ['settings','resumes','jobs','actions','messages','job_progress','round_reports','dashboard_workplace_locations']) {
+      for (const event of ['INSERT','UPDATE','DELETE']) {
+        const row = event === 'DELETE' ? 'OLD' : 'NEW';
+        const when = table === 'settings'
+          ? `WHEN ${row}.name NOT IN ('workerLease','workerError','automationTraffic','automationState','loginLauncher')
+              ${event === 'UPDATE' ? 'AND OLD.body IS NOT NEW.body' : ''}` : '';
+        db.exec(`CREATE TRIGGER IF NOT EXISTS revision_${table}_${event} AFTER ${event} ON ${table}
+          ${when} BEGIN UPDATE data_revision SET token=hex(randomblob(16)) WHERE id=1; END`);
+      }
+    }
+  });
+}
+
+export function dataRevision(db) {
+  if (!db) return 'empty';
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='data_revision'").get()) return 'legacy';
+  return db.prepare('SELECT token FROM data_revision WHERE id=1').get().token;
+}
+
 export function openStore(DatabaseSync, directory, write = false) {
   const path = join(directory, databaseName);
   if (!write && !existsSync(path)) return null;
@@ -34,6 +63,7 @@ export function openStore(DatabaseSync, directory, write = false) {
     if (write) {
       db.exec(`
         CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS dashboard_workplace_locations (id TEXT PRIMARY KEY, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS automation_events (
           seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at TEXT NOT NULL,
           platform TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL
@@ -80,6 +110,7 @@ export function openStore(DatabaseSync, directory, write = false) {
           round_id TEXT PRIMARY KEY, finished INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL
         );
       `);
+      installRevisions(db);
     }
     return db;
   } catch (error) {
@@ -114,15 +145,22 @@ export function operationRequest(db, scope, input) {
   };
 }
 
+// A compound edit can call a standalone writer after validating the target.
+// Keep the same write lock from the first lookup through the final mutation.
+const writing = new WeakSet();
 export function transaction(db, work) {
-  db.exec('BEGIN IMMEDIATE');
+  const nested = writing.has(db);
+  db.exec(nested ? 'SAVEPOINT jobtrail_edit' : 'BEGIN IMMEDIATE');
+  writing.add(db);
   try {
     const result = work();
-    db.exec('COMMIT');
+    db.exec(nested ? 'RELEASE jobtrail_edit' : 'COMMIT');
     return result;
   } catch (error) {
-    db.exec('ROLLBACK');
+    db.exec(nested ? 'ROLLBACK TO jobtrail_edit; RELEASE jobtrail_edit' : 'ROLLBACK');
     throw error;
+  } finally {
+    if (!nested) writing.delete(db);
   }
 }
 
